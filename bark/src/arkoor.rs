@@ -182,7 +182,8 @@ impl Wallet {
 		match address.policy() {
 			VtxoPolicy::Pubkey(_) => {},
 			VtxoPolicy::ServerHtlcRecv_v0(_) | VtxoPolicy::ServerHtlcSend_v0(_)
-				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_) =>
+				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_)
+				| VtxoPolicy::Htlc(_) =>
 			{
 				return Err(ArkoorAddressError::PolicyNotSupported(address.policy().clone()));
 			}

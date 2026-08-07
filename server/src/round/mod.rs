@@ -243,6 +243,9 @@ fn validate_payment_amounts(
 			VtxoPolicy::ServerHtlcSend { .. } | VtxoPolicy::ServerHtlcSend_v0 { .. } => {
 				return badarg!("invalid vtxo policy: {:?}", output.policy);
 			},
+			VtxoPolicy::Htlc { .. } => {
+				return badarg!("invalid vtxo policy: {:?}", output.policy);
+			},
 			VtxoPolicy::Pubkey { .. } => {
 				// Output amounts are attacker-controlled and unbounded (decoded via
 				// Amount::from_sat with no cap). checked_add avoids the overflow panic
@@ -1380,6 +1383,9 @@ impl SigningVtxoTree {
 				},
 				VtxoPolicy::ServerHtlcRecv { .. } | VtxoPolicy::ServerHtlcRecv_v0 { .. } => {
 					telemetry::add_round_output_htlc_recv(amount_sats);
+				},
+				VtxoPolicy::Htlc { .. } => {
+					unreachable!("htlc round outputs are rejected at registration");
 				},
 			}
 		}

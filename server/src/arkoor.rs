@@ -192,6 +192,10 @@ impl Server {
 				VtxoPolicy::ServerHtlcRecv( ..) | VtxoPolicy::ServerHtlcRecv_v0(..) => {
 					return badarg!("server htlc recv vtxo not supported");
 				},
+				// htlc vtxos are spent through the dedicated claim/refund RPCs
+				VtxoPolicy::Htlc( ..) => {
+					return badarg!("htlc vtxo not supported");
+				},
 			}
 		}
 

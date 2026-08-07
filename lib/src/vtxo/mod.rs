@@ -65,7 +65,7 @@ pub use self::genesis::TransitionKind;
 
 pub use self::policy::{
 	PubkeyVtxoPolicy, CheckpointVtxoPolicy, ExpiryVtxoPolicy, HarkLeafVtxoPolicy,
-	HarkLeaf_v0_VtxoPolicy,
+	HarkLeaf_v0_VtxoPolicy, HtlcVtxoPolicy,
 	ServerHtlcRecv_v0_VtxoPolicy, ServerHtlcSend_v0_VtxoPolicy, ServerHtlcRecvVtxoPolicy,
 	ServerHtlcSendVtxoPolicy,
 };
@@ -1049,6 +1049,9 @@ const VTXO_POLICY_HARK_LEAF: u8 = 0x0a;
 /// The byte used to encode the [ServerVtxoPolicy::HarkForfeit] output type.
 const VTXO_POLICY_HARK_FORFEIT: u8 = 0x0b;
 
+/// The byte used to encode the [VtxoPolicy::Htlc] output type.
+const VTXO_POLICY_HTLC: u8 = 0x0c;
+
 impl ProtocolEncoding for VtxoPolicy {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		match self {
@@ -1086,6 +1089,16 @@ impl ProtocolEncoding for VtxoPolicy {
 				w.emit_u32(htlc_expiry.to_u32())?;
 				w.emit_u16(htlc_expiry_delta.to_u16())?;
 			},
+			Self::Htlc(HtlcVtxoPolicy {
+				claim_pubkey, refund_pubkey, payment_hash, htlc_expiry, claim_exit_delta,
+			}) => {
+				w.emit_u8(VTXO_POLICY_HTLC)?;
+				claim_pubkey.encode(w)?;
+				refund_pubkey.encode(w)?;
+				payment_hash.to_sha256_hash().encode(w)?;
+				w.emit_u32(htlc_expiry.to_u32())?;
+				w.emit_u16(claim_exit_delta.to_u16())?;
+			},
 		}
 		Ok(())
 	}
@@ -1110,7 +1123,7 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 		},
 		VTXO_POLICY_SERVER_HTLC_SEND => {
 			let user_pubkey = PublicKey::decode(r)?;
-			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?);
 			let htlc_expiry = check_block_height(r.read_u32()?)
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
 			Ok(VtxoPolicy::ServerHtlcSend(ServerHtlcSendVtxoPolicy {
@@ -1119,14 +1132,14 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 		},
 		VTXO_POLICY_SERVER_HTLC_SEND_V0 => {
 			let user_pubkey = PublicKey::decode(r)?;
-			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?);
 			let htlc_expiry = check_block_height(r.read_u32()?)
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
 			Ok(VtxoPolicy::ServerHtlcSend_v0(ServerHtlcSend_v0_VtxoPolicy { user_pubkey, payment_hash, htlc_expiry }))
 		},
 		VTXO_POLICY_SERVER_HTLC_RECV => {
 			let user_pubkey = PublicKey::decode(r)?;
-			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?);
 			let htlc_expiry = check_block_height(r.read_u32()?)
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
 			let htlc_expiry_delta = check_block_delta(r.read_u16()?)
@@ -1137,12 +1150,30 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 		},
 		VTXO_POLICY_SERVER_HTLC_RECV_V0 => {
 			let user_pubkey = PublicKey::decode(r)?;
-			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?);
 			let htlc_expiry = check_block_height(r.read_u32()?)
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
 			let htlc_expiry_delta = check_block_delta(r.read_u16()?)
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry_delta"))?;
 			Ok(VtxoPolicy::ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
+		},
+		VTXO_POLICY_HTLC => {
+			let claim_pubkey = PublicKey::decode(r)?;
+			let refund_pubkey = PublicKey::decode(r)?;
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?);
+			let htlc_expiry = check_block_height(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
+			if htlc_expiry == BlockHeight::ZERO {
+				return Err(ProtocolDecodingError::invalid("htlc_expiry must be non-zero"));
+			}
+			let claim_exit_delta = check_block_delta(r.read_u16()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "claim_exit_delta"))?;
+			if claim_exit_delta == BlockDelta::ZERO {
+				return Err(ProtocolDecodingError::invalid("claim_exit_delta must be non-zero"));
+			}
+			Ok(VtxoPolicy::Htlc(HtlcVtxoPolicy {
+				claim_pubkey, refund_pubkey, payment_hash, htlc_expiry, claim_exit_delta,
+			}))
 		},
 
 		// IMPORTANT:
@@ -1198,7 +1229,8 @@ impl ProtocolEncoding for ServerVtxoPolicy {
 		let type_byte = r.read_u8()?;
 		match type_byte {
 			VTXO_POLICY_PUBKEY | VTXO_POLICY_SERVER_HTLC_SEND | VTXO_POLICY_SERVER_HTLC_RECV
-				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0 =>
+				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0
+				| VTXO_POLICY_HTLC =>
 			{
 				Ok(Self::User(decode_vtxo_policy(type_byte, r)?))
 			},
@@ -2035,6 +2067,101 @@ mod test {
 				output_idx: 0,
 			}),
 		);
+	}
+
+	mod htlc_policy_encoding {
+		use crate::lightning::Preimage;
+		use crate::vtxo::policy::{MAX_BLOCK_DELTA, MAX_BLOCK_HEIGHT};
+
+		use super::*;
+
+		fn test_policy(htlc_expiry: BlockHeight) -> VtxoPolicy {
+			VtxoPolicy::new_htlc(
+				DUMMY_USER_KEY.public_key(),
+				DUMMY_SERVER_KEY.public_key(),
+				Preimage::from([7u8; 32]).compute_payment_hash(),
+				htlc_expiry,
+				BlockDelta::new(144),
+			).unwrap()
+		}
+
+		/// Encode [test_policy] with another claim exit delta, also one the
+		/// constructor refuses.
+		fn encode_with_claim_exit_delta(claim_exit_delta: BlockDelta) -> Vec<u8> {
+			let mut policy = test_policy(BlockHeight::new(100_000));
+			match policy {
+				VtxoPolicy::Htlc(ref mut p) => p.claim_exit_delta = claim_exit_delta,
+				_ => unreachable!(),
+			}
+			policy.serialize()
+		}
+
+		#[test]
+		fn roundtrip() {
+			encoding_roundtrip(&test_policy(BlockHeight::new(100_000)));
+		}
+
+		#[test]
+		fn roundtrip_as_server_policy() {
+			encoding_roundtrip(&ServerVtxoPolicy::User(test_policy(BlockHeight::new(100_000))));
+		}
+
+		#[test]
+		fn decode_rejects_invalid_expiry_height() {
+			let buf = test_policy(MAX_BLOCK_HEIGHT + BlockDelta::new(1)).serialize();
+			VtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds htlc_expiry must be rejected");
+			ServerVtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds htlc_expiry must be rejected");
+		}
+
+		#[test]
+		fn rejects_zero_expiry_height() {
+			VtxoPolicy::new_htlc(
+				DUMMY_USER_KEY.public_key(),
+				DUMMY_SERVER_KEY.public_key(),
+				Preimage::from([7u8; 32]).compute_payment_hash(),
+				BlockHeight::ZERO,
+				BlockDelta::new(144),
+			).expect_err("zero htlc_expiry must be rejected");
+
+			let mut policy = test_policy(BlockHeight::new(100_000));
+			match policy {
+				VtxoPolicy::Htlc(ref mut p) => p.htlc_expiry = BlockHeight::ZERO,
+				_ => unreachable!(),
+			}
+			let buf = policy.serialize();
+			VtxoPolicy::deserialize(&buf)
+				.expect_err("zero htlc_expiry must be rejected");
+			ServerVtxoPolicy::deserialize(&buf)
+				.expect_err("zero htlc_expiry must be rejected");
+		}
+
+		#[test]
+		fn decode_rejects_invalid_claim_exit_delta() {
+			let buf = encode_with_claim_exit_delta(MAX_BLOCK_DELTA + BlockDelta::new(1));
+			VtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds claim_exit_delta must be rejected");
+			ServerVtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds claim_exit_delta must be rejected");
+		}
+
+		#[test]
+		fn rejects_zero_claim_exit_delta() {
+			VtxoPolicy::new_htlc(
+				DUMMY_USER_KEY.public_key(),
+				DUMMY_SERVER_KEY.public_key(),
+				Preimage::from([7u8; 32]).compute_payment_hash(),
+				BlockHeight::new(100_000),
+				BlockDelta::ZERO,
+			).expect_err("zero claim_exit_delta must be rejected");
+
+			let buf = encode_with_claim_exit_delta(BlockDelta::ZERO);
+			VtxoPolicy::deserialize(&buf)
+				.expect_err("zero claim_exit_delta must be rejected");
+			ServerVtxoPolicy::deserialize(&buf)
+				.expect_err("zero claim_exit_delta must be rejected");
+		}
 	}
 
 	mod genesis_transition_encoding {

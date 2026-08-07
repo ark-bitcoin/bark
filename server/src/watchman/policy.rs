@@ -316,6 +316,14 @@ impl ActionContextFetcher<'_> {
 				});
 				decide_action_server_htlc_recv(&params)
 			},
+			ServerVtxoPolicy::User(VtxoPolicy::Htlc(_)) => {
+				// The server is not a party to a user-to-user HTLC: the
+				// keyspend needs both users and all script clauses involve a
+				// user key, so there is nothing for us to claim. Checkpoint
+				// outputs created by cosigned spends are swept through the
+				// Checkpoint arm above.
+				Action::Wait
+			},
 		};
 
 		match &action {
