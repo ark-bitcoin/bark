@@ -71,7 +71,7 @@ impl VtxoSigner for Wallet {
 			VtxoClause::TimelockSign_v2(c) => Some(c.witness(&signature, &control_block)),
 			VtxoClause::DelayedTimelockSign_v2(c) => Some(c.witness(&signature, &control_block)),
 			VtxoClause::HashDelaySign_v2(c) => {
-				let preimage = self.lightning_receive_preimage(c.hash.into())
+				let preimage = self.htlc_preimage(c.hash.into())
 					.await.ok().flatten();
 
 				preimage.map(|p| c.witness(

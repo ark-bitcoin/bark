@@ -1184,6 +1184,43 @@ pub fn record_settled_lightning_receive(
 	Ok(())
 }
 
+pub fn store_htlc_preimage(
+	conn: &Connection,
+	payment_hash: PaymentHash,
+	preimage: Preimage,
+) -> anyhow::Result<()> {
+	let query = "
+		INSERT INTO bark_htlc_preimage (payment_hash, preimage)
+		VALUES (:payment_hash, :preimage)
+		ON CONFLICT(payment_hash) DO NOTHING";
+	let mut statement = conn.prepare(query)?;
+	statement.execute(named_params! {
+		":payment_hash": payment_hash.as_hex().to_string(),
+		":preimage": preimage.as_hex().to_string(),
+	})?;
+	Ok(())
+}
+
+pub fn get_htlc_preimage(
+	conn: &Connection,
+	payment_hash: PaymentHash,
+) -> anyhow::Result<Option<Preimage>> {
+	let query = "SELECT preimage FROM bark_htlc_preimage WHERE payment_hash = :payment_hash";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query(named_params! {
+		":payment_hash": payment_hash.as_hex().to_string(),
+	})?;
+
+	let row = match rows.next()? {
+		Some(row) => row,
+		None => return Ok(None),
+	};
+	let preimage_str: String = row.get("preimage")?;
+	let preimage = Preimage::from_str(&preimage_str)
+		.context("invalid preimage hex in bark_htlc_preimage")?;
+	Ok(Some(preimage))
+}
+
 pub fn get_settled_lightning_receive(
 	conn: &Connection,
 	payment_hash: PaymentHash,

@@ -11,6 +11,7 @@ pub mod arkoor_receive;
 pub mod arkoor_send;
 pub mod board;
 pub mod board_legacy;
+pub mod htlc;
 pub mod lightning;
 pub mod offboard;
 pub mod recovery;
@@ -30,6 +31,8 @@ use crate::actions::arkoor_receive::ArkoorReceive;
 use crate::actions::arkoor_send::ArkoorSend;
 use crate::actions::board::Board;
 use crate::actions::board_legacy::BoardLegacy;
+use crate::actions::htlc::receive::HtlcReceive;
+use crate::actions::htlc::send::HtlcSend;
 use crate::actions::lightning::pay::LightningSend;
 use crate::actions::lightning::receive::LightningReceive;
 use crate::actions::offboard::Offboard;
@@ -56,6 +59,8 @@ pub enum WalletActionCheckpoint {
 	Board(Board),
 	Offboard(Offboard),
 	Recovery(Recovery),
+	HtlcSend(HtlcSend),
+	HtlcReceive(HtlcReceive),
 }
 
 impl WalletActionCheckpoint {
@@ -69,6 +74,8 @@ impl WalletActionCheckpoint {
 			WalletActionCheckpoint::Board(s) => s.id(),
 			WalletActionCheckpoint::Offboard(o) => o.id(),
 			WalletActionCheckpoint::Recovery(r) => r.id(),
+			WalletActionCheckpoint::HtlcSend(s) => s.id(),
+			WalletActionCheckpoint::HtlcReceive(r) => r.id(),
 		}
 	}
 
@@ -183,6 +190,34 @@ impl WalletActionCheckpoint {
 			_ => None,
 		}
 	}
+
+	pub fn as_htlc_send(&self) -> Option<&HtlcSend> {
+		match self {
+			WalletActionCheckpoint::HtlcSend(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	pub fn into_htlc_send(self) -> Option<HtlcSend> {
+		match self {
+			WalletActionCheckpoint::HtlcSend(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	pub fn as_htlc_receive(&self) -> Option<&HtlcReceive> {
+		match self {
+			WalletActionCheckpoint::HtlcReceive(r) => Some(r),
+			_ => None,
+		}
+	}
+
+	pub fn into_htlc_receive(self) -> Option<HtlcReceive> {
+		match self {
+			WalletActionCheckpoint::HtlcReceive(r) => Some(r),
+			_ => None,
+		}
+	}
 }
 
 impl From<LightningSend> for WalletActionCheckpoint {
@@ -230,6 +265,18 @@ impl From<Offboard> for WalletActionCheckpoint {
 impl From<Recovery> for WalletActionCheckpoint {
 	fn from(r: Recovery) -> Self {
 		WalletActionCheckpoint::Recovery(r)
+	}
+}
+
+impl From<HtlcSend> for WalletActionCheckpoint {
+	fn from(s: HtlcSend) -> Self {
+		WalletActionCheckpoint::HtlcSend(s)
+	}
+}
+
+impl From<HtlcReceive> for WalletActionCheckpoint {
+	fn from(r: HtlcReceive) -> Self {
+		WalletActionCheckpoint::HtlcReceive(r)
 	}
 }
 

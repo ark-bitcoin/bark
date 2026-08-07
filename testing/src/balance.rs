@@ -74,11 +74,14 @@ pub async fn assert_balance_consistent(wallet: &bark::Wallet, sync: bool) -> bar
 		"claimable_lightning_receive must equal the revealed HTLC VTXOs: {balance:?}",
 	);
 
+	let htlc_sends = wallet.pending_htlc_sends().await.expect("htlc sends");
 	let send_ids = wallet.pending_arkoor_sends().await.expect("arkoor sends").iter()
 		.flat_map(|s| s.pending_balance_vtxo_ids())
+		.chain(htlc_sends.iter().flat_map(|s| s.pending_balance_vtxo_ids()))
 		.collect::<Vec<_>>();
 	assert_eq!(balance.pending_arkoor_send, locked_amount_of(&send_ids),
-		"pending_arkoor_send must equal the VTXOs held by arkoor sends: {balance:?}",
+		"pending_arkoor_send must equal the VTXOs held by arkoor sends and HTLC sends: \
+			{balance:?}",
 	);
 
 	let offboard_ids = wallet.pending_offboards().await.expect("offboards").iter()

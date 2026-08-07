@@ -494,6 +494,12 @@ impl DaemonProcess {
 						warn!("An error occurred while syncing pending lightning receives: {e:#}");
 					}
 
+					// Also ahead of the arkoor sends, because an HTLC claim has
+					// a deadline.
+					if let Err(e) = wallet.sync_pending_htlcs().await {
+						warn!("An error occurred while syncing pending htlcs: {e:#}");
+					}
+
 					if let Err(e) = wallet.sync_pending_arkoor_sends().await {
 						warn!("An error occurred while syncing pending arkoor sends: {e:#}");
 					}

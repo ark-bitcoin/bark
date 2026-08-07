@@ -35,7 +35,7 @@ use bitcoin::Amount;
 use bitcoin::secp256k1::Keypair;
 use log::{debug, info, trace, warn};
 
-use ark::{ProtocolEncoding, Vtxo, VtxoId};
+use ark::{ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy};
 use ark::vtxo::Full;
 use server_rpc::{protos, TryFromBytes, MAX_NB_VTXO_IDS};
 use server_rpc::protos::VtxoSpendState;
@@ -473,6 +473,20 @@ impl Wallet {
 
 		let mut owned = Vec::with_capacity(new.len());
 		for vtxo in new {
+			// A two-party htlc has no single owner key, so it can't be matched
+			// against our keychain; it is taken custody of through the htlc API.
+			let accept = match vtxo.policy() {
+				VtxoPolicy::Pubkey(_) => true,
+				VtxoPolicy::ServerHtlcSend(_) | VtxoPolicy::ServerHtlcSend_v0(_) => true,
+				VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcRecv_v0(_) => true,
+				VtxoPolicy::Htlc(_) => false,
+			};
+			if !accept {
+				warn!("Skipping VTXO with policy {} during recovery", vtxo.policy_type());
+				report.push_skipped(&vtxo);
+				continue;
+			}
+
 			match vtxo.user_pubkey().and_then(|pk| keypairs.get(&pk)) {
 				Some(_) => owned.push(vtxo),
 				None => report.push_foreign(&vtxo),

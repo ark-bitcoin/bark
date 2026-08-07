@@ -20,7 +20,7 @@ use log::{debug, error, info, trace, warn};
 use tokio_util::sync::CancellationToken;
 
 
-use ark::{ProtocolEncoding, Vtxo, VtxoId};
+use ark::{ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy};
 use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::vtxo::Full;
@@ -426,7 +426,24 @@ impl Wallet {
 		&self,
 		raw_vtxos: Vec<Vec<u8>>,
 	) -> anyhow::Result<bool> {
-		let vtxos = Self::deserialize_arkoor_vtxos(&raw_vtxos);
+		let mut vtxos = Self::deserialize_arkoor_vtxos(&raw_vtxos);
+
+		// HTLC vtxos have no single owner key: they can't be attributed to
+		// us by pubkey and must be handed over through the contract
+		// protocol (see crate::htlc), not the mailbox. The server refuses
+		// to accept them into mailboxes too.
+		vtxos.retain(|v| {
+			let ret = match v.policy() {
+				VtxoPolicy::Pubkey(_) => true,
+				VtxoPolicy::ServerHtlcSend(_) | VtxoPolicy::ServerHtlcSend_v0(_) => true,
+				VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcRecv_v0(_) => true,
+				VtxoPolicy::Htlc(_) => false,
+			};
+			if !ret {
+				warn!("Ignoring VTXO with policy {} received over mailbox", v.policy_type());
+			}
+			ret
+		});
 
 		// Serialize the receive dedup across all consumers of this wallet's
 		// mailbox so two of them can't both start a receive for the same

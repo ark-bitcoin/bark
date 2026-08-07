@@ -35,6 +35,14 @@ An intermediate transaction between an arkoor input and its outputs. After expir
 A VTXO locked by an HTLC clause: a payment hash and a timeout. Used for lightning payments and swaps.
 _Avoid_: leg
 
+**payer**:
+The party of an HTLC between two users that pays for the preimage. The payer creates the HTLC and takes the refund after the HTLC expiry if nobody claims it.
+_Avoid_: refund party, funding party
+
+**claimer**:
+The party of an HTLC between two users that knows the preimage and reveals it to claim the HTLC.
+_Avoid_: claim party
+
 **expiry**:
 The block height after which the Ark server can sweep a VTXO. The user must refresh before it.
 

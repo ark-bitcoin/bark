@@ -274,7 +274,7 @@ pub(crate) async fn start_arkoor_send(
 }
 
 /// Random 128-bit identifier hex-encoded for use as the action id.
-fn new_action_id() -> String {
+pub(crate) fn new_action_id() -> String {
 	rand::random::<[u8; 16]>().to_lower_hex_string()
 }
 

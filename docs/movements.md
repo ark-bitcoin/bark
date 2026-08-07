@@ -19,6 +19,7 @@ the wallet performs.
   - [5. bark.lightning_receive](#5-barklightning_receive)
   - [6. bark.round](#6-barkround)
   - [7. bark.exit](#7-barkexit)
+  - [8. bark.htlc](#8-barkhtlc)
 - [FAQ](#faq)
 
 ## Quick Reference
@@ -103,6 +104,7 @@ The following table lists all available subsystems and their associated movement
 | `bark.lightning_send`    | `"send"`                                    | Sending funds via the Lightning Network                          |
 | `bark.lightning_receive` | `"receive"`                                 | Receiving funds via the Lightning Network                        |
 | `bark.round`             | `"refresh"` | Various different round participation methods                    |
+| `bark.htlc`              | `"send"`, `"receive"`                       | HTLCs between two ark users                                      |
 
 ## Movement Subsystems
 
@@ -553,6 +555,80 @@ A emergency exit which has been initiated.
   exit is completed.
 - The status of an exit will be `"successful"` the moment a VTXO is marked for exit, not when the exit process is
   completed since movements only track offchain funds. You can query ongoing exits for further details about an exit.
+
+---
+
+### 8. bark.htlc
+
+HTLCs between two ark users. The payer creates the HTLC and pays for the preimage. The claimer reveals the preimage to
+claim the HTLC.
+
+#### Kind: `"send"`
+The movement of the payer. It is created when the payer creates the HTLC.
+
+**Example:**
+```json
+{
+  "status": "successful",
+  "subsystem": {
+    "name": "bark.htlc",
+    "kind": "send"
+  },
+  "intended_balance_sat": -10000,
+  "effective_balance_sat": -10000,
+  "offchain_fee_sat": 0,
+  "input_vtxos": ["d9e0f1a2...:0"], // Array of VTXO IDs used to create the HTLC
+  "output_vtxos": ["b3c4d5e6...:0"], // Array of change VTXO IDs, and the refund VTXO IDs if the claimer did not claim
+  "exited_vtxos": [], // Array of HTLC VTXO IDs marked for exit if the server did not co-sign the refund in time
+  "metadata": {
+    "payment_hash": "e3b0c442...",
+    "htlc_vtxos": ["f7a8b9c0...:0"],
+    "preimage": "f50b3e22..."
+  }
+}
+```
+
+**Notes:**
+- The movement is `"pending"` for as long as the HTLC is live: nobody claimed it and the payer did not take the
+  refund.
+- The movement is `"successful"` when the claimer claimed the HTLC. The wallet notices the claim on a sync, and it
+  gets the preimage from the server. `metadata.preimage` is only present on a successful movement.
+- The movement is `"failed"` when the payer took the refund after the HTLC expiry. `effective_balance_sat` is 0
+  and `intended_balance_sat` keeps the amount of the HTLC.
+- If the server does not co-sign the refund and the HTLC VTXOs are near expiry, they are marked for exit, the movement
+  is `"failed"` and a new exit movement is created.
+- HTLC VTXOs are tracked separately in metadata and not in output_vtxos.
+
+#### Kind: `"receive"`
+The movement of the claimer. It is created when the claimer starts to claim the HTLC.
+
+**Example:**
+```json
+{
+  "status": "successful",
+  "subsystem": {
+    "name": "bark.htlc",
+    "kind": "receive"
+  },
+  "intended_balance_sat": 10000,
+  "effective_balance_sat": 10000,
+  "offchain_fee_sat": 0,
+  "input_vtxos": ["f7a8b9c0...:0"], // Array of HTLC VTXO IDs that are claimed
+  "output_vtxos": ["e1f2a3b4...:0"], // Array of VTXO IDs that the claim produced
+  "exited_vtxos": [], // Array of HTLC VTXO IDs marked for exit if the server did not co-sign the claim in time
+  "metadata": {
+    "payment_hash": "e3b0c442...",
+    "htlc_vtxos": ["f7a8b9c0...:0"]
+  }
+}
+```
+
+**Notes:**
+- The movement is `"pending"` until the server co-signs the claim. The claim reveals the preimage to the server, so the
+  wallet keeps a claim that the server did not answer and tries it again on every sync.
+- The movement is `"failed"` with an `effective_balance_sat` of 0 when the payer took the refund before the claim.
+- If the server does not co-sign the claim in time for the HTLC expiry, the HTLC VTXOs are marked for exit, the
+  movement is `"failed"` and a new exit movement is created.
 
 ---
 

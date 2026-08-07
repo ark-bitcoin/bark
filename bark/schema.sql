@@ -239,3 +239,8 @@ CREATE TABLE bark_board (
 				exit_sig                BLOB NOT NULL,
 				cosign_attestation      BLOB NOT NULL
 			);
+CREATE TABLE bark_htlc_preimage (
+				payment_hash TEXT PRIMARY KEY,
+				preimage     TEXT NOT NULL,
+				created_at   DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+			);

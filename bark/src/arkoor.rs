@@ -237,7 +237,7 @@ impl Wallet {
 		}
 
 		let change_pubkey = change_keypair.public_key();
-		if arkoor_dest.policy.user_pubkey() == Some(change_pubkey) {
+		if arkoor_dest.policy.arkoor_pubkey() == Some(change_pubkey) {
 			return Err(anyhow!("Cannot create arkoor to same address as change").into());
 		}
 
