@@ -76,6 +76,13 @@ struct PubkeyExtra {
 	server_knows_key: bool,
 }
 
+struct HtlcExtra {
+	/// The next transaction in the chain, if any.
+	next_tx: Option<ProgressSpec>,
+	/// The relative timelock of the unilateral claim clause.
+	claim_exit_delta: BlockDelta,
+}
+
 struct HtlcSendExtra {
 	/// The next transaction in the chain, if any.
 	next_tx: Option<ProgressSpec>,
@@ -180,6 +187,25 @@ fn decide_action_pubkey(params: &ActionParams<PubkeyExtra>) -> Action {
 	}
 
 	Action::Wait
+}
+
+/// Determine action for Htlc (HTLC between two users).
+///
+/// The server is not a party to the contract: every clause needs the key of
+/// a user, so there is nothing for us to claim. But once we cosigned a claim
+/// or refund, an exit of the HTLC is stale, and each party can still take
+/// the output through its unilateral clause. We progress to the cosigned
+/// spend before the first of those clauses opens.
+fn decide_action_htlc(params: &ActionParams<HtlcExtra>) -> Action {
+	// The claim party can spend after the claim exit delta and the refund
+	// party no sooner than after the exit delta.
+	let first_exit_delta = std::cmp::min(
+		params.exit_delta, params.policy_extras.claim_exit_delta,
+	);
+	let deadline = params.confirmed_at + first_exit_delta;
+
+	// If unsigned, wait: there is nothing else we can do with an HTLC.
+	try_progress(params, params.policy_extras.next_tx, deadline).unwrap_or(Action::Wait)
 }
 
 /// Determine action for ServerHtlcSend (outgoing Lightning payment).
@@ -316,13 +342,14 @@ impl ActionContextFetcher<'_> {
 				});
 				decide_action_server_htlc_recv(&params)
 			},
-			ServerVtxoPolicy::User(VtxoPolicy::Htlc(_)) => {
-				// The server is not a party to a user-to-user HTLC: the
-				// keyspend needs both users and all script clauses involve a
-				// user key, so there is nothing for us to claim. Checkpoint
-				// outputs created by cosigned spends are swept through the
-				// Checkpoint arm above.
-				Action::Wait
+			ServerVtxoPolicy::User(VtxoPolicy::Htlc(p)) => {
+				// Checkpoint outputs created by cosigned spends are swept
+				// through the Checkpoint arm above.
+				let params = params.with_policy_extras(HtlcExtra {
+					next_tx: self.fetch_progress(vtxo).await,
+					claim_exit_delta: p.claim_exit_delta,
+				});
+				decide_action_htlc(&params)
 			},
 		};
 
@@ -948,6 +975,65 @@ mod tests {
 		let txid = Txid::from_byte_array([1; 32]);
 		params.policy_extras.next_tx = Some(ProgressSpec { next_txid: txid, is_signed: false });
 		assert_eq!(decide_action_server_htlc_recv(&params), Action::Wait);
+	}
+
+	fn htlc_params(
+		chain_tip_height: u32,
+		claim_exit_delta: u16,
+		next_tx: Option<ProgressSpec>,
+	) -> ActionParams<HtlcExtra> {
+		ActionParams {
+			vtxo_id: test_vtxo_id(),
+			chain_tip_height: BlockHeight::new(chain_tip_height),
+			progress_grace_period: Some(BlockDelta::new(6)),
+			expiry_height: BlockHeight::new(1000),
+			exit_delta: BlockDelta::new(144),
+			confirmed_at: BlockHeight::new(100),
+			policy_extras: HtlcExtra {
+				next_tx,
+				claim_exit_delta: BlockDelta::new(claim_exit_delta),
+			},
+		}
+	}
+
+	/// The server holds no key that can take an HTLC that nobody spent, so
+	/// it never does anything with it, also after the exit delta.
+	#[test]
+	fn htlc_unspent_waits() {
+		assert_eq!(decide_action_htlc(&htlc_params(105, 144, None)), Action::Wait);
+		assert_eq!(decide_action_htlc(&htlc_params(900, 144, None)), Action::Wait);
+	}
+
+	/// A cosigned claim or refund is broadcast once the grace period has
+	/// passed, before the first unilateral clause of the HTLC opens.
+	#[test]
+	fn htlc_progresses_cosigned_spend() {
+		let txid = Txid::from_byte_array([1; 32]);
+		let next_tx = || Some(ProgressSpec { next_txid: txid, is_signed: true });
+
+		assert_eq!(decide_action_htlc(&htlc_params(105, 144, next_tx())), Action::Wait);
+		assert_eq!(
+			decide_action_htlc(&htlc_params(106, 144, next_tx())),
+			Action::Progress { txid, deadline: BlockHeight::new(244) },
+		);
+		// A claim exit delta below the exit delta opens the claim clause first.
+		assert_eq!(
+			decide_action_htlc(&htlc_params(106, 20, next_tx())),
+			Action::Progress { txid, deadline: BlockHeight::new(120) },
+		);
+		// A longer one does not move the deadline: the refund clause opens first.
+		assert_eq!(
+			decide_action_htlc(&htlc_params(106, 300, next_tx())),
+			Action::Progress { txid, deadline: BlockHeight::new(244) },
+		);
+	}
+
+	/// A spend that the client never registered has no signed tx to broadcast.
+	#[test]
+	fn htlc_waits_for_unsigned_spend() {
+		let txid = Txid::from_byte_array([1; 32]);
+		let next_tx = Some(ProgressSpec { next_txid: txid, is_signed: false });
+		assert_eq!(decide_action_htlc(&htlc_params(200, 144, next_tx)), Action::Wait);
 	}
 
 	fn p2tr_spk() -> bitcoin::ScriptBuf {

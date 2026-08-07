@@ -236,6 +236,8 @@ impl Server {
 		let validation = ArkoorCosignRequestValidationParams {
 			max_outputs_per_input: self.config.max_arkoor_fanout,
 			max_input_exit_depth: Some(self.config.max_vtxo_exit_depth),
+			chain_tip: self.sync_manager.chain_tip().height,
+			min_htlc_claim_exit_delta: self.config.vtxo_exit_delta,
 		};
 		let builder = self.build_cosign_request(request)
 			.badarg("invalid cosign request")?;
@@ -523,6 +525,8 @@ impl Server {
 		let validation = ArkoorCosignRequestValidationParams {
 			max_outputs_per_input: 1, // should claim all
 			max_input_exit_depth: None, // recovery op, exempt from the depth limit
+			chain_tip: tip,
+			min_htlc_claim_exit_delta: self.config.vtxo_exit_delta,
 		};
 		let builder = self.validate_cosign_request(validation, cosign_request)
 			.badarg("invalid cosign request")?;
@@ -1118,6 +1122,8 @@ impl Server {
 		let validation = ArkoorCosignRequestValidationParams {
 			max_outputs_per_input: 1, // should claim all
 			max_input_exit_depth: None, // recovery op, exempt from the depth limit
+			chain_tip: self.sync_manager.chain_tip().height,
+			min_htlc_claim_exit_delta: self.config.vtxo_exit_delta,
 		};
 		let builder = self.validate_cosign_request(validation, cosign_request)
 			.badarg("invalid cosign request")?;

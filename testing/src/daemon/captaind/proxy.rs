@@ -78,6 +78,14 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.request_lightning_pay_htlc_cosign(req).await?.into_inner())
 	}
 
+	async fn request_htlc_claim_cosign(&self, upstream: &mut ArkClient, req: protos::HtlcClaimCosignRequest) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		Ok(upstream.request_htlc_claim_cosign(req).await?.into_inner())
+	}
+
+	async fn request_htlc_refund_cosign(&self, upstream: &mut ArkClient, req: protos::ArkoorPackageCosignRequest) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		Ok(upstream.request_htlc_refund_cosign(req).await?.into_inner())
+	}
+
 	async fn initiate_lightning_payment(&self, upstream: &mut ArkClient, req: protos::InitiateLightningPaymentRequest) -> Result<protos::Empty, tonic::Status> {
 		#[allow(deprecated)]
 		Ok(upstream.initiate_lightning_payment(req).await?.into_inner())
@@ -418,6 +426,20 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		Ok(tonic::Response::new(ArkRpcProxy::request_arkoor_cosign(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
+	async fn request_htlc_claim_cosign(
+		&self, req: tonic::Request<protos::HtlcClaimCosignRequest>,
+	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::request_htlc_claim_cosign(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
+	async fn request_htlc_refund_cosign(
+		&self, req: tonic::Request<protos::ArkoorPackageCosignRequest>,
+	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::request_htlc_refund_cosign(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
 	}
 
 	async fn request_lightning_pay_htlc_cosign(

@@ -716,6 +716,19 @@ impl<'a> TryFrom<protos::LightningPayHtlcCosignRequest> for ArkoorPackageCosignR
 	}
 }
 
+impl<'a> TryFrom<protos::HtlcClaimCosignRequest> for ArkoorPackageCosignRequest<VtxoId> {
+	type Error = ConvertError;
+
+	fn try_from(v: protos::HtlcClaimCosignRequest) -> Result<Self, Self::Error> {
+		if v.parts.len() > crate::MAX_NB_VTXO_IDS {
+			return Err("too many parts in cosign request".into());
+		}
+		Ok(Self {
+			requests: v.parts.into_iter().map(|p| p.try_into()).collect::<Result<Vec<_>, _>>()?,
+		})
+	}
+}
+
 impl From<ArkoorCosignResponse> for protos::ArkoorCosignResponse {
 	fn from(v: ArkoorCosignResponse) -> Self {
 		Self {

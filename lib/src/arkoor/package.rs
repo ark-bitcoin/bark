@@ -55,6 +55,18 @@ impl<V> ArkoorPackageCosignRequest<V> {
 			.flatten()
 	}
 
+	/// Set the input spend path on all parts.
+	///
+	/// The wire format doesn't carry the input spend path, it is implied
+	/// by the RPC endpoint the request was received on. The handlers of
+	/// the htlc endpoints use this to set it authoritatively.
+	pub fn with_input_spend(mut self, input_spend: InputSpend) -> Self {
+		for r in &mut self.requests {
+			r.input_spend = input_spend;
+		}
+		self
+	}
+
 	pub fn all_outputs(
 		&self,
 	) -> impl Iterator<Item = &ArkoorDestination> + Clone {

@@ -50,6 +50,15 @@ service ArkService {
 
 	rpc RequestArkoorCosign(ArkoorPackageCosignRequest) returns (ArkoorPackageCosignResponse) {}
 
+	// * HTLC CONTRACTS
+
+	// Claim htlc vtxos by revealing their preimage through the cosigned
+	// claim clause. All outputs are the claim party's choice.
+	rpc RequestHtlcClaimCosign(HtlcClaimCosignRequest) returns (ArkoorPackageCosignResponse) {}
+	// Refund htlc vtxos through the cosigned refund clause, only granted
+	// after the htlc expiry.
+	rpc RequestHtlcRefundCosign(ArkoorPackageCosignRequest) returns (ArkoorPackageCosignResponse) {}
+
 	// * SEND LN payments
 
 	rpc RequestLightningPayHtlcCosign(LightningPayHtlcCosignRequest) returns (ArkoorPackageCosignResponse) {}
@@ -378,6 +387,14 @@ message ArkoorCosignResponse {
 
 message ArkoorPackageCosignResponse {
 	repeated ArkoorCosignResponse parts = 1;
+}
+
+// htlc contracts
+
+message HtlcClaimCosignRequest {
+	repeated ArkoorCosignRequest parts = 1;
+	// preimage of the payment hash of the htlc vtxos being claimed
+	bytes payment_preimage = 2;
 }
 
 

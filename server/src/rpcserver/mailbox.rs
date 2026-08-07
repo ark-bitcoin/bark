@@ -117,7 +117,7 @@ impl rpc::server::MailboxService for crate::Server {
 			self::badarg!("too many vtxos, max is {}", MAX_NB_MAILBOX_ARKOOR_VTXOS);
 		}
 
-		let vtxos = req.vtxos.into_iter()
+		let vtxos: Vec<Vtxo> = req.vtxos.into_iter()
 			.map(|v| Vtxo::from_bytes(v))
 			.collect::<Result<Vec<Vtxo<Full>>, _>>()?;
 		if vtxos.is_empty() {

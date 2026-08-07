@@ -13,6 +13,8 @@ mod fee_estimator;
 pub use self::fee_estimator::*;
 mod flux;
 pub use self::flux::*;
+mod htlc;
+pub use self::htlc::*;
 mod offboards;
 pub use self::offboards::*;
 mod nursery;
