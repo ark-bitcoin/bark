@@ -112,7 +112,7 @@ fn gen_attestations() {
 	ln_receive.verify(payment_hash, &vtxo).unwrap();
 	vtxo_status.verify(&vtxo).unwrap();
 	offboard_att.verify(&offboard_req, &offboard_inputs, &vtxo).unwrap();
-	arkoor_cosign.verify(&vtxo, &arkoor_outputs_refs).unwrap();
+	arkoor_cosign.verify(&vtxo, vtxo.user_pubkey().unwrap(), &arkoor_outputs_refs).unwrap();
 
 	println!("// ---- attestation_sig_check ----");
 	print_const("ROUND_ATTEMPT_HEX", &round_attempt.serialize());

@@ -379,15 +379,21 @@ pub mod scripts {
 	}
 
 	/// Verify a partial signature from either of the two parties cosigning a tx.
+	///
+	/// A `tweak` of [None] means the signature is made on the untweaked
+	/// aggregate key (e.g. an aggregate key inside a tapscript).
 	pub fn verify_partial_sig(
 		sighash: TapSighash,
-		tweak: TapTweakHash,
+		tweak: Option<TapTweakHash>,
 		signer: (PublicKey, &musig::PublicNonce),
 		other: (PublicKey, &musig::PublicNonce),
 		partial_signature: &musig::PartialSignature,
 	) -> bool {
 		let agg_nonce = musig::nonce_agg(&[&signer.1, &other.1]);
-		let agg_pk = musig::tweaked_key_agg([signer.0, other.0], tweak.to_byte_array()).0;
+		let agg_pk = match tweak {
+			Some(tweak) => musig::tweaked_key_agg([signer.0, other.0], tweak.to_byte_array()).0,
+			None => musig::key_agg([signer.0, other.0]),
+		};
 
 		let session = musig::Session::new(&agg_pk, agg_nonce, &sighash.to_byte_array());
 		session.partial_verify(

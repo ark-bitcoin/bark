@@ -477,15 +477,17 @@ impl ArkoorCosignAttestation {
 	}
 
 	/// Verify the attestation against a VTXO and outputs
+	///
+	/// The `cosign_pubkey` is the user-side key that cosigns the input
+	/// spend (see [crate::arkoor::InputSpend::cosign_pubkey]).
 	pub fn verify(
 		&self,
 		vtxo: &Vtxo,
+		cosign_pubkey: PublicKey,
 		outputs: &[&ArkoorDestination],
-	) -> Result<(), AttestationVerifyError> {
+	) -> Result<(), secp256k1::Error> {
 		let msg = Self::compute_message(vtxo.id(), outputs);
-		let user_pubkey = vtxo.user_pubkey().ok_or(NoUserPubkeyError)?;
-		SECP.verify_schnorr(&self.signature, &msg, &user_pubkey.x_only_public_key().0)?;
-		Ok(())
+		SECP.verify_schnorr(&self.signature, &msg, &cosign_pubkey.x_only_public_key().0)
 	}
 
 	fn compute_message(vtxo_id: VtxoId, outputs: &[&ArkoorDestination]) -> Message {
@@ -807,7 +809,7 @@ mod tests {
 		);
 		println!("ArkoorCosignAttestation hex: {}", attestation.serialize().as_hex());
 		encoding_roundtrip(&attestation);
-		attestation.verify(&vtxo, &outputs).expect("verification failed");
+		attestation.verify(&vtxo, vtxo.user_pubkey().unwrap(), &outputs).expect("verification failed");
 	}
 
 	#[test]

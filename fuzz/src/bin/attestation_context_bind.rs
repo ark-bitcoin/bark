@@ -186,7 +186,8 @@ fn arkoor_cosign(f: &Fixture, c: &mut Cursor) {
 	let refs_b: Vec<&ArkoorDestination> = outs_b.iter().collect();
 
 	let att = ArkoorCosignAttestation::new(f.vtxo.id(), &refs_a, &f.user_key);
-	let verify_ok = att.verify(&f.vtxo, &refs_b).is_ok();
+	let cosign_pubkey = f.vtxo.user_pubkey().expect("pubkey vtxo");
+	let verify_ok = att.verify(&f.vtxo, cosign_pubkey, &refs_b).is_ok();
 	check(verify_ok, outs_a == outs_b, "arkoor_cosign");
 }
 
