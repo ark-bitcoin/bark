@@ -80,7 +80,7 @@ impl FrontierChainListener {
 	/// Remove a vtxo from the frontier because its output was spent on-chain,
 	/// writing through the given db tx.
 	///
-	/// Returns whether the vtxo was in the frontier.
+	/// Returns the removed vtxo, or `None` if it wasn't in the frontier.
 	///
 	/// A preimage revealed by the spend is pushed to `preimages`, for the
 	/// caller to store with [Self::store_preimages_in_tx] right before it
@@ -94,9 +94,9 @@ impl FrontierChainListener {
 		spent_txid: Txid,
 		witness: &Witness,
 		preimages: &mut Vec<Preimage>,
-	) -> anyhow::Result<bool> {
+	) -> anyhow::Result<Option<ServerVtxo>> {
 		let Some((_height, vtxo)) = frontier.get(&vtxo_id) else {
-			return Ok(false);
+			return Ok(None);
 		};
 		// Try to extract a preimage from the spending witness if this is an HTLC vtxo.
 		// It is stored in the same db tx, so if that fails, block processing
@@ -111,14 +111,14 @@ impl FrontierChainListener {
 		if let Some(resolution) = chain_resolution {
 			htlc_vtxo::set_htlc_vtxo_chain_resolution(tx, vtxo_id, resolution, spent_height).await?;
 		}
-		frontier.remove(&vtxo_id);
+		let (_height, vtxo) = frontier.remove(&vtxo_id).expect("checked above");
 
 		if let Some(resolution) = chain_resolution {
 			slog!(HtlcVtxoResolvedOnChain, vtxo_id, height: spent_height,
 				resolution: resolution.as_str().to_owned(),
 			);
 		}
-		Ok(true)
+		Ok(Some(vtxo))
 	}
 
 	/// Mark all VTXOs with the given txid in their point as confirmed on this height
@@ -128,18 +128,13 @@ impl FrontierChainListener {
 		// same txid by iterating over a range.
 		let first = VtxoId::from(OutPoint::new(txid, 0));
 		let last = VtxoId::from(OutPoint::new(txid, u32::MAX));
-		for (id, (h, vtxo)) in frontier.range_mut(first..last) {
+		for (id, (h, _)) in frontier.range_mut(first..last) {
 			let was_unconfirmed = h.is_none();
 			if !was_unconfirmed {
 				error!("Unexpected re-org or duplicate block from SyncManager?");
 			}
 			self.db.write(async |t| t.register_vtxo_confirmation(*id, height).await).await?;
 			*h = Some(height);
-			if was_unconfirmed {
-				// First on-chain sighting of this frontier VTXO's funding tx:
-				// an exit-tree node has landed.
-				crate::telemetry::add_unilateral_exit(vtxo.amount().to_sat());
-			}
 		}
 		Ok(())
 	}
@@ -150,9 +145,6 @@ impl FrontierChainListener {
 	/// Unlike [Self::confirm_txid], this is a no-op when the stored height
 	/// already matches, so it is safe to use from a repair pass. Returns
 	/// whether anything changed.
-	///
-	/// Unlike [Self::confirm_txid], this doesn't fire the unilateral exit
-	/// telemetry; the caller should do so once the tx is committed.
 	pub async fn set_confirmed_in_tx(
 		&self,
 		tx: &Tx<'_>,
@@ -219,17 +211,41 @@ impl FrontierChainListener {
 		tx: &Tx<'_>,
 		frontier: &mut Frontier,
 		spending_txid: Txid,
-	) -> anyhow::Result<Vec<(VtxoId, Option<BlockHeight>, Amount, BlockHeight)>> {
+	) -> anyhow::Result<Vec<(VtxoId, Option<BlockHeight>, BlockHeight)>> {
 		let cleared = tx.clear_vtxo_spends_by_txid(spending_txid).await?;
 		let mut restored = Vec::with_capacity(cleared.len());
 		for (vtxo, confirmed_height, spent_height) in cleared {
-			let (id, amount) = (vtxo.id(), vtxo.amount());
+			let id = vtxo.id();
 			htlc_vtxo::clear_htlc_vtxo_chain_resolution(tx, id).await?;
 			self.register_in_tx(tx, frontier, vtxo, confirmed_height).await?;
-			restored.push((id, confirmed_height, amount, spent_height));
+			restored.push((id, confirmed_height, spent_height));
 		}
 		Ok(restored)
 	}
+}
+
+/// Whether this VTXO lies on a user's exit path at or after its first user
+/// VTXO, e.g. a checkpoint or user VTXO of an arkoor payment.
+pub fn is_on_user_exit(vtxo: &ServerVtxo) -> bool {
+	matches!(vtxo.policy(), ServerVtxoPolicy::User(_) | ServerVtxoPolicy::Checkpoint(_))
+}
+
+/// The amount to count as a unilateral exit when the tx creating this VTXO
+/// confirms, given whether that tx spent a VTXO already on a user's exit.
+///
+/// Only the first user VTXO on an exit path counts, so an exit through
+/// arkoor payments counts once. Internal tree nodes don't count.
+pub fn user_exit_amount(vtxo: &ServerVtxo, continues_user_exit: bool) -> Option<Amount> {
+	match vtxo.policy() {
+		ServerVtxoPolicy::User(_) if !continues_user_exit => Some(vtxo.amount()),
+		_ => None,
+	}
+}
+
+/// Log and count a user's unilateral exit.
+pub fn record_unilateral_exit(vtxo_id: VtxoId, amount: Amount) {
+	slog!(UnilateralExitDetected, vtxo_id, amount);
+	crate::telemetry::add_unilateral_exit(amount.to_sat());
 }
 
 /// Reads the witness to determine if the htlc was spent using the preimage
@@ -348,16 +364,18 @@ impl ChainEventListener for FrontierChainListener {
 
 			// Spend and register the children in one db tx, so a failure can't
 			// leave a spent parent whose children were never registered.
-			self.db.write(async |t| {
+			let exits = self.db.write(async |t| {
 				// Find vtxos in the frontier that are spent by this tx
 				let mut removed_any = false;
+				let mut continues_user_exit = false;
 				let mut preimages = Vec::new();
 				for input in &tx.input {
-					if self.spend_in_tx(
+					if let Some(spent) = self.spend_in_tx(
 						t, &mut frontier, input.previous_output.into(), height, txid, &input.witness,
 						&mut preimages,
 					).await? {
 						removed_any = true;
+						continues_user_exit |= is_on_user_exit(&spent);
 					}
 				}
 
@@ -365,15 +383,25 @@ impl ChainEventListener for FrontierChainListener {
 				// register_in_tx() skips vtxos already in the frontier, and a vtxo
 				// with a recorded spend was already advanced past (this block
 				// is being replayed), so it must not re-enter the frontier.
+				let mut exits = Vec::new();
 				if removed_any {
 					for (vtxo, spent_height, _) in t.get_vtxos_by_txid(txid).await? {
 						if spent_height.is_none() {
-							self.register_in_tx(t, &mut frontier, vtxo, Some(height)).await?;
+							let vtxo_id = vtxo.id();
+							let exit_amount = user_exit_amount(&vtxo, continues_user_exit);
+							if self.register_in_tx(t, &mut frontier, vtxo, Some(height)).await? {
+								exits.extend(exit_amount.map(|amount| (vtxo_id, amount)));
+							}
 						}
 					}
 				}
-				self.store_preimages_in_tx(t, preimages).await
+				self.store_preimages_in_tx(t, preimages).await?;
+				Ok(exits)
 			}).await?;
+			// Only once committed, so a retried block counts its exits once.
+			for (vtxo_id, amount) in exits {
+				record_unilateral_exit(vtxo_id, amount);
+			}
 		}
 
 		Ok(())

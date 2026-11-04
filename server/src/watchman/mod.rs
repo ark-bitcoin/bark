@@ -104,6 +104,7 @@ use crate::fee_estimator::FeeEstimator;
 use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, EvictedTxs, PersistedWallet};
+use crate::watchman::frontier::{is_on_user_exit, record_unilateral_exit, user_exit_amount};
 use crate::watchman::policy::ActionContextFetcher;
 
 /// A transaction spending a vtxo that is currently in the mempool.
@@ -382,16 +383,15 @@ impl Watchman {
 	async fn reindex_frontier(&self) -> anyhow::Result<ReindexStats> {
 		let _guard = self.frontier.lock().await;
 
-		let (stats, newly_confirmed) = self.db.write(async |t| {
+		let (stats, exits) = self.db.write(async |t| {
 			let mut frontier = t.get_frontier().await?;
 			self.reindex_frontier_in_tx(t, &mut frontier).await
 		}).await?;
 
-		// Now that the repairs are committed, fire the telemetry for the
-		// first on-chain sightings of frontier VTXOs' funding txs:
-		// exit-tree nodes have landed.
-		for amount in newly_confirmed {
-			crate::telemetry::add_unilateral_exit(amount.to_sat());
+		// Now that the repairs are committed, count the user VTXOs found
+		// on-chain that the regular sync missed.
+		for (vtxo_id, amount) in exits {
+			record_unilateral_exit(vtxo_id, amount);
 		}
 
 		slog!(FrontierReindexComplete,
@@ -411,10 +411,9 @@ impl Watchman {
 
 	/// The body of [Self::reindex_frontier], running inside its db tx.
 	///
-	/// Besides the statistics, returns the amounts of the frontier VTXOs
-	/// that were unconfirmed before and got a confirmation height now,
-	/// for the caller to fire the unilateral exit telemetry once the tx
-	/// is committed.
+	/// Besides the statistics, returns the user VTXOs and amounts found
+	/// on-chain that the regular sync missed, for the caller to fire the
+	/// unilateral exit telemetry once the tx is committed.
 	///
 	/// Every db access must go through `tx`: the repairs are not committed
 	/// yet, so a separate tx would not see them.
@@ -422,9 +421,9 @@ impl Watchman {
 		&self,
 		tx: &Tx<'_>,
 		frontier: &mut Frontier,
-	) -> anyhow::Result<(ReindexStats, Vec<Amount>)> {
+	) -> anyhow::Result<(ReindexStats, Vec<(VtxoId, Amount)>)> {
 		let mut stats = ReindexStats::default();
-		let mut newly_confirmed = Vec::new();
+		let mut exits = Vec::new();
 		let mut preimages = Vec::new();
 
 		// Phase 1: register unfrontiered funding vtxos, so the phases below
@@ -439,11 +438,10 @@ impl Watchman {
 		let sync_height = self.sync_height().height;
 
 		// Snapshot the frontier grouped by virtual_transaction. For each
-		// virtual txid, contains set of VTXO id, VTXO confirmation height
-		// and VTXO amount.
-		let mut by_txid = BTreeMap::<Txid, Vec<(VtxoId, Option<BlockHeight>, Amount)>>::new();
-		for (id, (height, vtxo)) in frontier.iter() {
-			by_txid.entry(id.to_point().txid).or_default().push((*id, *height, vtxo.amount()));
+		// virtual txid, contains set of VTXO id and VTXO confirmation height.
+		let mut by_txid = BTreeMap::<Txid, Vec<(VtxoId, Option<BlockHeight>)>>::new();
+		for (id, (height, _)) in frontier.iter() {
+			by_txid.entry(id.to_point().txid).or_default().push((*id, *height));
 		}
 		let mut groups = by_txid.into_iter().collect::<VecDeque<_>>();
 
@@ -468,14 +466,14 @@ impl Watchman {
 					}
 					// The VTXOs this tx spends are unspent again. Queue them
 					// so their own tx gets verified too, recursively.
-					for (id, height, amount, spent_height) in
+					for (id, height, spent_height) in
 						self.frontier.restore_spent_in_tx(tx, frontier, virtual_txid).await?
 					{
 						stats.spends_cleared += 1;
 						slog!(FrontierClearedSpend, vtxo_id: id,
 							spending_txid: virtual_txid, height: spent_height,
 						);
-						groups.push_back((id.to_point().txid, vec![(id, height, amount)]));
+						groups.push_back((id.to_point().txid, vec![(id, height)]));
 					}
 					continue 'funding;
 				},
@@ -487,13 +485,10 @@ impl Watchman {
 			let in_block_table = tx.get_block_by_height(self.block_table, block.height).await?
 				.is_some_and(|b| b.hash == block.hash);
 
-			for (id, height, amount) in group {
+			for (id, height) in group {
 				if in_block_table && height != Some(block.height) {
 					if self.frontier.set_confirmed_in_tx(tx, frontier, id, block.height).await? {
 						stats.confirmations_repaired += 1;
-						if height.is_none() {
-							newly_confirmed.push(amount);
-						}
 						slog!(FrontierRepairedConfirmation, vtxo_id: id, height: block.height);
 					}
 				}
@@ -529,12 +524,14 @@ impl Watchman {
 				for btx in &block.txdata {
 					let txid = btx.compute_txid();
 					let mut removed_any = false;
+					let mut continues_user_exit = false;
 					for input in &btx.input {
 						let id = VtxoId::from(input.previous_output);
 						if wanted.remove(&id) {
-							if self.frontier.spend_in_tx(
+							if let Some(spent) = self.frontier.spend_in_tx(
 								tx, frontier, id, height, txid, &input.witness, &mut preimages,
 							).await? {
+								continues_user_exit |= is_on_user_exit(&spent);
 								stats.spends_repaired += 1;
 								slog!(FrontierRepairedSpend, vtxo_id: id,
 									spending_txid: txid, height,
@@ -546,21 +543,29 @@ impl Watchman {
 
 					// The spending tx may itself create vtxos: register
 					// them, and queue any that are already spent again for
-					// the remainder of this same forward scan.
+					// the remainder of this same forward scan. Those spent
+					// ones were never in the frontier, so count their exits
+					// here too.
 					if removed_any {
-						let mut spending_txs = vec![(txid, height)];
-						while let Some((txid, height)) = spending_txs.pop() {
+						let mut spending_txs = vec![(txid, height, continues_user_exit)];
+						while let Some((txid, height, continues_user_exit)) = spending_txs.pop() {
 							let child_vtxos = tx.get_vtxos_by_txid(txid).await?;
 							for (vtxo, spent_height, spent_txid) in child_vtxos {
+								let exit = user_exit_amount(&vtxo, continues_user_exit)
+									.map(|amount| (vtxo.id(), amount));
 								if let Some(spent_height) = spent_height {
+									exits.extend(exit);
 									if let Some(spent_txid) = spent_txid {
-										spending_txs.push((spent_txid, spent_height));
+										let continues = continues_user_exit
+											|| is_on_user_exit(&vtxo);
+										spending_txs.push((spent_txid, spent_height, continues));
 									}
 								} else {
 									// unspent, let's add it as this one got lost
 									let child_id = vtxo.id();
 									if self.frontier.register_in_tx(tx, frontier, vtxo, Some(height)).await? {
 										stats.vtxos_added += 1;
+										exits.extend(exit);
 										slog!(FrontierRepairedVtxo, vtxo_id: child_id, height);
 									}
 									if self.bitcoind.try_get_tx_out(child_id.to_point(), false).await?.is_none() {
@@ -588,7 +593,7 @@ impl Watchman {
 		// Last, as storing holds the global settlement lock until commit.
 		self.frontier.store_preimages_in_tx(tx, preimages).await?;
 
-		Ok((stats, newly_confirmed))
+		Ok((stats, exits))
 	}
 
 	/// Scan the frontier and collect the work to be done, grouped by loop.

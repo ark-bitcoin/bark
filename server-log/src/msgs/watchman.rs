@@ -186,6 +186,13 @@ pub struct FrontierRepairedVtxo {
 impl_slog!(FrontierRepairedVtxo, INFO, "Repaired missing frontier VTXO");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnilateralExitDetected {
+	pub vtxo_id: VtxoId,
+	pub amount: Amount,
+}
+impl_slog!(UnilateralExitDetected, INFO, "A user VTXO was exited on-chain");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrontierUnresolvedSpend {
 	pub vtxo_id: VtxoId,
 }

@@ -714,7 +714,7 @@ impl Metrics {
 			.with_unit("sat")
 			.build();
 		let unilateral_exit_counter = meter.u64_counter("unilateral_exit_counter")
-			.with_description("Unilateral exits observed on-chain (one per frontier VTXO whose funding tx first confirms)")
+			.with_description("Unilateral exits observed on-chain (one per user VTXO first put on-chain on its exit path)")
 			.build();
 		let unilateral_exit_volume = meter.u64_counter("unilateral_exit_volume")
 			.with_description("Total VTXO value (sats) observed exiting unilaterally on-chain")
@@ -1237,10 +1237,9 @@ pub fn add_round_output_htlc_recv(amount_sats: u64) {
 	}
 }
 
-/// A frontier VTXO's funding tx confirmed on-chain, i.e. the user (or
-/// some watcher acting on their behalf) broadcast an exit-tree node. Each
-/// confirmed VTXO counts as one exit; the volume is the off-chain face
-/// value of the exiting VTXO.
+/// A tx spending a frontier VTXO confirmed and created a user VTXO, i.e.
+/// the user (or some watcher acting on their behalf) exited it. Each such
+/// VTXO counts as one exit; the volume is its amount.
 pub fn add_unilateral_exit(amount_sats: u64) {
 	if let Some(m) = TELEMETRY.get() {
 		let global_labels = m.global_labels();
