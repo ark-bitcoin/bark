@@ -8,6 +8,7 @@ use log::{error, info, warn};
 use parking_lot::Mutex;
 use bitcoincore_rpc::RpcApi;
 
+use ark::VtxoId;
 use ark::lightning::PaymentHash;
 use bark::exit::ExitState;
 use bark_json::primitives::VtxoStateInfo;
@@ -23,9 +24,11 @@ use server::vtxopool::VtxoTarget;
 use server_log::{
 	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
+	UnilateralExitDetected,
 };
+use tokio::sync::mpsc;
 
-use ark_testing::{TestContext, btc, require_bark_version, require_bitcoind_chain_source, sat};
+use ark_testing::{Bark, TestContext, btc, require_bark_version, require_bitcoind_chain_source, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::SlogHandler;
 use ark_testing::daemon::watchmand::Watchmand;
@@ -63,6 +66,23 @@ impl WatchmanFailureCollector {
 			panic!("watchman had failures");
 		}
 	}
+}
+
+/// The VTXOs and amounts of the [UnilateralExitDetected] logs received so far, sorted.
+fn received_exits(
+	logs: &mut mpsc::UnboundedReceiver<UnilateralExitDetected>,
+) -> Vec<(VtxoId, Amount)> {
+	let mut exits = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		exits.push((log.vtxo_id, log.amount));
+	}
+	exits.sort();
+	exits
+}
+
+/// The VTXOs and amounts in the wallet, to compare with [received_exits].
+async fn wallet_exits(bark: &Bark) -> Vec<(VtxoId, Amount)> {
+	bark.vtxos().await.into_iter().map(|v| (v.vtxo.id, v.vtxo.amount)).collect()
 }
 
 
@@ -225,11 +245,14 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
 	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
+	let mut boards = [wallet_exits(&bark1).await, wallet_exits(&bark2).await].concat();
+	boards.sort();
 
 	bark1.send_oor(bark2.address().await, sat(50_000)).await;
 
@@ -254,6 +277,10 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	assert_eq!(2, msg.vtxo_ids.len());
 	assert_eq!(250_000, msg.total_input_value.to_sat());
 	assert_eq!(248_561, msg.total_output_value.to_sat());
+
+	// Exiting the arkoor VTXO puts bark1's board VTXO on-chain first; only
+	// that one counts, not the checkpoint and arkoor VTXOs after it.
+	assert_eq!(boards, received_exits(&mut log_exits));
 }
 
 /// The watchman correctly rebuilds a frontier with erased state through the
@@ -644,6 +671,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
 
 	// Create 10 barks
 	let mut barks = Vec::new();
@@ -681,6 +709,8 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	assert_eq!(all_vtxo_ids.len(), 10);
 
 	// 2 barks exit their vtxos
+	let mut exited = [wallet_exits(&barks[0]).await, wallet_exits(&barks[1]).await].concat();
+	exited.sort();
 	barks[0].start_exit_all().await;
 	barks[1].start_exit_all().await;
 	tokio::join!(
@@ -709,6 +739,10 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 		);
 	}
 	assert_eq!(3_600_000, msg.total_input_value.to_sat());
+
+	// Only the two exited leaves count, not the round's funding outputs or
+	// the tree nodes on their way.
+	assert_eq!(exited, received_exits(&mut log_exits));
 }
 
 #[tokio::test]
