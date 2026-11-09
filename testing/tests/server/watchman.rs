@@ -24,7 +24,7 @@ use server::vtxopool::VtxoTarget;
 use server_log::{
 	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
-	UnilateralExitClaimed, UnilateralExitDetected,
+	GenesisTxConfirmed, UnilateralExitClaimed, UnilateralExitDetected,
 };
 use tokio::sync::mpsc;
 
@@ -90,6 +90,17 @@ fn received_claims(
 	}
 	claims.sort();
 	claims
+}
+
+/// The [GenesisTxConfirmed] logs received so far.
+fn received_genesis_txs(
+	logs: &mut mpsc::UnboundedReceiver<GenesisTxConfirmed>,
+) -> Vec<GenesisTxConfirmed> {
+	let mut txs = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		txs.push(log);
+	}
+	txs
 }
 
 /// The VTXOs and amounts in the wallet, to compare with [received_exits].
@@ -259,6 +270,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
 	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
 	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
 
@@ -300,6 +312,16 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	let mut claimed = claimed;
 	claimed.sort();
 	assert_eq!(claimed, received_claims(&mut log_claims));
+
+	// Both board exit txs, the checkpoint tx with its 3 outputs and the
+	// arkoor tx.
+	let genesis = received_genesis_txs(&mut log_genesis);
+	assert_eq!(4, genesis.len(), "{:#?}", genesis);
+	let genesis_vtxos = genesis.iter().flat_map(|g| g.vtxo_ids.iter()).collect::<HashSet<_>>();
+	assert_eq!(6, genesis_vtxos.len());
+	for (id, _) in &claimed {
+		assert!(genesis_vtxos.contains(id), "{} not put on-chain by a genesis tx", id);
+	}
 }
 
 /// The watchman correctly rebuilds a frontier with erased state through the
@@ -692,6 +714,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
 	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 
 	// Create 10 barks
 	let mut barks = Vec::new();
@@ -767,6 +790,17 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 
 	// Only bark0 claimed its exit.
 	assert_eq!(claimed, received_claims(&mut log_claims));
+
+	// The tree node txs and both leaf txs; how many tree nodes depends on
+	// where the two leaves ended up in the tree.
+	let genesis = received_genesis_txs(&mut log_genesis);
+	for g in &genesis {
+		assert!(g.vtxo_ids.iter().all(|id| id.to_point().txid == g.txid), "{:#?}", g);
+	}
+	let genesis_vtxos = genesis.iter().flat_map(|g| g.vtxo_ids.iter()).collect::<HashSet<_>>();
+	for (id, _) in &exited {
+		assert!(genesis_vtxos.contains(id), "{} not put on-chain by a genesis tx", id);
+	}
 }
 
 #[tokio::test]
