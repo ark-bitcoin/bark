@@ -24,7 +24,7 @@ use server::vtxopool::VtxoTarget;
 use server_log::{
 	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
-	UnilateralExitDetected,
+	UnilateralExitClaimed, UnilateralExitDetected,
 };
 use tokio::sync::mpsc;
 
@@ -78,6 +78,18 @@ fn received_exits(
 	}
 	exits.sort();
 	exits
+}
+
+/// The VTXOs and amounts of the [UnilateralExitClaimed] logs received so far, sorted.
+fn received_claims(
+	logs: &mut mpsc::UnboundedReceiver<UnilateralExitClaimed>,
+) -> Vec<(VtxoId, Amount)> {
+	let mut claims = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		claims.push((log.vtxo_id, log.amount));
+	}
+	claims.sort();
+	claims
 }
 
 /// The VTXOs and amounts in the wallet, to compare with [received_exits].
@@ -246,6 +258,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
 	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
 
@@ -259,6 +272,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	bark1.sync().await;
 	bark2.sync().await;
 
+	let claimed = wallet_exits(&bark2).await;
 	bark2.start_exit_all().await;
 	complete_exit(&ctx, &bark2).await;
 	bark2.claim_all_exits(bark2.get_onchain_address().await).await;
@@ -281,6 +295,11 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	// Exiting the arkoor VTXO puts bark1's board VTXO on-chain first; only
 	// that one counts, not the checkpoint and arkoor VTXOs after it.
 	assert_eq!(boards, received_exits(&mut log_exits));
+
+	// bark2 claimed its board and arkoor VTXOs; the server swept the rest.
+	let mut claimed = claimed;
+	claimed.sort();
+	assert_eq!(claimed, received_claims(&mut log_claims));
 }
 
 /// The watchman correctly rebuilds a frontier with erased state through the
@@ -672,6 +691,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
 
 	// Create 10 barks
 	let mut barks = Vec::new();
@@ -709,7 +729,8 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	assert_eq!(all_vtxo_ids.len(), 10);
 
 	// 2 barks exit their vtxos
-	let mut exited = [wallet_exits(&barks[0]).await, wallet_exits(&barks[1]).await].concat();
+	let claimed = wallet_exits(&barks[0]).await;
+	let mut exited = [claimed.clone(), wallet_exits(&barks[1]).await].concat();
 	exited.sort();
 	barks[0].start_exit_all().await;
 	barks[1].start_exit_all().await;
@@ -743,6 +764,9 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	// Only the two exited leaves count, not the round's funding outputs or
 	// the tree nodes on their way.
 	assert_eq!(exited, received_exits(&mut log_exits));
+
+	// Only bark0 claimed its exit.
+	assert_eq!(claimed, received_claims(&mut log_claims));
 }
 
 #[tokio::test]
