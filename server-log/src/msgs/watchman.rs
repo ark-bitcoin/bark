@@ -193,6 +193,14 @@ pub struct UnilateralExitDetected {
 impl_slog!(UnilateralExitDetected, INFO, "A user VTXO was exited on-chain");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnilateralExitClaimed {
+	pub vtxo_id: VtxoId,
+	pub policy: VtxoPolicyKind,
+	pub amount: Amount,
+}
+impl_slog!(UnilateralExitClaimed, INFO, "A user claimed an on-chain VTXO");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrontierUnresolvedSpend {
 	pub vtxo_id: VtxoId,
 }

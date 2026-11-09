@@ -248,6 +248,42 @@ pub fn record_unilateral_exit(vtxo_id: VtxoId, amount: Amount) {
 	crate::telemetry::add_unilateral_exit(amount.to_sat());
 }
 
+/// Whether the witness spends this on-chain VTXO through one of its user
+/// clauses, i.e. the user claimed it.
+///
+/// A key path spend doesn't count: it's cosigned, e.g. a forfeit.
+pub fn is_user_claim(vtxo: &ServerVtxo, witness: &Witness) -> bool {
+	let exit_delta = vtxo.exit_delta();
+	let user_script = match vtxo.policy() {
+		ServerVtxoPolicy::User(VtxoPolicy::Pubkey(p)) => {
+			p.user_pubkey_claim_clause(exit_delta).tapscript()
+		},
+		ServerVtxoPolicy::User(VtxoPolicy::ServerHtlcRecv(p)) => {
+			p.user_reveals_preimage_clause(exit_delta).tapscript()
+		},
+		ServerVtxoPolicy::User(VtxoPolicy::ServerHtlcRecv_v0(p)) => {
+			p.user_reveals_preimage_clause(exit_delta).tapscript()
+		},
+		ServerVtxoPolicy::User(VtxoPolicy::ServerHtlcSend(p)) => {
+			p.user_claim_after_expiry_clause(exit_delta).tapscript()
+		},
+		ServerVtxoPolicy::User(VtxoPolicy::ServerHtlcSend_v0(p)) => {
+			p.user_claim_after_expiry_clause(exit_delta).tapscript()
+		},
+		_ => return false,
+	};
+	witness.taproot_leaf_script().is_some_and(|leaf| {
+		leaf.version == LeafVersion::TapScript && leaf.script == user_script.as_script()
+	})
+}
+
+/// Log and count a user's claim of an on-chain VTXO.
+pub fn record_user_claim(vtxo: &ServerVtxo) {
+	let (vtxo_id, policy, amount) = (vtxo.id(), vtxo.policy().policy_type(), vtxo.amount());
+	slog!(UnilateralExitClaimed, vtxo_id, policy, amount);
+	crate::telemetry::add_unilateral_exit_claim(policy, amount.to_sat());
+}
+
 /// Reads the witness to determine if the htlc was spent using the preimage
 /// path (fulfilled) or the timeout path (revoked).
 ///
@@ -364,11 +400,12 @@ impl ChainEventListener for FrontierChainListener {
 
 			// Spend and register the children in one db tx, so a failure can't
 			// leave a spent parent whose children were never registered.
-			let exits = self.db.write(async |t| {
+			let (exits, claims) = self.db.write(async |t| {
 				// Find vtxos in the frontier that are spent by this tx
 				let mut removed_any = false;
 				let mut continues_user_exit = false;
 				let mut preimages = Vec::new();
+				let mut claims = Vec::new();
 				for input in &tx.input {
 					if let Some(spent) = self.spend_in_tx(
 						t, &mut frontier, input.previous_output.into(), height, txid, &input.witness,
@@ -376,6 +413,9 @@ impl ChainEventListener for FrontierChainListener {
 					).await? {
 						removed_any = true;
 						continues_user_exit |= is_on_user_exit(&spent);
+						if is_user_claim(&spent, &input.witness) {
+							claims.push(spent);
+						}
 					}
 				}
 
@@ -396,11 +436,14 @@ impl ChainEventListener for FrontierChainListener {
 					}
 				}
 				self.store_preimages_in_tx(t, preimages).await?;
-				Ok(exits)
+				Ok((exits, claims))
 			}).await?;
 			// Only once committed, so a retried block counts its exits once.
 			for (vtxo_id, amount) in exits {
 				record_unilateral_exit(vtxo_id, amount);
+			}
+			for vtxo in &claims {
+				record_user_claim(vtxo);
 			}
 		}
 

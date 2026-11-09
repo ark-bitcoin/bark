@@ -31,6 +31,7 @@ use tracing_subscriber::EnvFilter;
 use smallvec::SmallVec;
 use ark::mailbox::MailboxType;
 use ark::VtxoId;
+use ark::vtxo::VtxoPolicyKind;
 use ark::rounds::RoundSeq;
 
 use crate::database::ln::{LightningHtlcSubscriptionStatus, LightningPaymentStatus};
@@ -254,6 +255,8 @@ pub const RPC_ACCESS_TOKEN: &str = "rpc.access_token";
 /// Name part of the `x-user-agent` that issued the RPC, bucketed to a small
 /// allowlist to bound metric cardinality (see [bucket_user_agent]).
 pub const USER_AGENT_NAME: &str = opentelemetry_semantic_conventions::attribute::USER_AGENT_NAME;
+/// The policy of the VTXO a metric is about.
+pub const VTXO_POLICY: &str = "vtxo.policy";
 /// The [numeric status code](https://github.com/grpc/grpc/blob/v1.33.2/doc/statuscodes.md)
 /// of the gRPC request.
 pub const RPC_GRPC_STATUS_CODE: &str = opentelemetry_semantic_conventions::attribute::RPC_GRPC_STATUS_CODE;
@@ -468,6 +471,8 @@ struct Metrics {
 	round_output_htlc_recv_volume: Counter<u64>,
 	unilateral_exit_counter: Counter<u64>,
 	unilateral_exit_volume: Counter<u64>,
+	unilateral_exit_claim_counter: Counter<u64>,
+	unilateral_exit_claim_volume: Counter<u64>,
 	lightning_payment_sync_counter: Counter<u64>,
 	lightning_routing_budget_utilisation_ppm: Histogram<u64>,
 	lightning_payment_sync_queue_gauge: Gauge<u64>,
@@ -720,6 +725,13 @@ impl Metrics {
 			.with_description("Total VTXO value (sats) observed exiting unilaterally on-chain")
 			.with_unit("sat")
 			.build();
+		let unilateral_exit_claim_counter = meter.u64_counter("unilateral_exit_claim_counter")
+			.with_description("On-chain user VTXOs spent through a user clause, i.e. claimed by the user")
+			.build();
+		let unilateral_exit_claim_volume = meter.u64_counter("unilateral_exit_claim_volume")
+			.with_description("Total value (sats) of on-chain user VTXOs claimed by the user")
+			.with_unit("sat")
+			.build();
 		let lightning_payment_sync_counter = meter.u64_counter("lightning_payment_sync_counter").build();
 		let lightning_routing_budget_utilisation_ppm =
 			meter.u64_histogram("lightning_routing_budget_utilisation_ppm")
@@ -878,6 +890,8 @@ impl Metrics {
 			round_output_htlc_recv_volume,
 			unilateral_exit_counter,
 			unilateral_exit_volume,
+			unilateral_exit_claim_counter,
+			unilateral_exit_claim_volume,
 			lightning_payment_sync_counter,
 			lightning_routing_budget_utilisation_ppm,
 			lightning_payment_sync_queue_gauge,
@@ -1245,6 +1259,16 @@ pub fn add_unilateral_exit(amount_sats: u64) {
 		let global_labels = m.global_labels();
 		m.unilateral_exit_counter.add(1, global_labels);
 		m.unilateral_exit_volume.add(amount_sats, global_labels);
+	}
+}
+
+/// An on-chain user VTXO was spent through one of its user clauses, i.e.
+/// the user claimed its money on-chain.
+pub fn add_unilateral_exit_claim(policy: VtxoPolicyKind, amount_sats: u64) {
+	if let Some(m) = TELEMETRY.get() {
+		let attrs = m.with_global_labels([KeyValue::new(VTXO_POLICY, policy.to_string())]);
+		m.unilateral_exit_claim_counter.add(1, &attrs);
+		m.unilateral_exit_claim_volume.add(amount_sats, &attrs);
 	}
 }
 

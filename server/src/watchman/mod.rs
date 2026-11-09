@@ -27,6 +27,16 @@ pub enum Ctrl {
 	},
 }
 
+/// Exit activity a frontier reindex found on-chain, to log and count once
+/// its repairs are committed.
+#[derive(Default)]
+struct ExitEvents {
+	/// See [user_exit_amount].
+	exits: Vec<(VtxoId, Amount)>,
+	/// User VTXOs the user claimed, see [is_user_claim].
+	claims: Vec<ServerVtxo>,
+}
+
 /// Statistics of a frontier reindex. See [Watchman::reindex_frontier].
 #[derive(Debug, Default)]
 pub struct ReindexStats {
@@ -104,7 +114,9 @@ use crate::fee_estimator::FeeEstimator;
 use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, EvictedTxs, PersistedWallet};
-use crate::watchman::frontier::{is_on_user_exit, record_unilateral_exit, user_exit_amount};
+use crate::watchman::frontier::{
+	is_on_user_exit, is_user_claim, record_unilateral_exit, record_user_claim, user_exit_amount,
+};
 use crate::watchman::policy::ActionContextFetcher;
 
 /// A transaction spending a vtxo that is currently in the mempool.
@@ -383,15 +395,18 @@ impl Watchman {
 	async fn reindex_frontier(&self) -> anyhow::Result<ReindexStats> {
 		let _guard = self.frontier.lock().await;
 
-		let (stats, exits) = self.db.write(async |t| {
+		let (stats, events) = self.db.write(async |t| {
 			let mut frontier = t.get_frontier().await?;
 			self.reindex_frontier_in_tx(t, &mut frontier).await
 		}).await?;
 
-		// Now that the repairs are committed, count the user VTXOs found
+		// Now that the repairs are committed, count the exit activity found
 		// on-chain that the regular sync missed.
-		for (vtxo_id, amount) in exits {
+		for (vtxo_id, amount) in events.exits {
 			record_unilateral_exit(vtxo_id, amount);
+		}
+		for vtxo in &events.claims {
+			record_user_claim(vtxo);
 		}
 
 		slog!(FrontierReindexComplete,
@@ -411,9 +426,9 @@ impl Watchman {
 
 	/// The body of [Self::reindex_frontier], running inside its db tx.
 	///
-	/// Besides the statistics, returns the user VTXOs and amounts found
-	/// on-chain that the regular sync missed, for the caller to fire the
-	/// unilateral exit telemetry once the tx is committed.
+	/// Besides the statistics, returns the exit activity found on-chain
+	/// that the regular sync missed, for the caller to fire the telemetry
+	/// once the tx is committed.
 	///
 	/// Every db access must go through `tx`: the repairs are not committed
 	/// yet, so a separate tx would not see them.
@@ -421,9 +436,9 @@ impl Watchman {
 		&self,
 		tx: &Tx<'_>,
 		frontier: &mut Frontier,
-	) -> anyhow::Result<(ReindexStats, Vec<(VtxoId, Amount)>)> {
+	) -> anyhow::Result<(ReindexStats, ExitEvents)> {
 		let mut stats = ReindexStats::default();
-		let mut exits = Vec::new();
+		let mut events = ExitEvents::default();
 		let mut preimages = Vec::new();
 
 		// Phase 1: register unfrontiered funding vtxos, so the phases below
@@ -536,6 +551,9 @@ impl Watchman {
 								slog!(FrontierRepairedSpend, vtxo_id: id,
 									spending_txid: txid, height,
 								);
+								if is_user_claim(&spent, &input.witness) {
+									events.claims.push(spent);
+								}
 							}
 							removed_any = true;
 						}
@@ -554,7 +572,7 @@ impl Watchman {
 								let exit = user_exit_amount(&vtxo, continues_user_exit)
 									.map(|amount| (vtxo.id(), amount));
 								if let Some(spent_height) = spent_height {
-									exits.extend(exit);
+									events.exits.extend(exit);
 									if let Some(spent_txid) = spent_txid {
 										let continues = continues_user_exit
 											|| is_on_user_exit(&vtxo);
@@ -565,7 +583,7 @@ impl Watchman {
 									let child_id = vtxo.id();
 									if self.frontier.register_in_tx(tx, frontier, vtxo, Some(height)).await? {
 										stats.vtxos_added += 1;
-										exits.extend(exit);
+										events.exits.extend(exit);
 										slog!(FrontierRepairedVtxo, vtxo_id: child_id, height);
 									}
 									if self.bitcoind.try_get_tx_out(child_id.to_point(), false).await?.is_none() {
@@ -593,7 +611,7 @@ impl Watchman {
 		// Last, as storing holds the global settlement lock until commit.
 		self.frontier.store_preimages_in_tx(tx, preimages).await?;
 
-		Ok((stats, exits))
+		Ok((stats, events))
 	}
 
 	/// Scan the frontier and collect the work to be done, grouped by loop.
