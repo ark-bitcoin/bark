@@ -8,6 +8,7 @@ use tracing::{error, trace};
 
 use ark::{ServerVtxo, ServerVtxoPolicy, VtxoId, VtxoPolicy};
 use ark::lightning::Preimage;
+use ark::vtxo::VtxoPolicyKind;
 use ark::vtxo::policy::clause::{HashDelaySignClause, HashDelaySignClause_v0, TapScriptClause};
 use bitcoin_ext::BlockHeight;
 
@@ -284,6 +285,14 @@ pub fn record_user_claim(vtxo: &ServerVtxo) {
 	crate::telemetry::add_unilateral_exit_claim(policy, amount.to_sat());
 }
 
+/// Log and count a confirmed genesis tx and the VTXOs it put on-chain.
+pub fn record_genesis_tx(txid: Txid, height: BlockHeight, vtxos: &[(VtxoId, VtxoPolicyKind)]) {
+	slog!(GenesisTxConfirmed, txid, height,
+		vtxo_ids: vtxos.iter().map(|(id, _)| *id).collect(),
+	);
+	crate::telemetry::add_onchain_genesis_tx(vtxos.iter().map(|(_, policy)| *policy));
+}
+
 /// Reads the witness to determine if the htlc was spent using the preimage
 /// path (fulfilled) or the timeout path (revoked).
 ///
@@ -400,7 +409,7 @@ impl ChainEventListener for FrontierChainListener {
 
 			// Spend and register the children in one db tx, so a failure can't
 			// leave a spent parent whose children were never registered.
-			let (exits, claims) = self.db.write(async |t| {
+			let (exits, claims, added_vtxos) = self.db.write(async |t| {
 				// Find vtxos in the frontier that are spent by this tx
 				let mut removed_any = false;
 				let mut continues_user_exit = false;
@@ -424,26 +433,32 @@ impl ChainEventListener for FrontierChainListener {
 				// with a recorded spend was already advanced past (this block
 				// is being replayed), so it must not re-enter the frontier.
 				let mut exits = Vec::new();
+				let mut added_vtxos = Vec::new();
 				if removed_any {
 					for (vtxo, spent_height, _) in t.get_vtxos_by_txid(txid).await? {
 						if spent_height.is_none() {
 							let vtxo_id = vtxo.id();
+							let policy = vtxo.policy().policy_type();
 							let exit_amount = user_exit_amount(&vtxo, continues_user_exit);
 							if self.register_in_tx(t, &mut frontier, vtxo, Some(height)).await? {
+								added_vtxos.push((vtxo_id, policy));
 								exits.extend(exit_amount.map(|amount| (vtxo_id, amount)));
 							}
 						}
 					}
 				}
 				self.store_preimages_in_tx(t, preimages).await?;
-				Ok((exits, claims))
+				Ok((exits, claims, added_vtxos))
 			}).await?;
-			// Only once committed, so a retried block counts its exits once.
+			// Only once committed, so a retried block counts these once.
 			for (vtxo_id, amount) in exits {
 				record_unilateral_exit(vtxo_id, amount);
 			}
 			for vtxo in &claims {
 				record_user_claim(vtxo);
+			}
+			if !added_vtxos.is_empty() {
+				record_genesis_tx(txid, height, &added_vtxos);
 			}
 		}
 

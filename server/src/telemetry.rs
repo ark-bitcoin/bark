@@ -473,6 +473,8 @@ struct Metrics {
 	unilateral_exit_volume: Counter<u64>,
 	unilateral_exit_claim_counter: Counter<u64>,
 	unilateral_exit_claim_volume: Counter<u64>,
+	onchain_genesis_tx_counter: Counter<u64>,
+	onchain_genesis_output_counter: Counter<u64>,
 	lightning_payment_sync_counter: Counter<u64>,
 	lightning_routing_budget_utilisation_ppm: Histogram<u64>,
 	lightning_payment_sync_queue_gauge: Gauge<u64>,
@@ -732,6 +734,12 @@ impl Metrics {
 			.with_description("Total value (sats) of on-chain user VTXOs claimed by the user")
 			.with_unit("sat")
 			.build();
+		let onchain_genesis_tx_counter = meter.u64_counter("onchain_genesis_tx_counter")
+			.with_description("Confirmed txs that spend an on-chain VTXO and put new VTXOs on-chain")
+			.build();
+		let onchain_genesis_output_counter = meter.u64_counter("onchain_genesis_output_counter")
+			.with_description("VTXOs put on-chain by confirmed genesis txs")
+			.build();
 		let lightning_payment_sync_counter = meter.u64_counter("lightning_payment_sync_counter").build();
 		let lightning_routing_budget_utilisation_ppm =
 			meter.u64_histogram("lightning_routing_budget_utilisation_ppm")
@@ -892,6 +900,8 @@ impl Metrics {
 			unilateral_exit_volume,
 			unilateral_exit_claim_counter,
 			unilateral_exit_claim_volume,
+			onchain_genesis_tx_counter,
+			onchain_genesis_output_counter,
 			lightning_payment_sync_counter,
 			lightning_routing_budget_utilisation_ppm,
 			lightning_payment_sync_queue_gauge,
@@ -1269,6 +1279,18 @@ pub fn add_unilateral_exit_claim(policy: VtxoPolicyKind, amount_sats: u64) {
 		let attrs = m.with_global_labels([KeyValue::new(VTXO_POLICY, policy.to_string())]);
 		m.unilateral_exit_claim_counter.add(1, &attrs);
 		m.unilateral_exit_claim_volume.add(amount_sats, &attrs);
+	}
+}
+
+/// A genesis tx confirmed: it spent an on-chain VTXO and put the VTXOs
+/// with these policies on-chain.
+pub fn add_onchain_genesis_tx(output_policies: impl IntoIterator<Item = VtxoPolicyKind>) {
+	if let Some(m) = TELEMETRY.get() {
+		m.onchain_genesis_tx_counter.add(1, m.global_labels());
+		for policy in output_policies {
+			let attrs = m.with_global_labels([KeyValue::new(VTXO_POLICY, policy.to_string())]);
+			m.onchain_genesis_output_counter.add(1, &attrs);
+		}
 	}
 }
 

@@ -35,6 +35,8 @@ struct ExitEvents {
 	exits: Vec<(VtxoId, Amount)>,
 	/// User VTXOs the user claimed, see [is_user_claim].
 	claims: Vec<ServerVtxo>,
+	/// Genesis txs with their height and the VTXOs they put on-chain.
+	genesis_txs: Vec<(Txid, BlockHeight, Vec<(VtxoId, VtxoPolicyKind)>)>,
 }
 
 /// Statistics of a frontier reindex. See [Watchman::reindex_frontier].
@@ -99,6 +101,7 @@ use tokio::sync::watch;
 use tracing::{info, trace, warn};
 
 use ark::{ServerVtxo, ServerVtxoPolicy, VtxoId};
+use ark::vtxo::VtxoPolicyKind;
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, BlockRef, TransactionExt, TxStatus, P2TR_DUST};
 use bitcoin_ext::rpc::BitcoinAsyncRpcExt;
@@ -115,7 +118,8 @@ use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, EvictedTxs, PersistedWallet};
 use crate::watchman::frontier::{
-	is_on_user_exit, is_user_claim, record_unilateral_exit, record_user_claim, user_exit_amount,
+	is_on_user_exit, is_user_claim, record_genesis_tx, record_unilateral_exit, record_user_claim,
+	user_exit_amount,
 };
 use crate::watchman::policy::ActionContextFetcher;
 
@@ -408,6 +412,9 @@ impl Watchman {
 		for vtxo in &events.claims {
 			record_user_claim(vtxo);
 		}
+		for (txid, height, vtxos) in &events.genesis_txs {
+			record_genesis_tx(*txid, *height, vtxos);
+		}
 
 		slog!(FrontierReindexComplete,
 			entries_checked: stats.entries_checked,
@@ -563,16 +570,19 @@ impl Watchman {
 					// them, and queue any that are already spent again for
 					// the remainder of this same forward scan. Those spent
 					// ones were never in the frontier, so count their exits
-					// here too.
+					// and genesis tx here too.
 					if removed_any {
 						let mut spending_txs = vec![(txid, height, continues_user_exit)];
 						while let Some((txid, height, continues_user_exit)) = spending_txs.pop() {
 							let child_vtxos = tx.get_vtxos_by_txid(txid).await?;
+							let mut genesis_vtxos = Vec::new();
 							for (vtxo, spent_height, spent_txid) in child_vtxos {
 								let exit = user_exit_amount(&vtxo, continues_user_exit)
 									.map(|amount| (vtxo.id(), amount));
+								let genesis_vtxo = (vtxo.id(), vtxo.policy().policy_type());
 								if let Some(spent_height) = spent_height {
 									events.exits.extend(exit);
+									genesis_vtxos.push(genesis_vtxo);
 									if let Some(spent_txid) = spent_txid {
 										let continues = continues_user_exit
 											|| is_on_user_exit(&vtxo);
@@ -584,12 +594,16 @@ impl Watchman {
 									if self.frontier.register_in_tx(tx, frontier, vtxo, Some(height)).await? {
 										stats.vtxos_added += 1;
 										events.exits.extend(exit);
+										genesis_vtxos.push(genesis_vtxo);
 										slog!(FrontierRepairedVtxo, vtxo_id: child_id, height);
 									}
 									if self.bitcoind.try_get_tx_out(child_id.to_point(), false).await?.is_none() {
 										wanted.insert(child_id);
 									}
 								}
+							}
+							if !genesis_vtxos.is_empty() {
+								events.genesis_txs.push((txid, height, genesis_vtxos));
 							}
 						}
 					}

@@ -201,6 +201,15 @@ pub struct UnilateralExitClaimed {
 impl_slog!(UnilateralExitClaimed, INFO, "A user claimed an on-chain VTXO");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenesisTxConfirmed {
+	pub txid: Txid,
+	pub height: BlockHeight,
+	/// The VTXOs this tx put on-chain.
+	pub vtxo_ids: Vec<VtxoId>,
+}
+impl_slog!(GenesisTxConfirmed, INFO, "A genesis tx confirmed and put VTXOs on-chain");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrontierUnresolvedSpend {
 	pub vtxo_id: VtxoId,
 }
