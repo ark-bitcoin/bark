@@ -511,7 +511,7 @@ use ark::vtxo::{Full, PubkeyVtxoPolicy, VtxoRef, VTXO_DUST};
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockDelta, BlockHeight, TxStatus};
 use server_rpc::{
-	protos, ServerConnection, MAX_NB_REGISTER_VTXOS, MAX_NB_ROUND_PARTICIPATION_INPUTS,
+	protos, ServerConnection, MAX_NB_REGISTER_VTXOS,
 	MAX_NB_VTXO_IDS,
 };
 use server_rpc::protos::VtxoSpendState;
@@ -2458,7 +2458,7 @@ impl Wallet {
 
 	/// Builds a participation that refreshes `vtxos` into a single new VTXO.
 	///
-	/// With more than [MAX_NB_ROUND_PARTICIPATION_INPUTS] VTXOs, only those
+	/// With more VTXOs than the server takes in one participation, only those
 	/// that expire first are included. Returns [None] if `vtxos` is empty.
 	pub async fn build_refresh_participation<V: VtxoRef>(
 		&self,
@@ -2499,24 +2499,25 @@ impl Wallet {
 			vtxos
 		};
 
-		// The server refuses more inputs, so refresh the ones expiring first
-		// and leave the rest for a later round.
-		if vtxos.len() > MAX_NB_ROUND_PARTICIPATION_INPUTS {
-			warn!("Refreshing only the {} of {} VTXOs that expire first",
-				MAX_NB_ROUND_PARTICIPATION_INPUTS, vtxos.len(),
-			);
-			vtxos.sort_by_key(|v| v.expiry_height());
-			vtxos.truncate(MAX_NB_ROUND_PARTICIPATION_INPUTS);
-		}
-		let total_amount = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
-
 		if vtxos.is_empty() {
 			info!("Skipping refresh since no VTXOs are provided.");
 			return Ok(None);
 		}
 
-		// Calculate refresh fees
+		// The server refuses more inputs than its cap, so refresh the ones
+		// expiring first and leave the rest for a later round.
 		let (_, ark_info) = self.require_server().await?;
+		let max_inputs = self.planner_config(&ark_info).max_inputs;
+		if vtxos.len() > max_inputs {
+			warn!("Refreshing only the {} of {} VTXOs that expire first",
+				max_inputs, vtxos.len(),
+			);
+			vtxos.sort_by_key(|v| v.expiry_height());
+			vtxos.truncate(max_inputs);
+		}
+		let total_amount = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
+
+		// Calculate refresh fees
 		let refresh_height = match height {
 			Some(height) => height,
 			None => self.inner.chain.tip().await?,
@@ -2530,6 +2531,23 @@ impl Wallet {
 		info!("Refreshing {} VTXOs (total amount = {}, fee = {}, output = {}).",
 			vtxos.len(), total_amount, fee, output_amount,
 		);
+		// Check the single output before a key is derived for it, so a
+		// refresh the server refuses costs no key.
+		if let Some(max) = ark_info.max_vtxo_amount {
+			ensure!(output_amount <= max,
+				"the refresh output of {} exceeds the server's maximum VTXO amount of {}",
+				output_amount, max,
+			);
+		}
+		match ark_info.max_round_amount {
+			Some(max) if max == Amount::ZERO => bail!(refresh::ROUNDS_DISABLED),
+			Some(max) => ensure!(output_amount <= max,
+				"the refresh output of {} exceeds the server's maximum round amount of {}",
+				output_amount, max,
+			),
+			None => {},
+		}
+
 		let (user_keypair, _) = self.derive_store_next_keypair().await?;
 		let req = VtxoRequest {
 			policy: VtxoPolicy::Pubkey(PubkeyVtxoPolicy { user_pubkey: user_keypair.public_key() }),
@@ -2545,9 +2563,8 @@ impl Wallet {
 
 	/// This will refresh the provided VTXOs in an interactive round and wait until end
 	///
-	/// A round participation takes at most [MAX_NB_ROUND_PARTICIPATION_INPUTS]
-	/// VTXOs, so only the ones that expire first are refreshed. The rest stay
-	/// as they are, to refresh in another call.
+	/// With more VTXOs than the server takes in one participation, only the
+	/// ones that expire first are refreshed. The rest stay for another call.
 	///
 	/// VTXOs that must or should be refreshed are added too (see
 	/// [Wallet::interactive_refresh_set]).
@@ -2580,8 +2597,8 @@ impl Wallet {
 	/// VTXOs that must or should be refreshed are added too (see
 	/// [Wallet::interactive_refresh_set]).
 	///
-	/// Like [Wallet::refresh_vtxos], it refreshes at most
-	/// [MAX_NB_ROUND_PARTICIPATION_INPUTS] VTXOs, the ones that expire first.
+	/// Like [Wallet::refresh_vtxos], it refreshes at most as many VTXOs as the
+	/// server takes in one participation, the ones that expire first.
 	/// The inputs of the returned state's participation are the VTXOs that
 	/// were included.
 	///
