@@ -901,6 +901,28 @@ pub fn get_exit_vtxo_entries(conn: &Connection) -> anyhow::Result<Vec<StoredExit
 	Ok(result)
 }
 
+/// See [crate::persist::BarkPersister::get_exited_vtxos_without_live_exit].
+pub fn get_exited_vtxos_without_live_exit(conn: &Connection) -> anyhow::Result<Vec<WalletVtxo>> {
+	let query = format!(
+		"SELECT {VTXO_VIEW_COLUMNS}
+		FROM vtxo_view
+		WHERE state_kind IN (SELECT atom FROM json_each(?1))
+			AND NOT EXISTS (
+				SELECT 1 FROM bark_exit_states AS e
+				WHERE e.vtxo_id = vtxo_view.id AND json_extract(e.state, '$.type') != ?2
+			)
+		ORDER BY expiry_height ASC, amount_sat DESC",
+	);
+
+	let mut statement = conn.prepare(&query)?;
+	let rows = statement.query(params![
+		serde_json::to_string(&[VtxoStateKind::Exited])?,
+		ExitStateKind::Canceled.as_str(),
+	])?;
+
+	rows_to_wallet_vtxos(rows)
+}
+
 pub fn get_exit_vtxo_entry(conn: &Connection, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
 	let mut statement = conn.prepare(
 		"SELECT vtxo_id, state, history, movement_id FROM bark_exit_states WHERE vtxo_id = ?1;",

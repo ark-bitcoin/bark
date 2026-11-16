@@ -535,7 +535,7 @@ use crate::refresh::{MaintenanceRefresh, RefreshManager};
 use crate::round::{RoundFlowKind, RoundParticipation, RoundSecretNonces, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::rejected_vtxos_from_error;
-use crate::vtxo::{FilterVtxos, VtxoStateKind, VtxoValidationError};
+use crate::vtxo::{FilterVtxos, VtxoState, VtxoStateKind, VtxoValidationError};
 use crate::vtxo::selection::{must_refresh_height, InputSelection, SelectedFeeInfos};
 
 #[cfg(all(feature = "wasm-web", feature = "socks5-proxy"))]
@@ -2379,9 +2379,20 @@ impl Wallet {
 
 		// Skip VTXOs already being exited.
 		let exiting = self.exit_mgr().get_exit_vtxo_ids().await;
-		let vtxos = self.inner.db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await?
+		let mut vtxos = self.inner.db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await?
 			.into_iter()
-			.filter(|v| !exiting.contains(&v.vtxo.id()));
+			.filter(|v| !exiting.contains(&v.vtxo.id()))
+			.collect::<Vec<_>>();
+		// Also retry claims below whose exit never got stored, e.g. after a crash. A canceled
+		// entry is one from before the claim, overwritten when the exit restarts: the user can't
+		// cancel an adopted exit, since cancel_exit refuses once the VTXO's funding tx is
+		// on-chain, which is what got it adopted.
+		//
+		// This assumes one process maintains the wallet, as the datadir lock enforces: another
+		// one could also find no live exit here and start a second one.
+		vtxos.extend(self.inner.db.get_exited_vtxos_without_live_exit().await?
+			.into_iter()
+			.filter(|v| !exiting.contains(&v.vtxo.id())));
 
 		// Check each candidate's funding tx in parallel.
 		let mut checked = FuturesUnordered::new();
@@ -2397,8 +2408,29 @@ impl Wallet {
 		let mut to_exit = Vec::new();
 		while let Some((vtxo, status)) = futures::StreamExt::next(&mut checked).await {
 			match status {
-				Ok(TxStatus::NotFound) => {},
+				Ok(TxStatus::NotFound) => if vtxo.state.kind() == VtxoStateKind::Exited {
+					// The claimed exit left the mempool, so the VTXO is spendable again.
+					match self.exit_mgr().release_vtxo_without_exit(vtxo.vtxo.id()).await {
+						Ok(true) => info!("Released VTXO {}, its claimed exit is no longer on-chain",
+							vtxo.vtxo.id(),
+						),
+						Ok(false) => {},
+						Err(e) => warn!("Failed to release VTXO {}: {:#}", vtxo.vtxo.id(), e),
+					}
+				},
 				Ok(_) => {
+					if vtxo.state.kind() == VtxoStateKind::Spendable {
+						// Claim it atomically, the snapshot is stale and a payment may hold it now.
+						let claimed = self.set_vtxo_states(
+							[vtxo.vtxo.id()], &VtxoState::Exited, &[VtxoStateKind::Spendable],
+						).await;
+						if let Err(e) = claimed {
+							info!("Not adopting the on-chain exit of VTXO {}: {:#}",
+								vtxo.vtxo.id(), e,
+							);
+							continue;
+						}
+					}
 					info!("VTXO {} was exited on-chain without us; routing it to a claimable exit",
 						vtxo.vtxo.id(),
 					);
@@ -2410,15 +2442,22 @@ impl Wallet {
 			}
 		}
 
-		if !to_exit.is_empty() {
-			self.exit_mgr().start_exit_for_vtxos(&to_exit).await
-				.context("failed to start exit for on-chain-exited VTXOs")?;
+		// One at a time, so one failure doesn't hold up the others. A failed one stays
+		// claimed without an exit and is retried on the next block.
+		let mut started = false;
+		for vtxo in &to_exit {
+			match self.exit_mgr().start_exit_for_vtxos(&[vtxo]).await {
+				Ok(()) => started = true,
+				Err(e) => warn!("Failed to start exit for on-chain-exited VTXO {}: {:#}",
+					vtxo.id(), e,
+				),
+			}
+		}
 
-			*lock = Some(tip);
+		*lock = Some(tip);
+		if started {
 			self.sync_exits().await
 				.context("failed to sync exits after starting new ones")?;
-		} else {
-			*lock = Some(tip);
 		}
 
 		Ok(())
