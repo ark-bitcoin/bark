@@ -1,0 +1,17 @@
+- Add the `RequestHtlcClaimCosign`, `RequestHtlcRefundCosign` and
+  `CheckHtlcSettlement` RPCs
+  The server cosigns the claim and refund of an HTLC VTXO between two users.
+  The payer of an HTLC gets the preimage that the claimer revealed from
+  `CheckHtlcSettlement`. When an HTLC VTXO that was claimed or refunded is
+  exited, the watchman broadcasts the spend that the server cosigned.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
+- Cosign a repeated arkoor request again after its input expired
+  A client that lost the response to a cosign request sends it again. The
+  server marked the inputs as spent the first time, so refusing the repeat
+  left the client without its outputs.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
+- Tell old clients to update when their mailbox holds a script arkoor VTXO
+  `ReadMailbox` and `SubscribeMailbox` return an error to a client on a
+  protocol version from before the script arkoor genesis transition, which
+  cannot decode such a VTXO and would drop the payment.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)

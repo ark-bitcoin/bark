@@ -1,0 +1,10 @@
+- Add HTLCs between two users
+  The payer creates an HTLC with `Wallet::create_htlc` and the claimer
+  claims it with the preimage through `Wallet::claim_htlc`. Each side has
+  one `bark.htlc` movement, `send` for the payer and `receive` for the
+  claimer, that stays pending until the HTLC is settled. A sync of the payer
+  notices the claim and stores the preimage, which `Wallet::htlc_preimage`
+  returns, or it takes the refund after the HTLC expiry.
+  The wallet registers the HTLC VTXOs for emergency exit when the server
+  does not co-sign a claim or a refund in time.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
