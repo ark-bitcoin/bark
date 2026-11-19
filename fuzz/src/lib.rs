@@ -198,6 +198,24 @@ pub mod harness {
 	}
 }
 
+/// Fail the oracle when `encoded`, the encoding of the value decoded from
+/// `input`, differs from `input`.
+///
+/// `ProtocolEncoding::deserialize` rejects trailing bytes, so the value comes
+/// from all of `input`. A decoder that also accepts a second form of a value,
+/// for example a non-minimal compact size, fails this check: one object then
+/// has two byte forms.
+#[track_caller]
+pub fn oracle_canonical(input: &[u8], encoded: &[u8]) {
+	if input != encoded {
+		let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+		harness::oracle_fail(format_args!(
+			"the encoding of the decoded value differs from the input ({} bytes in, {} bytes out): {hex}",
+			input.len(), encoded.len(),
+		));
+	}
+}
+
 /// Splice fuzzer bytes into a baseline, varying its **length** as well as its
 /// content.
 ///

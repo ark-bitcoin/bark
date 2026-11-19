@@ -19,6 +19,12 @@ fn do_test(data: &[u8]) {
 
 	if let Ok(tree) = result {
 		let serialized = tree.serialize();
+		// The older version 0x01, with a 4-byte signature count, decodes too and
+		// encodes again as the current version: only an input in the current
+		// version must come back.
+		if data.first() == serialized.first() {
+			bark_fuzz::oracle_canonical(data, &serialized);
+		}
 
 		let tree2: SignedVtxoTreeSpec =
 			SignedVtxoTreeSpec::deserialize(&mut serialized.as_slice())

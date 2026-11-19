@@ -19,6 +19,7 @@ fn do_test(data: &[u8]) {
 
 	if let Ok(bundle) = result {
 		let serialized = bundle.serialize();
+		bark_fuzz::oracle_canonical(data, &serialized);
 
 		let bundle2: HashLockedForfeitBundle =
 			HashLockedForfeitBundle::deserialize(&mut serialized.as_slice())

@@ -40,6 +40,7 @@ fn test_server_policy(data: &[u8]) {
 
 	if let Ok(policy) = result {
 		let serialized = policy.serialize();
+		bark_fuzz::oracle_canonical(data, &serialized);
 
 		let policy2 = ServerVtxoPolicy::deserialize(&mut serialized.as_slice())
 			.oracle("re-serialization should succeed");
@@ -60,6 +61,7 @@ fn test_user_policy(data: &[u8]) {
 
 	if let Ok(policy) = result {
 		let serialized = policy.serialize();
+		bark_fuzz::oracle_canonical(data, &serialized);
 
 		let policy2 = VtxoPolicy::deserialize(&mut serialized.as_slice())
 			.oracle("re-serialization should succeed");
