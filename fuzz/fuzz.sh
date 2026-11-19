@@ -317,34 +317,37 @@ run_fuzzing() {
                 HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -M"
             fi
 
-            # Determine input corpus path
+            # Determine input corpus path. honggfuzz grows its -f dir, so this is
+            # where new units land. cargo-hfuzz passes its own -f for the workspace
+            # first; the one in HFUZZ_RUN_ARGS comes later and wins.
             if [ -n "$USE_CORPUS" ]; then
                 corpus_dir="$USE_CORPUS/fuzz_corpora/$target/input"
-                if [ -d "$corpus_dir" ]; then
-                    HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -f $corpus_dir"
-                    echo "Using corpus from: $corpus_dir"
-                else
-                    echo "Warning: No corpus found for target '$target' at $corpus_dir" >&2
-                fi
-            elif [ -d "$FUZZ_DIR/hfuzz_input/$target" ]; then
-                # Seed honggfuzz's gitignored workspace corpus from the tracked,
-                # read-only seed dir. Do NOT point honggfuzz (-f) at hfuzz_input:
-                # it owns its -f dir and a `--minimize` (-M) pass rewrites it to
-                # hash-named units, deleting the committed seeds.
-                ws_input="$FUZZ_DIR/hfuzz_workspace/$target/input"
-                mkdir -p "$ws_input"
-                cp -n "$FUZZ_DIR/hfuzz_input/$target/input/"* "$ws_input/" 2>/dev/null || true
+                # Create it rather than skip -f: without it the target would fall
+                # back to the workspace and grow its corpus outside the repo.
+                mkdir -p "$corpus_dir"
+                HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -f $corpus_dir"
+                echo "Using corpus from: $corpus_dir"
+            else
+                corpus_dir="$FUZZ_DIR/hfuzz_workspace/$target/input"
+            fi
+
+            # Seed the corpus from the tracked, read-only seed dir. Do NOT point
+            # honggfuzz (-f) at hfuzz_input: it owns its -f dir and a `--minimize`
+            # (-M) pass rewrites it to hash-named units, deleting the committed
+            # seeds.
+            if [ -d "$FUZZ_DIR/hfuzz_input/$target" ]; then
+                mkdir -p "$corpus_dir"
+                cp -n "$FUZZ_DIR/hfuzz_input/$target/input/"* "$corpus_dir/" 2>/dev/null || true
             fi
 
             # Replay also re-executes the saved contained-panic reproducers, so
             # value-dependent panics that never entered the coverage corpus are
             # surfaced (and summarized) too.
-            if [ "$REPLAY" = "1" ] && [ -z "$USE_CORPUS" ]; then
+            if [ "$REPLAY" = "1" ]; then
                 saved_dir="$FUZZ_DIR/hfuzz_workspace/$target/contained"
                 if [ -d "$saved_dir" ]; then
-                    ws_input="$FUZZ_DIR/hfuzz_workspace/$target/input"
-                    mkdir -p "$ws_input"
-                    cp -n "$saved_dir"/* "$ws_input/" 2>/dev/null || true
+                    mkdir -p "$corpus_dir"
+                    cp -n "$saved_dir"/* "$corpus_dir/" 2>/dev/null || true
                 fi
             fi
 
