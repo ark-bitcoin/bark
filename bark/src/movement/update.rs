@@ -1,6 +1,5 @@
 use bdk_esplora::esplora_client::Amount;
 use bitcoin::SignedAmount;
-use chrono::DateTime;
 
 use ark::vtxo::VtxoRef;
 use ark::VtxoId;
@@ -213,7 +212,7 @@ impl MovementUpdate {
 		self
 	}
 
-	pub fn apply_to(self, movement: &mut Movement, at: DateTime<chrono::Local>) {
+	pub fn apply_to(self, movement: &mut Movement, at: jiff::Timestamp) {
 		movement.time.updated_at = at;
 		if let Some(metadata) = self.metadata {
 			metadata.apply_to(&mut movement.metadata);

@@ -175,11 +175,9 @@ fn test_pubkey() -> bitcoin::secp256k1::PublicKey {
 /// SQLite stores timestamps as `%Y-%m-%d %H:%M:%f` (millisecond precision).
 /// Using a pre-truncated value ensures the stored timestamp round-trips equal
 /// to the input.
-fn test_time() -> chrono::DateTime<chrono::Local> {
-	let ms = chrono::Local::now().timestamp_millis();
-	chrono::DateTime::from_timestamp_millis(ms)
-		.unwrap()
-		.with_timezone(&chrono::Local)
+fn test_time() -> jiff::Timestamp {
+	let ms = jiff::Timestamp::now().as_millisecond();
+	jiff::Timestamp::from_millisecond(ms).unwrap()
 }
 
 fn empty_round_state() -> RoundState {

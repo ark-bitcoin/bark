@@ -11,6 +11,7 @@
 mod convert;
 mod migrations;
 mod query;
+mod timestamp;
 
 
 use std::path::{Path, PathBuf};
@@ -18,7 +19,6 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use bitcoin::{Amount, Txid};
 use bitcoin::secp256k1::PublicKey;
-use chrono::DateTime;
 use lightning_invoice::Bolt11Invoice;
 use log::debug;
 use rusqlite::Connection;
@@ -119,7 +119,7 @@ impl BarkPersister for SqliteClient {
 	async fn create_new_movement(&self,
 		status: MovementStatus,
 		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
+		time: jiff::Timestamp,
 		action_id: Option<&str>,
 	) -> anyhow::Result<MovementId> {
 		let mut conn = self.connect()?;
@@ -132,7 +132,7 @@ impl BarkPersister for SqliteClient {
 	async fn get_or_create_movement_for_action(
 		&self,
 		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
+		time: jiff::Timestamp,
 		action_id: &str,
 		update: MovementUpdate,
 	) -> anyhow::Result<(MovementId, bool)> {

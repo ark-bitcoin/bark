@@ -193,7 +193,7 @@ pub enum Progress {
 		#[serde(with = "bitcoin_ext::serde::encodable")]
 		offboard_tx: Transaction,
 		movement_id: MovementId,
-		created_at: chrono::DateTime<chrono::Utc>,
+		created_at: jiff::Timestamp,
 	},
 }
 
@@ -887,7 +887,7 @@ async fn adopt_broadcast_offboard(
 		offboard_txid,
 		offboard_tx,
 		movement_id,
-		created_at: chrono::Utc::now(),
+		created_at: jiff::Timestamp::now(),
 	}))
 }
 
@@ -908,7 +908,7 @@ async fn broadcast_offboard(
 		offboard_txid,
 		offboard_tx,
 		movement_id,
-		created_at: chrono::Utc::now(),
+		created_at: jiff::Timestamp::now(),
 	})
 }
 
@@ -946,7 +946,7 @@ async fn settle_offboard(
 async fn check_offboard_confirmation(
 	wallet: &Wallet,
 	offboard_tx: &Transaction,
-	created_at: chrono::DateTime<chrono::Utc>,
+	created_at: jiff::Timestamp,
 ) -> anyhow::Result<ConfirmationOutcome> {
 	let offboard_txid = offboard_tx.compute_txid();
 	let required_confs = wallet.inner.config.offboard_required_confirmations;
@@ -977,9 +977,9 @@ async fn check_offboard_confirmation(
 			}
 		},
 		Ok(TxStatus::NotFound) => {
-			let age = chrono::Utc::now() - created_at;
-			let grace_period = chrono::Duration::seconds(
-				wallet.inner.config.offboard_lost_tx_grace_period_secs as i64,
+			let age = jiff::Timestamp::now() - created_at;
+			let grace_period = jiff::SignedDuration::from_secs(
+				i64::try_from(wallet.inner.config.offboard_lost_tx_grace_period_secs).unwrap_or(i64::MAX),
 			);
 			if age > grace_period {
 				return Ok(ConfirmationOutcome::Lost);

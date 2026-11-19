@@ -383,8 +383,8 @@ impl RequestHandler for WalletHandler {
 }
 
 
-fn to_timestamp(dt: chrono::DateTime<chrono::Local>) -> nostr::types::Timestamp {
-	nostr::types::Timestamp::from_secs(dt.timestamp().max(0) as u64)
+fn to_timestamp(dt: jiff::Timestamp) -> nostr::types::Timestamp {
+	nostr::types::Timestamp::from_secs(u64::try_from(dt.as_second()).unwrap_or(0))
 }
 
 /// Parse a bolt11 invoice the client supplied, if it supplied one.

@@ -201,7 +201,9 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub struct NextRoundStart {
 	/// The next round start time in RFC 3339 format
-	pub start_time: chrono::DateTime<chrono::Local>,
+	#[serde(with = "serde_utils::local_time")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
+	pub start_time: jiff::Timestamp,
 }
 
 impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
@@ -668,16 +670,20 @@ pub struct LightningReceiveInfo {
 	#[cfg_attr(feature = "utoipa", schema(value_type = Vec<String>, required = true))]
 	pub htlc_vtxo_ids: Vec<VtxoId>,
 	/// The timestamp at which the receive settled, if it has.
-	pub settled_at: Option<chrono::DateTime<chrono::Local>>,
+	#[serde(default, with = "serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
+	pub settled_at: Option<jiff::Timestamp>,
 
 	/// The timestamp at which the preimage was revealed.
 	#[deprecated(note = "no longer tracked; use `state` and `settled_at`")]
-	#[serde(default)]
-	pub preimage_revealed_at: Option<chrono::DateTime<chrono::Local>>,
+	#[serde(default, with = "serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
+	pub preimage_revealed_at: Option<jiff::Timestamp>,
 	/// The timestamp at which the lightning receive was finished.
 	#[deprecated(note = "renamed to `settled_at`")]
-	#[serde(default)]
-	pub finished_at: Option<chrono::DateTime<chrono::Local>>,
+	#[serde(default, with = "serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
+	pub finished_at: Option<jiff::Timestamp>,
 	/// The HTLC VTXOs granted by the server for the lightning receive.
 	#[deprecated(note = "replaced by `htlc_vtxo_ids`")]
 	#[serde(default, deserialize_with = "serde_utils::null_as_default")]

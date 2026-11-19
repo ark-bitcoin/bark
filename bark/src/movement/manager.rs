@@ -63,7 +63,7 @@ impl MovementManager {
 				name: subsystem_id.as_name().to_string(),
 				kind: movement_kind.into(),
 			},
-			chrono::Local::now(),
+			jiff::Timestamp::now(),
 			action_id,
 		).await.map_err(|e| MovementError::CreationError { e })
 	}
@@ -169,7 +169,7 @@ impl MovementManager {
 			kind: movement_kind.into(),
 		};
 		let (id, created) = self.db.get_or_create_movement_for_action(
-			&subsystem, chrono::Local::now(), action_id, update,
+			&subsystem, jiff::Timestamp::now(), action_id, update,
 		).await.map_err(|e| MovementError::CreationError { e })?;
 
 		// Only the first, real insert should announce the movement.
@@ -207,7 +207,7 @@ impl MovementManager {
 			name: subsystem_id.as_name().to_string(),
 			kind: movement_kind.into(),
 		};
-		let at = chrono::Local::now();
+		let at = jiff::Timestamp::now();
 		let (id, created) = self.db.get_or_create_movement_for_action(
 			&subsystem, at, action_id, update.clone(),
 		).await.map_err(|e| MovementError::CreationError { e })?;
@@ -286,7 +286,7 @@ impl MovementManager {
 		let id = self.persist_new_movement(subsystem_id, movement_kind, None).await?;
 		let mut movement = self.db.get_movement_by_id(id).await
 			.map_err(|e| MovementError::LoadError { id, e })?;
-		let at = chrono::Local::now();
+		let at = jiff::Timestamp::now();
 		details.apply_to(&mut movement, at);
 		movement.status = status;
 		movement.time.completed_at = Some(at);
@@ -320,7 +320,7 @@ impl MovementManager {
 		let mut guard = self.get_cached_movement(id).await?;
 
 		// Apply the update to the movement.
-		update.apply_to(&mut *guard, chrono::Local::now());
+		update.apply_to(&mut *guard, jiff::Timestamp::now());
 
 		// Persist the changes using a read lock.
 		self.db.update_movement(&guard).await
@@ -351,7 +351,7 @@ impl MovementManager {
 			serde_json::Value::Object(map) => map,
 			_ => serde_json::Map::new(),
 		};
-		guard.time.updated_at = chrono::Local::now();
+		guard.time.updated_at = jiff::Timestamp::now();
 
 		self.db.update_movement(&guard).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
@@ -409,7 +409,7 @@ impl MovementManager {
 
 		// Update the status and persist it.
 		guard.status = new_status;
-		guard.time.completed_at = Some(chrono::Local::now());
+		guard.time.completed_at = Some(jiff::Timestamp::now());
 		self.db.update_movement(&*guard).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 
@@ -445,9 +445,9 @@ impl MovementManager {
 
 		let mut guard = self.get_cached_movement(id).await?;
 
-		update.apply_to(&mut *guard, chrono::Local::now());
+		update.apply_to(&mut *guard, jiff::Timestamp::now());
 		guard.status = new_status;
-		guard.time.completed_at = Some(chrono::Local::now());
+		guard.time.completed_at = Some(jiff::Timestamp::now());
 		self.db.update_movement(&*guard).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 

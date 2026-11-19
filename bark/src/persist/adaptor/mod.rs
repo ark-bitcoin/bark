@@ -56,7 +56,6 @@ use bitcoin::hashes::Hash;
 use bdk_core::Merge;
 #[cfg(feature = "onchain-bdk")]
 use bdk_wallet::ChangeSet;
-use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -514,7 +513,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		&self,
 		status: MovementStatus,
 		subsystem: &MovementSubsystem,
-		time: DateTime<Local>,
+		time: jiff::Timestamp,
 		action_id: Option<&str>,
 	) -> anyhow::Result<MovementId> {
 		let mut lock = self.inner.write().await;
@@ -547,7 +546,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	async fn get_or_create_movement_for_action(
 		&self,
 		subsystem: &MovementSubsystem,
-		time: DateTime<Local>,
+		time: jiff::Timestamp,
 		action_id: &str,
 		update: MovementUpdate,
 	) -> anyhow::Result<(MovementId, bool)> {
@@ -1094,7 +1093,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		let paid = PaidInvoice {
 			payment_hash,
 			preimage,
-			paid_at: chrono::Local::now(),
+			paid_at: jiff::Timestamp::now(),
 		};
 		let record = Record::from_data(partition::PAID_INVOICE, &key, None, &paid)?;
 		lock.put(record).await
@@ -1130,7 +1129,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			preimage,
 			invoice: invoice.clone(),
 			amount,
-			settled_at: chrono::Local::now(),
+			settled_at: jiff::Timestamp::now(),
 		};
 		let record = Record::from_data(partition::SETTLED_LIGHTNING_RECEIVE, &key, None, &settled)?;
 		lock.put(record).await

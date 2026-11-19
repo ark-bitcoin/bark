@@ -2,11 +2,11 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use bitcoin::{consensus, Amount};
-use chrono::DateTime;
 use rusqlite::{Transaction, named_params};
 
 use ark::VtxoId;
 
+use crate::persist::sqlite::timestamp::SqliteTimestamp;
 use crate::actions::WalletActionCheckpoint;
 use crate::actions::offboard::{Offboard, OffboardKind, Progress};
 use crate::movement::MovementId;
@@ -37,7 +37,7 @@ impl Migration for Migration0041 {
 						offboard_tx: row.get::<_, Vec<u8>>("offboard_tx")?,
 						vtxo_ids: row.get::<_, String>("vtxo_ids")?,
 						destination: row.get::<_, String>("destination")?,
-						created_at: row.get::<_, DateTime<chrono::Utc>>("created_at")?,
+						created_at: row.get::<_, SqliteTimestamp>("created_at")?.0,
 					})
 				})?
 				.collect::<Result<_, _>>()?
@@ -73,7 +73,7 @@ struct LegacyPendingOffboard {
 	offboard_tx: Vec<u8>,
 	vtxo_ids: String,
 	destination: String,
-	created_at: chrono::DateTime<chrono::Utc>,
+	created_at: jiff::Timestamp,
 }
 
 impl LegacyPendingOffboard {

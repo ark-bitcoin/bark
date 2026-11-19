@@ -25,9 +25,9 @@ bitcoin.workspace = true
 serde.workspace = true
 humantime.workspace = true
 thiserror.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = [ "serde", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform" ] }
 
-utoipa = { version = "6.0.0", optional = true, features = ["chrono"] }
+utoipa = { version = "6.0.0", optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

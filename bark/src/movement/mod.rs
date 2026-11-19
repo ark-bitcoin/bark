@@ -13,7 +13,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use bitcoin::{Amount, SignedAmount};
-use chrono::DateTime;
 use lightning::offers::offer::Offer;
 use lnurllib::lightning_address::LightningAddress;
 use serde::{Deserialize, Serialize};
@@ -78,7 +77,7 @@ impl Movement {
 		id: MovementId,
 		status: MovementStatus,
 		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
+		time: jiff::Timestamp,
 	) -> Self {
 		Self {
 			id,
@@ -326,9 +325,9 @@ impl MovementSubsystem {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MovementTimestamp {
 	/// When the movement was first created.
-	pub created_at: DateTime<chrono::Local>,
+	pub created_at: jiff::Timestamp,
 	/// When the movement was last updated.
-	pub updated_at: DateTime<chrono::Local>,
+	pub updated_at: jiff::Timestamp,
 	/// The action responsible for registering the movement.
-	pub completed_at: Option<DateTime<chrono::Local>>,
+	pub completed_at: Option<jiff::Timestamp>,
 }

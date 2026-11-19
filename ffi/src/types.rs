@@ -501,7 +501,7 @@ impl From<bark::persist::models::SettledLightningReceive> for LightningReceive {
 			amount_sats: Some(r.amount.to_sat()),
 			state: "settled".to_string(),
 			payment_preimage: Some(r.preimage.to_string()),
-			settled_at: Some(r.settled_at.timestamp()),
+			settled_at: Some(r.settled_at.as_second()),
 			// The settled persist model doesn't carry the claim destination.
 			claim_destination: None,
 		}
@@ -671,9 +671,9 @@ impl From<bark::movement::Movement> for Movement {
 			input_vtxo_ids: m.input_vtxos.iter().map(|v| v.to_string()).collect(),
 			output_vtxo_ids: m.output_vtxos.iter().map(|v| v.to_string()).collect(),
 			exited_vtxo_ids: m.exited_vtxos.iter().map(|v| v.to_string()).collect(),
-			created_at: m.time.created_at.to_rfc3339(),
-			updated_at: m.time.updated_at.to_rfc3339(),
-			completed_at: m.time.completed_at.map(|t| t.to_rfc3339()),
+			created_at: m.time.created_at.to_string(),
+			updated_at: m.time.updated_at.to_string(),
+			completed_at: m.time.completed_at.map(|t| t.to_string()),
 
 			payment_hash: m.lightning_payment_hash().map(|h| h.to_string()),
 			lightning_invoice: m.lightning_invoice().map(|i| i.to_string()),

@@ -4,13 +4,13 @@ use std::fmt;
 use std::str::FromStr;
 
 use bitcoin::{Amount, SignedAmount, Weight};
-use chrono::DateTime;
 use rusqlite::{Row, RowIndex, Rows};
 use rusqlite::types::FromSql;
 use serde::Deserialize;
 
 use ark::{ProtocolEncoding, Vtxo};
 
+use crate::persist::sqlite::timestamp::SqliteTimestamp;
 use crate::WalletVtxo;
 use crate::movement::{
 	MovementDestination, Movement, MovementId, MovementStatus, MovementSubsystem, MovementTimestamp,
@@ -69,12 +69,9 @@ pub(crate) fn row_to_movement(row: &Row) -> anyhow::Result<Movement> {
 		output_vtxos: from_json_text_to_vec(row.get("output_vtxos")?)?,
 		exited_vtxos: from_json_text_to_vec(row.get("exited_vtxos")?)?,
 		time: MovementTimestamp {
-			created_at: row.get::<_, DateTime<chrono::Utc>>("created_at")?
-				.with_timezone(&chrono::Local),
-			updated_at: row.get::<_, DateTime<chrono::Utc>>("updated_at")?
-				.with_timezone(&chrono::Local),
-			completed_at: row.get::<_, Option<DateTime<chrono::Utc>>>("completed_at")?
-				.map(|ts| ts.with_timezone(&chrono::Local)),
+			created_at: row.get::<_, SqliteTimestamp>("created_at")?.0,
+			updated_at: row.get::<_, SqliteTimestamp>("updated_at")?.0,
+			completed_at: row.get::<_, Option<SqliteTimestamp>>("completed_at")?.map(|t| t.0),
 		},
 	})
 }

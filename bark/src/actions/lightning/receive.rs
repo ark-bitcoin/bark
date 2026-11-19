@@ -947,7 +947,7 @@ pub(crate) async fn is_htlc_claim_window_closed(
 /// Whether an unpaid invoice has passed its bolt11 expiry plus a grace
 /// margin and can be reaped.
 pub(crate) fn invoice_expired(invoice: &Bolt11Invoice) -> bool {
-	let now_secs = chrono::Utc::now().timestamp();
+	let now_secs = jiff::Timestamp::now().as_second();
 	if now_secs < 0 {
 		return false;
 	}
