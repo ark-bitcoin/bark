@@ -6,7 +6,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-honggfuzz = { version = "0.5.55" , default-features = false }
+honggfuzz = { version = "0.5.62" , default-features = false }
 ark = { package = "ark-lib", path = "../lib", features = ["test-util"] }
 bitcoin = { version = "0.32", default-features = false, features = ["std"]}
 
