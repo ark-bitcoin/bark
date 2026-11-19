@@ -90,6 +90,15 @@ pub struct ArkInfo {
 	pub max_offboard_inputs: usize,
 	/// The maximum number of outputs of a single round participation
 	pub max_round_participation_outputs: usize,
+	/// The maximum number of input VTXOs of one round participation, if the
+	/// server advertises it.
+	#[serde(default)]
+	pub max_round_participation_inputs: Option<usize>,
+	/// The most the outputs of one round participation may add up to, if the
+	/// server sets a limit. Zero means round participation is disabled.
+	#[serde(default)]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<u64>))]
+	pub max_round_amount: Option<Amount>,
 
 	/// The number of blocks a VTXO lives before it expires.
 	///
@@ -131,6 +140,8 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			max_offboard_inputs: usize,
 			#[serde(default)]
 			max_round_participation_outputs: usize,
+			max_round_participation_inputs: Option<usize>,
+			max_round_amount: Option<Amount>,
 			#[serde(default)]
 			vtxo_expiry_delta: BlockDelta,
 		}
@@ -172,6 +183,8 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 				0 => 4_usize.saturating_pow(v.nb_round_nonces as u32),
 				n => n,
 			},
+			max_round_participation_inputs: v.max_round_participation_inputs,
+			max_round_amount: v.max_round_amount,
 		})
 	}
 }
@@ -210,6 +223,8 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			max_offboard_inputs: v.max_offboard_inputs,
 			max_round_participation_outputs: v.max_round_participation_outputs,
+			max_round_participation_inputs: v.max_round_participation_inputs,
+			max_round_amount: v.max_round_amount,
 			tos_link: v.tos_link.clone(),
 		}
 	}
@@ -907,6 +922,8 @@ mod test {
 			tos_link: None,
 			max_offboard_inputs: 4,
 			max_round_participation_outputs: 4,
+			max_round_participation_inputs: Some(1000),
+			max_round_amount: None,
 		}
 	}
 
@@ -977,6 +994,8 @@ mod test {
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
 				max_offboard_inputs: j.max_offboard_inputs,
 				max_round_participation_outputs: j.max_round_participation_outputs,
+				max_round_participation_inputs: j.max_round_participation_inputs,
+				max_round_amount: j.max_round_amount,
 				tos_link: j.tos_link,
 			}
 		}

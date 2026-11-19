@@ -103,6 +103,12 @@ pub struct ArkInfo {
 
 	/// The maximum number of outputs of a single round participation
 	pub max_round_participation_outputs: usize,
+	/// The maximum number of input VTXOs of one round participation, if the
+	/// server advertises it.
+	pub max_round_participation_inputs: Option<usize>,
+	/// The most the outputs of one round participation may add up to, if the
+	/// server sets a limit. Zero means round participation is disabled.
+	pub max_round_amount: Option<Amount>,
 
 	/// Indicates whether the Ark server requires clients to either
 	/// provide a VTXO ownership proof, or a lightning receive token

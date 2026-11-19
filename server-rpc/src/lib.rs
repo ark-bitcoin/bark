@@ -153,7 +153,8 @@ pub const MAX_NB_MAILBOX_ARKOOR_VTXOS: usize = 100;
 /// The maximum number of inputs of a board funding tx
 pub const MAX_NB_BOARD_FUNDING_INPUTS: usize = 100;
 
-/// The maximum number of input vtxos of a single round participation
+/// The maximum number of input VTXOs of one round participation, interactive
+/// or delegated. The wallet caps the scheduled refreshes it plans at this.
 pub const MAX_NB_ROUND_PARTICIPATION_INPUTS: usize = 1000;
 
 
