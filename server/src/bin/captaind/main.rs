@@ -8,7 +8,6 @@ use std::process;
 use std::str::FromStr;
 use anyhow::{bail, Context};
 use bitcoin::{bip32, Address, Txid};
-use chrono::Local;
 use clap::{Args, Parser};
 use serde::{Deserialize, Serialize};
 use tonic::transport::Uri;
@@ -459,7 +458,8 @@ async fn inner_main() -> anyhow::Result<()> {
 					let api_key = uuid::Uuid::new_v4();
 					let expiry_duration = humantime::parse_duration(expiry.as_str())
 						.context("Invalid value for <EXPIRY>")?;
-					let expiry = Local::now() + chrono::Duration::seconds(expiry_duration.as_secs() as i64);
+					let expiry = jiff::Timestamp::now().checked_add(expiry_duration)
+						.context("<EXPIRY> is too far in the future")?;
 					let integration_api_key = db.write(async |t| {
 						let int = t.get_integration_by_name(integration_name.as_str()).await?
 							.context("Invalid integration name")?;
@@ -528,8 +528,8 @@ async fn inner_main() -> anyhow::Result<()> {
 							.context("no token configuration found")?;
 						let integration_api_key = t.get_integration_api_key_by_api_key(api_key_uuid).await?
 							.context("invalid API Key")?;
-						let expiry_time = Local::now() +
-							chrono::Duration::seconds(integration_token_config.active_seconds as i64);
+						let expiry_time = jiff::Timestamp::now() +
+							std::time::Duration::from_secs(u64::from(integration_token_config.active_seconds));
 						t.store_integration_token(
 							token.as_str(),
 							token_type,

@@ -39,8 +39,6 @@ use bitcoin::BlockHash;
 use bitcoin::OutPoint;
 use bitcoin::Txid;
 use bitcoin_ext::BlockHeight;
-use chrono::DateTime;
-use chrono::Local;
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,7 +95,7 @@ impl_slog!(SyncedToHeight, DEBUG, "synced to height");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredEphemeralTweak {
 	pub pubkey: PublicKey,
-	pub expires_at: DateTime<Local>,
+	pub expires_at: jiff::Timestamp,
 }
 impl_slog!(StoredEphemeralTweak, DEBUG, "stored new ephemeral tweak");
 

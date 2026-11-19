@@ -50,7 +50,7 @@ pub fn parse_record(record: &str) -> Result<ParsedRecord<'_>, RecordParseError> 
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ParsedRecord<'a> {
-	pub timestamp: chrono::DateTime<chrono::Local>,
+	pub timestamp: jiff::Timestamp,
 	pub message: Cow<'a, str>,
 	pub level: Cow<'a, str>,
 	pub target: Option<&'a str>,
@@ -189,8 +189,13 @@ struct MillisTimer;
 
 impl FormatTime for MillisTimer {
 	fn format_time(&self, w: &mut Writer<'_>) -> std::fmt::Result {
-		let now = chrono::Local::now();
-		write!(w, "{}", now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+		let now = jiff::Timestamp::now();
+		let offset = jiff::tz::TimeZone::system().to_offset(now);
+		if offset == jiff::tz::Offset::UTC {
+			write!(w, "{:.3}", now)
+		} else {
+			write!(w, "{:.3}", now.display_with_offset(offset))
+		}
 	}
 }
 

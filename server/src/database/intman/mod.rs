@@ -1,7 +1,7 @@
-use chrono::{DateTime, Local};
 
 use ark::integration::{TokenStatus, TokenType};
 
+use crate::database::PgTimestamp;
 use crate::database::Tx;
 use crate::database::intman::model::{
 	EncodedFilters, Integration, IntegrationApiKey, IntegrationToken, IntegrationTokenConfig,
@@ -85,7 +85,7 @@ impl<'t> Tx<'t> {
 		api_key: uuid::Uuid,
 		filters: &filters::Filters,
 		integration_id: i64,
-		expires_at: DateTime<Local>,
+		expires_at: jiff::Timestamp,
 	) -> anyhow::Result<IntegrationApiKey> {
 		let statement = self.prepare("
 			INSERT INTO integration_api_key (
@@ -105,7 +105,7 @@ impl<'t> Tx<'t> {
 			&api_key,
 			&filters.encode(),
 			&integration_id,
-			&expires_at,
+			&PgTimestamp(expires_at),
 		]).await?;
 
 		Ok(IntegrationApiKey::try_from(row)?)
@@ -171,7 +171,7 @@ impl<'t> Tx<'t> {
 		let row = self.query_one(&statement, &[
 			&filters.encode(),
 			&old_integration_api_key.id,
-			&old_integration_api_key.updated_at,
+			&PgTimestamp(old_integration_api_key.updated_at),
 		]).await?;
 
 		Ok(IntegrationApiKey::try_from(row)?)
@@ -180,7 +180,7 @@ impl<'t> Tx<'t> {
 	pub async fn delete_integration_api_key(
 		&self,
 		id: i64,
-		old_updated_at: DateTime<Local>,
+		old_updated_at: jiff::Timestamp,
 	) -> anyhow::Result<IntegrationApiKey> {
 		let statement = self.prepare("
 			UPDATE integration_api_key
@@ -193,7 +193,7 @@ impl<'t> Tx<'t> {
 
 		let row = self.query_one(&statement, &[
 			&id,
-			&old_updated_at,
+			&PgTimestamp(old_updated_at),
 		]).await?;
 
 		Ok(IntegrationApiKey::try_from(row)?)
@@ -307,7 +307,7 @@ impl<'t> Tx<'t> {
 			&maximum_open_tokens,
 			&active_seconds,
 			&old_integration_token_config.id,
-			&old_integration_token_config.updated_at,
+			&PgTimestamp(old_integration_token_config.updated_at),
 		]).await?;
 
 		Ok(IntegrationTokenConfig::from(row))
@@ -363,7 +363,7 @@ impl<'t> Tx<'t> {
 		token_string: &str,
 		token_type: TokenType,
 		status: TokenStatus,
-		expiry_time: DateTime<Local>,
+		expiry_time: jiff::Timestamp,
 		filters: &filters::Filters,
 		integration_id: i64,
 		api_key_id: i64,
@@ -388,7 +388,7 @@ impl<'t> Tx<'t> {
 			&token_type,
 			&token_status,
 			&filters.encode(),
-			&expiry_time,
+			&PgTimestamp(expiry_time),
 			&integration_id,
 			&api_key_id,
 		]).await?;
@@ -420,7 +420,7 @@ impl<'t> Tx<'t> {
 			&filters.encode(),
 			&updated_by_api_key_id,
 			&old_integration_token.id,
-			&old_integration_token.updated_at,
+			&PgTimestamp(old_integration_token.updated_at),
 		]).await?;
 
 		Ok(IntegrationToken::try_from(row)?)

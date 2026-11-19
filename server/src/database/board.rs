@@ -6,7 +6,6 @@ use bitcoin::hashes::Hash;
 use bitcoin::consensus::encode::{deserialize, serialize};
 use bitcoin::secp256k1::{schnorr, PublicKey};
 use bitcoin::secp256k1::constants::PUBLIC_KEY_SIZE;
-use chrono::Local;
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
@@ -14,7 +13,7 @@ use ark::board::{BoardParams, BoardRegisterAttestation, UncheckedBoardParams};
 use ark::mailbox::{BlindedMailboxIdentifier, MailboxIdentifier};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
-use super::Tx;
+use super::{PgTimestamp, Tx};
 
 const BOARD_COLUMNS: &str = "id, funding_outpoint, unsigned_funding_tx, user_pubkey, \
 	ephemeral_server_pubkey, expiry_height, exit_delta, vtxo_amount_sat, exit_sig, cosign_attestation, \
@@ -142,7 +141,7 @@ pub async fn insert_board(
 		&&registration.unblinded_mailbox_id.as_pubkey().serialize()[..],
 		&&registration.register_attestation.signature().serialize()[..],
 		&trust_confirmations,
-		&Local::now(),
+		&PgTimestamp(jiff::Timestamp::now()),
 	]).await.context("failed to insert board")?;
 
 	Ok(row.is_some())
@@ -182,7 +181,7 @@ pub async fn record_board_funding_lookup(
 			funding_confirmed_height = COALESCE(funding_confirmed_height, $2)
 		WHERE id = $1 AND vtxo_created_at IS NULL
 	", &[Type::INT8, Type::INT4, Type::TIMESTAMPTZ]).await?;
-	tx.execute(&stmt, &[&id, &height, &Local::now()]).await
+	tx.execute(&stmt, &[&id, &height, &PgTimestamp(jiff::Timestamp::now())]).await
 		.context("failed to record board funding lookup")?;
 	Ok(())
 }
@@ -247,7 +246,7 @@ pub async fn mark_board_funding_spent(tx: &Tx<'_>, id: i64) -> anyhow::Result<()
 		UPDATE board SET funding_spent_at = $2
 		WHERE id = $1 AND vtxo_created_at IS NULL AND funding_spent_at IS NULL
 	", &[Type::INT8, Type::TIMESTAMPTZ]).await?;
-	tx.execute(&stmt, &[&id, &Local::now()]).await.context("failed to mark board funding spent")?;
+	tx.execute(&stmt, &[&id, &PgTimestamp(jiff::Timestamp::now())]).await.context("failed to mark board funding spent")?;
 	Ok(())
 }
 
@@ -261,7 +260,7 @@ pub async fn mark_board_vtxo_created(tx: &Tx<'_>, id: i64) -> anyhow::Result<boo
 		RETURNING id
 	", &[Type::INT8, Type::TIMESTAMPTZ]).await?;
 
-	let row = tx.query_opt(&stmt, &[&id, &Local::now()]).await
+	let row = tx.query_opt(&stmt, &[&id, &PgTimestamp(jiff::Timestamp::now())]).await
 		.context("failed to mark board vtxo created")?;
 	Ok(row.is_some())
 }

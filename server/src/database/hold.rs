@@ -39,7 +39,6 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use chrono::{DateTime, Local};
 use postgres_types::{FromSql, ToSql};
 use tokio_postgres::{GenericClient, Row};
 use tokio_postgres::types::Type;
@@ -47,6 +46,7 @@ use tokio_postgres::types::Type;
 use ark::lightning::PaymentHash;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
+use crate::database::PgTimestamp;
 use crate::database::ln::LightningNodeId;
 
 
@@ -112,7 +112,7 @@ pub struct ClnHoldRecord {
 	pub requested_amount_msat: u64,
 	/// The CLTV delta, in blocks, the payer must leave on the last hop.
 	pub min_final_cltv_delta: BlockDelta,
-	pub expires_at: DateTime<Local>,
+	pub expires_at: jiff::Timestamp,
 
 	pub status: ClnHoldStatus,
 	/// The sum of the HTLCs the node held when it accepted the invoice.
@@ -132,11 +132,11 @@ pub struct ClnHoldRecord {
 	/// amount.
 	pub paid_amount_msat: Option<u64>,
 
-	pub created_at: DateTime<Local>,
-	pub accepted_at: Option<DateTime<Local>>,
-	pub paid_at: Option<DateTime<Local>>,
-	pub cancelled_at: Option<DateTime<Local>>,
-	pub updated_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
+	pub accepted_at: Option<jiff::Timestamp>,
+	pub paid_at: Option<jiff::Timestamp>,
+	pub cancelled_at: Option<jiff::Timestamp>,
+	pub updated_at: jiff::Timestamp,
 }
 
 impl TryFrom<Row> for ClnHoldRecord {
@@ -153,7 +153,7 @@ impl TryFrom<Row> for ClnHoldRecord {
 				.context("negative requested_amount_msat in db")?,
 			min_final_cltv_delta: BlockDelta::try_from(row.get::<_, i32>("min_final_cltv_delta"))
 				.context("error decoding min_final_cltv_delta from db")?,
-			expires_at: row.get("expires_at"),
+			expires_at: row.get::<_, PgTimestamp>("expires_at").0,
 			status: row.get("status"),
 			accepted_amount_msat: row.get::<_, Option<i64>>("accepted_amount_msat")
 				.map(u64::try_from)
@@ -167,11 +167,11 @@ impl TryFrom<Row> for ClnHoldRecord {
 				.map(u64::try_from)
 				.transpose()
 				.context("negative paid_amount_msat in db")?,
-			created_at: row.get("created_at"),
-			accepted_at: row.get("accepted_at"),
-			paid_at: row.get("paid_at"),
-			cancelled_at: row.get("cancelled_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			accepted_at: row.get::<_, Option<PgTimestamp>>("accepted_at").map(|t| t.0),
+			paid_at: row.get::<_, Option<PgTimestamp>>("paid_at").map(|t| t.0),
+			cancelled_at: row.get::<_, Option<PgTimestamp>>("cancelled_at").map(|t| t.0),
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 		})
 	}
 }
@@ -184,7 +184,7 @@ pub struct NewClnHold {
 	pub payment_hash: PaymentHash,
 	pub requested_amount_msat: u64,
 	pub min_final_cltv_delta: BlockDelta,
-	pub expires_at: DateTime<Local>,
+	pub expires_at: jiff::Timestamp,
 }
 
 /// Store a hold invoice. It starts out unpaid, like the plugin's own record.
@@ -213,7 +213,7 @@ pub async fn create_hold<T: GenericClient>(
 		&new.payment_hash.to_string(),
 		&requested_amount_msat,
 		&min_final_cltv_delta,
-		&new.expires_at,
+		&PgTimestamp(new.expires_at),
 	]).await.context("failed to create hold invoice")?;
 
 	ClnHoldRecord::try_from(row)

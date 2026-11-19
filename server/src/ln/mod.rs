@@ -1161,7 +1161,6 @@ mod tests {
 
 	use bitcoin::hashes::{sha256, Hash};
 	use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
-	use chrono::Local;
 	use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
 	use ark::lightning::Bolt11Invoice;
 
@@ -1189,7 +1188,7 @@ mod tests {
 	}
 
 	fn test_subscription(invoice: Bolt11Invoice) -> LightningHtlcSubscription {
-		let now = Local::now();
+		let now = jiff::Timestamp::now();
 		LightningHtlcSubscription {
 			id: 1,
 			lightning_node_id: 1,

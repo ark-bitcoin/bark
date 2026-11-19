@@ -26,9 +26,11 @@ pub mod xpay;
 
 mod model;
 mod query;
+mod timestamp;
 
 pub use self::block::BlockTable;
 pub use self::model::*;
+pub use self::timestamp::PgTimestamp;
 
 
 use std::borrow::Borrow;
@@ -49,7 +51,6 @@ use bdk_wallet::{chain::Merge, ChangeSet};
 use bitcoin::{Amount, Transaction, Txid};
 use bitcoin::consensus::{serialize, deserialize};
 use bitcoin::secp256k1::{self, PublicKey};
-use chrono::Local;
 use futures::Stream;
 use tokio_postgres::{Client, NoTls, RowStream};
 use tokio_postgres::types::Type;
@@ -1135,11 +1136,11 @@ impl<'t> Tx<'t> {
 			VALUES ($1, $2, NOW(), $3)
 		").await?;
 
-		let expires_at = Local::now() + lifetime;
+		let expires_at = jiff::Timestamp::now() + lifetime;
 		let _ = self.execute(&stmt, &[
 			&pubkey.to_string(),
 			&&tweak.to_be_bytes()[..],
-			&expires_at,
+			&PgTimestamp(expires_at),
 		]).await.context("inserting ephemeral tweak")?;
 
 		slog!(StoredEphemeralTweak, pubkey, expires_at);

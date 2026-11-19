@@ -4011,7 +4011,7 @@ async fn late_xpay_result_does_not_finalize_a_retry() {
 			lightning_node_id: first.lightning_node_id,
 			payment_amount_msat: sat(10_000).to_msat(),
 			max_routing_fee_msat: Some(sat(1_000).to_msat()),
-			attempt_expiry: chrono::Local::now() + chrono::TimeDelta::hours(1),
+			attempt_expiry: jiff::Timestamp::now() + Duration::from_secs(3600),
 			partial_msat: None,
 			htlc_expiry: None,
 			label: Some("retry".to_string()),

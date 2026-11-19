@@ -1,13 +1,12 @@
 use ark_testing::util::ToAltString;
 use bitcoin::Txid;
-use chrono::{DateTime, Local};
 use bitcoin::hashes::Hash;
 
 use ark::{ServerVtxo, VtxoId};
 use ark::encode::ProtocolEncoding;
 use ark::test_util::VTXO_VECTORS;
 
-use server::database::{Db, SpendState};
+use server::database::{Db, PgTimestamp, SpendState};
 use server::database::tree::VtxoTreeUpdate;
 
 use ark_testing::TestContext;
@@ -28,7 +27,7 @@ fn dummy_txid(byte: u8) -> Txid {
 }
 
 /// Helper: number of history records and `updated_at` of a vtxo.
-async fn vtxo_history_state(db: &Db, vtxo_id: VtxoId) -> (i64, DateTime<Local>) {
+async fn vtxo_history_state(db: &Db, vtxo_id: VtxoId) -> (i64, jiff::Timestamp) {
 	db.read(async |t| {
 		let row = t.query_one(
 			"SELECT
@@ -36,7 +35,7 @@ async fn vtxo_history_state(db: &Db, vtxo_id: VtxoId) -> (i64, DateTime<Local>) 
 				(SELECT updated_at FROM vtxo WHERE vtxo_id = $1)",
 			&[&vtxo_id.to_string()],
 		).await?;
-		Ok((row.get(0), row.get(1)))
+		Ok((row.get(0), row.get::<_, PgTimestamp>(1).0))
 	}).await.expect("query vtxo history")
 }
 

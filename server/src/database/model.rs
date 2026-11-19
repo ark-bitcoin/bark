@@ -9,11 +9,11 @@ use bitcoin::{Amount, OutPoint, Transaction, Txid};
 use bitcoin::secp256k1::PublicKey;
 use bitcoin::consensus::deserialize;
 use bitcoin_ext::BlockHeight;
-use chrono::{DateTime, Local};
 use tokio_postgres::Row;
 
 use ark::{ProtocolEncoding, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy};
 use ark::vtxo::policy::{check_block_delta, check_block_height, VtxoPolicyKind};
+use crate::database::PgTimestamp;
 
 // Used by mailbox as an always increasing number for data sorting.
 pub type Checkpoint = u64;
@@ -123,8 +123,8 @@ pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	pub confirmed_height: Option<BlockHeight>,
 
 	/// If this is a board vtxo, the time at which it was swept.
-	pub created_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
 }
 
 impl VtxoState<Full, ServerVtxoPolicy> {
@@ -290,8 +290,8 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Full, P> {
 				.transpose()
 				.context("invalid confirmed_height in DB")?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 		})
 	}
 }
@@ -339,8 +339,8 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Bare, P> {
 				.transpose()
 				.context("invalid confirmed_height in DB")?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 		})
 	}
 }
@@ -462,8 +462,8 @@ mod test {
 			banned_until_height: None,
 			confirmed_height: None,
 			spend_state: SpendState::Spendable,
-			created_at: Local::now(),
-			updated_at: Local::now(),
+			created_at: jiff::Timestamp::now(),
+			updated_at: jiff::Timestamp::now(),
 		}
 	}
 

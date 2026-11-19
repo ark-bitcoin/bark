@@ -1,9 +1,9 @@
 
 use anyhow::Context;
-use chrono::{DateTime, Local};
 use tokio_postgres::Row;
 use ark::integration::{TokenStatus, TokenType};
 
+use crate::database::PgTimestamp;
 use crate::filters::Filters;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
@@ -43,8 +43,8 @@ impl From<EncodedFilters> for Filters {
 pub struct Integration {
 	pub id: i64,
 	pub name: String,
-	pub created_at: DateTime<Local>,
-	pub deleted_at: Option<DateTime<Local>>,
+	pub created_at: jiff::Timestamp,
+	pub deleted_at: Option<jiff::Timestamp>,
 }
 
 impl From<Row> for Integration {
@@ -52,8 +52,8 @@ impl From<Row> for Integration {
 		Integration {
 			id: row.get("id"),
 			name: row.get("name"),
-			created_at: row.get("created_at"),
-			deleted_at: row.get("deleted_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			deleted_at: row.get::<_, Option<PgTimestamp>>("deleted_at").map(|t| t.0),
 		}
 	}
 }
@@ -65,15 +65,15 @@ pub struct IntegrationApiKey {
 	pub api_key: uuid::Uuid,
 	pub filters: Filters,
 	pub integration_id: i64,
-	pub created_at: DateTime<Local>,
-	pub expires_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
-	pub deleted_at: Option<DateTime<Local>>,
+	pub created_at: jiff::Timestamp,
+	pub expires_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
+	pub deleted_at: Option<jiff::Timestamp>,
 }
 
 impl IntegrationApiKey {
 	pub fn is_expired(&self) -> bool {
-		self.expires_at < Local::now()
+		self.expires_at < jiff::Timestamp::now()
 	}
 }
 
@@ -91,10 +91,10 @@ impl TryFrom<Row> for IntegrationApiKey {
 				.unwrap_or_default()
 				.into(),
 			integration_id: row.get("integration_id"),
-			created_at: row.get("created_at"),
-			expires_at: row.get("expires_at"),
-			updated_at: row.get("updated_at"),
-			deleted_at: row.get("deleted_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			expires_at: row.get::<_, PgTimestamp>("expires_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
+			deleted_at: row.get::<_, Option<PgTimestamp>>("deleted_at").map(|t| t.0),
 		})
 	}
 }
@@ -106,9 +106,9 @@ pub struct IntegrationTokenConfig {
 	pub maximum_open_tokens: u32,
 	pub active_seconds: u32,
 	pub integration_id: i64,
-	pub created_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
-	pub deleted_at: Option<DateTime<Local>>,
+	pub created_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
+	pub deleted_at: Option<jiff::Timestamp>,
 }
 
 impl From<Row> for IntegrationTokenConfig {
@@ -119,9 +119,9 @@ impl From<Row> for IntegrationTokenConfig {
 			maximum_open_tokens: u32::try_from(row.get::<_, i32>("maximum_open_tokens")).unwrap(),
 			active_seconds: row.get::<_, i32>("active_seconds") as u32,
 			integration_id: row.get("integration_id"),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
-			deleted_at: row.get("deleted_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
+			deleted_at: row.get::<_, Option<PgTimestamp>>("deleted_at").map(|t| t.0),
 		}
 	}
 }
@@ -134,10 +134,10 @@ pub struct IntegrationToken {
 	pub status: TokenStatus,
 	pub filters: Filters,
 	pub integration_id: i64,
-	pub created_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
 	pub created_by_api_key_id: i64,
-	pub expires_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
+	pub expires_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
 	pub updated_by_api_key_id: i64,
 }
 
@@ -147,7 +147,7 @@ impl IntegrationToken {
 			return false;
 		}
 
-		self.expires_at < Local::now()
+		self.expires_at < jiff::Timestamp::now()
 	}
 }
 
@@ -168,10 +168,10 @@ impl TryFrom<Row> for IntegrationToken {
 				.unwrap_or_default()
 				.into(),
 			integration_id: row.get("integration_id"),
-			created_at: row.get("created_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
 			created_by_api_key_id: row.get("created_by_api_key_id"),
-			expires_at: row.get("expires_at"),
-			updated_at: row.get("updated_at"),
+			expires_at: row.get::<_, PgTimestamp>("expires_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 			updated_by_api_key_id: row.get("updated_by_api_key_id"),
 		})
 	}

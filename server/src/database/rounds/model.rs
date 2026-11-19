@@ -4,7 +4,6 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::Transaction;
 use bitcoin::consensus::deserialize;
-use chrono::{DateTime, Local};
 use tokio_postgres::Row;
 
 use ark::{ProtocolEncoding, VtxoId, VtxoRequest};
@@ -13,6 +12,7 @@ use ark::rounds::{RoundId, RoundSeq};
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec, UnlockHash, UnlockPreimage};
 use bitcoin_ext::BlockHeight;
 
+use crate::database::PgTimestamp;
 use crate::secret::Secret;
 
 
@@ -49,7 +49,7 @@ pub struct StoredRoundParticipation {
 	pub inputs: Vec<StoredRoundInput>,
 	pub outputs: Vec<StoredRoundOutput>,
 	pub round_id: Option<RoundId>,
-	pub forfeited_at: Option<DateTime<Local>>,
+	pub forfeited_at: Option<jiff::Timestamp>,
 	/// Block height at which the refresh is scheduled,
 	/// [None] for the next round.
 	pub scheduled_height: Option<BlockHeight>,
@@ -66,8 +66,8 @@ pub struct StoredRound {
 	pub funding_tx: Transaction,
 	pub signed_tree: SignedVtxoTreeSpec,
 	pub expiry_height: BlockHeight,
-	pub swept_at: Option<DateTime<Local>>,
-	pub created_at: DateTime<Local>,
+	pub swept_at: Option<jiff::Timestamp>,
+	pub created_at: jiff::Timestamp,
 }
 
 impl StoredRound {
@@ -102,8 +102,8 @@ impl TryFrom<Row> for StoredRound {
 			signed_tree: SignedVtxoTreeSpec::deserialize(row.get("signed_tree"))?,
 			expiry_height: BlockHeight::try_from(row.get::<_, i32>("expiry"))
 				.context("invalid block height in db")?,
-			swept_at: row.get("swept_at"),
-			created_at: row.get("created_at"),
+			swept_at: row.get::<_, Option<PgTimestamp>>("swept_at").map(|t| t.0),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
 		})
 	}
 }

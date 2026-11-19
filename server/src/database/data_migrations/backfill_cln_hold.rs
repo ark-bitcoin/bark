@@ -1,13 +1,13 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use chrono::{DateTime, Local};
 use futures::StreamExt;
 use lightning_invoice::Bolt11Invoice;
 use tokio_postgres::types::Type;
 
 use bitcoin_ext::BlockDelta;
 
+use crate::database::PgTimestamp;
 use crate::database::Db;
 
 /// Backfill the cln_hold table from the existing lightning_htlc_subscription
@@ -86,9 +86,9 @@ pub async fn run(db: &Db) -> anyhow::Result<u64> {
 		let status: &str = row.get("status");
 		let final_amount_msat: Option<i64> = row.get("final_amount_msat");
 		let lowest_incoming_htlc_expiry: Option<i64> = row.get("lowest_incoming_htlc_expiry");
-		let accepted_at: Option<DateTime<Local>> = row.get("accepted_at");
-		let created_at: DateTime<Local> = row.get("created_at");
-		let updated_at: DateTime<Local> = row.get("updated_at");
+		let accepted_at: Option<jiff::Timestamp> = row.get::<_, Option<PgTimestamp>>("accepted_at").map(|t| t.0);
+		let created_at: jiff::Timestamp = row.get::<_, PgTimestamp>("created_at").0;
+		let updated_at: jiff::Timestamp = row.get::<_, PgTimestamp>("updated_at").0;
 		let intra_ark: bool = row.get("intra_ark");
 
 		let invoice = Bolt11Invoice::from_str(invoice_str)
@@ -116,8 +116,7 @@ pub async fn run(db: &Db) -> anyhow::Result<u64> {
 
 		let expires_at = invoice.expires_at()
 			.and_then(|d| i64::try_from(d.as_secs()).ok())
-			.and_then(|secs| DateTime::from_timestamp(secs, 0))
-			.map(|dt| dt.with_timezone(&Local))
+			.and_then(|secs| jiff::Timestamp::from_second(secs).ok())
 			.with_context(|| format!("invoice of subscription id={} has no expiry", id))?;
 
 		// The plugin's view of the invoice. An intra-Ark payment canceled the
@@ -165,9 +164,10 @@ pub async fn run(db: &Db) -> anyhow::Result<u64> {
 
 		inserted += writer.execute(&insert, &[
 			&node_id, &invoice_str, &payment_hash, &requested_amount_msat,
-			&min_final_cltv_delta, &expires_at, &hold_status, &accepted_amount_msat,
+			&min_final_cltv_delta, &PgTimestamp(expires_at), &hold_status, &accepted_amount_msat,
 			&lowest_incoming_htlc_expiry, &paid_amount_msat,
-			&created_at, &accepted_at, &paid_at, &cancelled_at, &updated_at,
+			&PgTimestamp(created_at), &accepted_at.map(PgTimestamp), &paid_at.map(PgTimestamp),
+			&cancelled_at.map(PgTimestamp), &PgTimestamp(updated_at),
 		]).await.with_context(|| format!("failed to insert cln_hold for subscription id={}", id))?;
 	}
 

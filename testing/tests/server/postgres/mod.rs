@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use bitcoin::secp256k1::{schnorr, PublicKey, Secp256k1, SecretKey};
 use bitcoin::{Transaction, Txid};
-use chrono::{Local, TimeDelta};
 
 use ark::{ServerVtxo, VtxoPolicy, VtxoRequest};
 use ark::offboard::OffboardForfeitResult;
@@ -129,7 +128,7 @@ async fn integration() {
 		api_key,
 		&filters::Filters::new(),
 		integration_second.id,
-		Local::now(),
+		jiff::Timestamp::now(),
 	).await).await.unwrap();
 	assert_ne!(integration_api_key_second.id, 0);
 
@@ -160,7 +159,7 @@ async fn integration() {
 	assert_ne!(integration_api_key_second.deleted_at, None);
 
 	let integration_api_key_third = db.write(async |t| t.store_integration_api_key(
-		"third_api_key", uuid::Uuid::new_v4(), &filters::Filters::new(), integration_third.id, Local::now()
+		"third_api_key", uuid::Uuid::new_v4(), &filters::Filters::new(), integration_third.id, jiff::Timestamp::now()
 	).await).await.unwrap();
 	assert_ne!(integration_api_key_third.integration_id, 0);
 
@@ -183,7 +182,7 @@ async fn integration() {
 	assert_eq!(integration_token_config_second.active_seconds, 11);
 
 	let token = uuid::Uuid::new_v4().to_string();
-	let tomorrow = Local::now() + chrono::Duration::days(1);
+	let tomorrow = jiff::Timestamp::now() + Duration::from_secs(24 * 3600);
 	let integration_token_third = db.write(async |t| t.store_integration_token(
 		token.as_str(), TokenType::SingleUseBoard, TokenStatus::Unused, tomorrow,
 		&filters::Filters::new(),
@@ -2014,7 +2013,7 @@ fn new_cln_xpay(node_id: i64, payment_hash: PaymentHash) -> NewClnXpay {
 		lightning_node_id: node_id,
 		payment_amount_msat: 2000,
 		max_routing_fee_msat: Some(100),
-		attempt_expiry: Local::now() + TimeDelta::seconds(60),
+		attempt_expiry: jiff::Timestamp::now() + Duration::from_secs(60),
 		partial_msat: None,
 		htlc_expiry: Some(BlockHeight::new(900)),
 		label: None,
@@ -2189,7 +2188,7 @@ fn new_cln_hold(node_id: i64, payment_hash: PaymentHash) -> NewClnHold {
 		payment_hash,
 		requested_amount_msat: 3000,
 		min_final_cltv_delta: BlockDelta::new(40),
-		expires_at: Local::now() + TimeDelta::hours(1),
+		expires_at: jiff::Timestamp::now() + Duration::from_secs(3600),
 	}
 }
 

@@ -37,7 +37,6 @@ use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
-use chrono::{DateTime, Local, TimeDelta};
 use cln_rpc::plugins::hold as hold_plugin;
 use lightning_invoice::Bolt11Invoice;
 use futures::Stream;
@@ -324,7 +323,7 @@ impl LightningManager {
 				.unwrap_or(BlockDelta::MAX);
 
 			// The absolute form of the relative deadlines the xpay call takes.
-			let attempt_expiry = Local::now() + TimeDelta::from_std(retry_for)
+			let attempt_expiry = jiff::Timestamp::now().checked_add(retry_for)
 				.context("retry_for does not fit in a timestamp")?;
 			let htlc_expiry = BlockHeight::new(tip) + max_cltv_expiry_delta;
 
@@ -635,9 +634,8 @@ impl LightningManager {
 		// invoice carries its own expiry; the one we asked for is the fallback.
 		let expires_at = invoice.expires_at()
 			.and_then(|d| i64::try_from(d.as_secs()).ok())
-			.and_then(|secs| DateTime::from_timestamp(secs, 0))
-			.map(|dt| dt.with_timezone(&Local))
-			.unwrap_or_else(|| Local::now() + expiry);
+			.and_then(|secs| jiff::Timestamp::from_second(secs).ok())
+			.unwrap_or_else(|| jiff::Timestamp::now() + expiry);
 		let new_hold = NewClnHold {
 			lightning_node_id: node.id,
 			invoice: invoice.to_string(),

@@ -146,8 +146,8 @@ impl rpc::server::NurseryAdminService for Server {
 				chunk_fee_rate_kwu: r.chunk_fee_rate.map(|f| f.to_sat_per_kwu()),
 				confirm_target_height: r.tx.confirm_target_height.into(),
 				confirmed_at_height: r.tx.confirmed_at_height.map(Into::into),
-				created_at: r.tx.created_at.timestamp() as u64,
-				abandoned_at: r.tx.abandoned_at.map(|t| t.timestamp() as u64),
+				created_at: u64::try_from(r.tx.created_at.as_second()).unwrap_or_default(),
+				abandoned_at: r.tx.abandoned_at.map(|t| u64::try_from(t.as_second()).unwrap_or_default()),
 			}).collect(),
 		}))
 	}

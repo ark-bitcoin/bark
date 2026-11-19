@@ -21,7 +21,6 @@ use std::time::Duration;
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
-use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, trace, warn};
@@ -260,7 +259,7 @@ impl ClnXpayClient {
 				},
 				LightningPaymentStatus::Requested
 					if attempt.created_at + attempt.retry_for.unwrap_or_default()
-						+ XPAY_ANSWER_TIMEOUT < Local::now() =>
+						+ XPAY_ANSWER_TIMEOUT < jiff::Timestamp::now() =>
 				{
 					self.payment_handler().fail_payment_attempt(&attempt, error).await?;
 				},
@@ -443,7 +442,7 @@ struct ClnXpayProcess {
 
 	/// Per-attempt backoff state: maps attempt id → (check count, earliest next check time).
 	/// Entries are pruned once their next-check time lapses.
-	attempt_next_check_at: HashMap<i64, (usize, DateTime<Local>)>,
+	attempt_next_check_at: HashMap<i64, (usize, jiff::Timestamp)>,
 }
 
 impl ClnXpayProcess {
@@ -453,7 +452,7 @@ impl ClnXpayProcess {
 	/// `max_check_delay`.
 	fn update_next_attempt_check(&mut self, attempt_id: i64) {
 		let (checks, next_check) = self.attempt_next_check_at.entry(attempt_id)
-			.or_insert((0, Local::now()));
+			.or_insert((0, jiff::Timestamp::now()));
 		*checks += 1;
 
 		// Calculate delay: grows with each check
@@ -463,7 +462,7 @@ impl ClnXpayProcess {
 		let delay_secs = (base_delay_secs.saturating_mul(2u64.saturating_pow(*checks as u32 - 1)))
 			.min(max_delay_secs);
 
-		*next_check = Local::now() + Duration::from_secs(delay_secs);
+		*next_check = jiff::Timestamp::now() + Duration::from_secs(delay_secs);
 
 		trace!("Lightning payment attempt ({}): Check {} done, updated next check to {}.",
 			attempt_id, checks, next_check,
@@ -486,7 +485,7 @@ impl ClnXpayProcess {
 			}
 
 			let next_check = self.attempt_next_check_at.get(&attempt.id);
-			if next_check.is_some() && next_check.unwrap().1 > Local::now() {
+			if next_check.is_some() && next_check.unwrap().1 > jiff::Timestamp::now() {
 				trace!("Lightning payment attempt ({}): Skipping since it was checked recently.",
 					attempt.id,
 				);
@@ -503,7 +502,7 @@ impl ClnXpayProcess {
 
 		}
 
-		self.attempt_next_check_at.retain(|_, &mut (_, datetime)| datetime > Local::now());
+		self.attempt_next_check_at.retain(|_, &mut (_, datetime)| datetime > jiff::Timestamp::now());
 
 		telemetry::set_pending_payment_syncs(
 			self.node_id,
