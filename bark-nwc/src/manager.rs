@@ -327,7 +327,7 @@ mod test {
 		RelayUrl::parse("ws://127.0.0.1:1").unwrap()
 	}
 
-	fn connection(now: chrono::DateTime<chrono::Utc>) -> Connection {
+	fn connection(now: jiff::Timestamp) -> Connection {
 		Connection::generate(
 			"app".into(),
 			vec![relay()],
@@ -336,8 +336,8 @@ mod test {
 		).0
 	}
 
-	fn now() -> chrono::DateTime<chrono::Utc> {
-		chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+	fn now() -> jiff::Timestamp {
+		jiff::Timestamp::from_second(1_700_000_000).unwrap()
 	}
 
 	/// A connection we failed to write down would be served now and gone after

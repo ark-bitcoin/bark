@@ -12,7 +12,7 @@
 //! use nostr::nips::nip47::Method;
 //! use nostr::types::RelayUrl;
 //!
-//! let now = chrono::Utc::now();
+//! let now = jiff::Timestamp::now();
 //! let relays = vec![RelayUrl::parse("wss://relay.example.com").unwrap()];
 //! let methods = ["pay_invoice".to_string()].into_iter().collect();
 //!
@@ -60,7 +60,7 @@ pub struct Connection {
 	/// Methods this connection may call. A method absent here is refused even
 	/// if the wallet supports it.
 	pub allowed_methods: HashSet<String>,
-	pub created_at: chrono::DateTime<chrono::Utc>,
+	pub created_at: jiff::Timestamp,
 }
 
 impl Connection {
@@ -73,7 +73,7 @@ impl Connection {
 		name: String,
 		relays: Vec<RelayUrl>,
 		allowed_methods: HashSet<String>,
-		now: chrono::DateTime<chrono::Utc>,
+		now: jiff::Timestamp,
 	) -> (Connection, NostrWalletConnectUri) {
 		let service = Keys::generate();
 		let client = Keys::generate();
@@ -231,7 +231,7 @@ mod test {
 				method_name(&Method::GetBalance),
 				method_name(&Method::PayInvoice),
 			].into_iter().collect(),
-			created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+			created_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
 		}
 	}
 
@@ -306,7 +306,7 @@ mod key_test {
 	/// error anywhere.
 	#[test]
 	fn the_uri_names_the_key_the_service_listens_on() {
-		let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+		let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
 		let relays = vec![RelayUrl::parse("wss://relay.example.com").unwrap()];
 
 		let (connection, uri) = Connection::generate(
@@ -320,7 +320,7 @@ mod key_test {
 	/// The client secret handed out must derive the pubkey we authorise against.
 	#[test]
 	fn the_uri_secret_derives_the_stored_client_pubkey() {
-		let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+		let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
 		let relays = vec![RelayUrl::parse("wss://relay.example.com").unwrap()];
 
 		let (connection, uri) = Connection::generate(

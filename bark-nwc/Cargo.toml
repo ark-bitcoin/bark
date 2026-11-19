@@ -13,13 +13,13 @@ default = [ "native" ]
 # Native relays need a TLS stack of their own; in the browser the WebSocket
 # API terminates TLS, so wasm takes nostr-sdk without any.
 native = [ "nostr-sdk/ring", "nostr-sdk/rustls-tls-webpki-roots", "tokio/rt" ]
-wasm-web = [ "dep:wasm-bindgen-futures" ]
+wasm-web = [ "dep:wasm-bindgen-futures", "jiff/js" ]
 
 [dependencies]
 anyhow.workspace = true
 bark-bitcoin-ext = { version = "0.9.0", path = "../bitcoin-ext", default-features = false }
 bitcoin.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = [ "serde" ] }
 log.workspace = true
 nostr.workspace = true
 nostr-sdk.workspace = true

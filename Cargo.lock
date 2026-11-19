@@ -518,6 +518,7 @@ dependencies = [
  "env_logger",
  "futures",
  "home",
+ "jiff 1.0.1",
  "lazy_static",
  "lightning",
  "lightning-invoice",
@@ -615,8 +616,8 @@ dependencies = [
  "anyhow",
  "bark-bitcoin-ext",
  "bitcoin",
- "chrono",
  "futures",
+ "jiff 1.0.1",
  "log",
  "nostr",
  "nostr-sdk",
@@ -3073,6 +3074,7 @@ checksum = "ed5d126d72eb017f10b302e73bdeca446bea405ee449af4d9e7866d6b082d83e"
 dependencies = [
  "jiff-core",
  "jiff-static 1.0.1",
+ "jiff-tzdb-platform",
  "js-sys",
  "log",
  "portable-atomic",
@@ -3112,6 +3114,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]

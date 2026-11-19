@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use chrono::Utc;
 use log::{debug, info, warn};
 use parking_lot::Mutex;
 
@@ -182,7 +181,7 @@ impl NwcApi for NwcApiImpl {
 				req.name,
 				manager.relays(),
 				methods.into_iter().map(String::from).collect(),
-				Utc::now(),
+				jiff::Timestamp::now(),
 			);
 			let client_pubkey = connection.client_pubkey.clone();
 			manager.add(connection)?;
@@ -204,7 +203,7 @@ impl NwcApi for NwcApiImpl {
 					name: c.name.clone(),
 					client_pubkey: c.client_pubkey.clone(),
 					methods: NwcMethods::from_allowed(c.allowed_methods.iter().map(String::as_str)),
-					created_at: c.created_at.to_rfc3339(),
+					created_at: c.created_at.display_with_offset(jiff::tz::Offset::UTC).to_string(),
 				}
 			}).collect();
 
