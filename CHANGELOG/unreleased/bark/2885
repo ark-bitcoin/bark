@@ -1,0 +1,19 @@
+- Schedule a delegated refresh for every spendable VTXO
+  A wallet offline past a VTXO's expiry lost its bitcoin. The wallet now
+  schedules a delegated refresh for each VTXO as soon as it holds it,
+  `vtxo_refresh_schedule_margin` blocks into the must-refresh window. The fee
+  is paid only if the server runs the refresh.
+  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+  - **BREAKING:** The default `vtxo_refresh_expiry_threshold` is now 216
+    blocks on mainnet and 36 on test networks (was 144 and 12). This also
+    applies to `is_htlc_near_expiry`.
+  - **BREAKING:** `Config` gains `vtxo_refresh_schedule_margin`,
+    `vtxo_refresh_participation_delta` and `vtxo_refresh_schedule_grace`.
+    A config with no room to exit a stale refresh is refused.
+  - **BREAKING:** Refreshes take along the VTXOs that must or should be
+    refreshed. `get_vtxos_to_refresh` lists at most one round participation.
+  - **BREAKING:** Removed `RoundFlowState::Redelegating` (stored states load
+    as canceled), `Wallet::build_scheduled_refresh_participation` and
+    `RefreshStrategy::should_refresh_if_must`.
+  - `Wallet::run_refresh_manager`, `Wallet::flush_refresh_schedule` and
+    `RefreshManager::reports` keep the schedule current without the daemon.
