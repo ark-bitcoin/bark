@@ -24,7 +24,7 @@ use server::vtxopool::VtxoTarget;
 use server_log::{
 	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
-	GenesisTxConfirmed, UnilateralExitClaimed, UnilateralExitDetected,
+	GenesisTxConfirmed, UnilateralExitClaimed, OnchainExitDetected,
 };
 use tokio::sync::mpsc;
 
@@ -68,9 +68,9 @@ impl WatchmanFailureCollector {
 	}
 }
 
-/// The VTXOs and amounts of the [UnilateralExitDetected] logs received so far, sorted.
-fn received_exits(
-	logs: &mut mpsc::UnboundedReceiver<UnilateralExitDetected>,
+/// The VTXOs and amounts of the [OnchainExitDetected] logs received so far, sorted.
+fn received_onchain_exits(
+	logs: &mut mpsc::UnboundedReceiver<OnchainExitDetected>,
 ) -> Vec<(VtxoId, Amount)> {
 	let mut exits = Vec::new();
 	while let Ok(log) = logs.try_recv() {
@@ -103,7 +103,7 @@ fn received_genesis_txs(
 	txs
 }
 
-/// The VTXOs and amounts in the wallet, to compare with [received_exits].
+/// The VTXOs and amounts in the wallet, to compare with [received_onchain_exits].
 async fn wallet_exits(bark: &Bark) -> Vec<(VtxoId, Amount)> {
 	bark.vtxos().await.into_iter().map(|v| (v.vtxo.id, v.vtxo.amount)).collect()
 }
@@ -268,7 +268,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
 	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
 	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
@@ -306,7 +306,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 
 	// Exiting the arkoor VTXO puts bark1's board VTXO on-chain first; only
 	// that one counts, not the checkpoint and arkoor VTXOs after it.
-	assert_eq!(boards, received_exits(&mut log_exits));
+	assert_eq!(boards, received_onchain_exits(&mut log_exits));
 
 	// bark2 claimed its board and arkoor VTXOs; the server swept the rest.
 	let mut claimed = claimed;
@@ -712,7 +712,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let mut log_exits = wm.subscribe_log::<UnilateralExitDetected>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
 	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
 	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 
@@ -786,7 +786,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 
 	// Only the two exited leaves count, not the round's funding outputs or
 	// the tree nodes on their way.
-	assert_eq!(exited, received_exits(&mut log_exits));
+	assert_eq!(exited, received_onchain_exits(&mut log_exits));
 
 	// Only bark0 claimed its exit.
 	assert_eq!(claimed, received_claims(&mut log_claims));

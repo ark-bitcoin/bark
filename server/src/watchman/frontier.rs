@@ -231,22 +231,22 @@ pub fn is_on_user_exit(vtxo: &ServerVtxo) -> bool {
 	matches!(vtxo.policy(), ServerVtxoPolicy::User(_) | ServerVtxoPolicy::Checkpoint(_))
 }
 
-/// The amount to count as a unilateral exit when the tx creating this VTXO
+/// The amount to count as on-chain exit volume when the tx creating this VTXO
 /// confirms, given whether that tx spent a VTXO already on a user's exit.
 ///
 /// Only the first user VTXO on an exit path counts, so an exit through
 /// arkoor payments counts once. Internal tree nodes don't count.
-pub fn user_exit_amount(vtxo: &ServerVtxo, continues_user_exit: bool) -> Option<Amount> {
+pub fn onchain_exit_amount(vtxo: &ServerVtxo, continues_user_exit: bool) -> Option<Amount> {
 	match vtxo.policy() {
 		ServerVtxoPolicy::User(_) if !continues_user_exit => Some(vtxo.amount()),
 		_ => None,
 	}
 }
 
-/// Log and count a user's unilateral exit.
-pub fn record_unilateral_exit(vtxo_id: VtxoId, amount: Amount) {
-	slog!(UnilateralExitDetected, vtxo_id, amount);
-	crate::telemetry::add_unilateral_exit(amount.to_sat());
+/// Log and count a user VTXO a unilateral exit put on-chain.
+pub fn record_onchain_exit(vtxo_id: VtxoId, amount: Amount) {
+	slog!(OnchainExitDetected, vtxo_id, amount);
+	crate::telemetry::add_onchain_exit(amount.to_sat());
 }
 
 /// Whether the witness spends this on-chain VTXO through one of its user
@@ -439,7 +439,7 @@ impl ChainEventListener for FrontierChainListener {
 						if spent_height.is_none() {
 							let vtxo_id = vtxo.id();
 							let policy = vtxo.policy().policy_type();
-							let exit_amount = user_exit_amount(&vtxo, continues_user_exit);
+							let exit_amount = onchain_exit_amount(&vtxo, continues_user_exit);
 							if self.register_in_tx(t, &mut frontier, vtxo, Some(height)).await? {
 								added_vtxos.push((vtxo_id, policy));
 								exits.extend(exit_amount.map(|amount| (vtxo_id, amount)));
@@ -452,7 +452,7 @@ impl ChainEventListener for FrontierChainListener {
 			}).await?;
 			// Only once committed, so a retried block counts these once.
 			for (vtxo_id, amount) in exits {
-				record_unilateral_exit(vtxo_id, amount);
+				record_onchain_exit(vtxo_id, amount);
 			}
 			for vtxo in &claims {
 				record_user_claim(vtxo);

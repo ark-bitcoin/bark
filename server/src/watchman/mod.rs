@@ -31,7 +31,7 @@ pub enum Ctrl {
 /// its repairs are committed.
 #[derive(Default)]
 struct ExitEvents {
-	/// See [user_exit_amount].
+	/// See [onchain_exit_amount].
 	exits: Vec<(VtxoId, Amount)>,
 	/// User VTXOs the user claimed, see [is_user_claim].
 	claims: Vec<ServerVtxo>,
@@ -118,8 +118,8 @@ use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, EvictedTxs, PersistedWallet};
 use crate::watchman::frontier::{
-	is_on_user_exit, is_user_claim, record_genesis_tx, record_unilateral_exit, record_user_claim,
-	user_exit_amount,
+	is_on_user_exit, is_user_claim, record_genesis_tx, record_onchain_exit, record_user_claim,
+	onchain_exit_amount,
 };
 use crate::watchman::policy::ActionContextFetcher;
 
@@ -407,7 +407,7 @@ impl Watchman {
 		// Now that the repairs are committed, count the exit activity found
 		// on-chain that the regular sync missed.
 		for (vtxo_id, amount) in events.exits {
-			record_unilateral_exit(vtxo_id, amount);
+			record_onchain_exit(vtxo_id, amount);
 		}
 		for vtxo in &events.claims {
 			record_user_claim(vtxo);
@@ -577,7 +577,7 @@ impl Watchman {
 							let child_vtxos = tx.get_vtxos_by_txid(txid).await?;
 							let mut genesis_vtxos = Vec::new();
 							for (vtxo, spent_height, spent_txid) in child_vtxos {
-								let exit = user_exit_amount(&vtxo, continues_user_exit)
+								let exit = onchain_exit_amount(&vtxo, continues_user_exit)
 									.map(|amount| (vtxo.id(), amount));
 								let genesis_vtxo = (vtxo.id(), vtxo.policy().policy_type());
 								if let Some(spent_height) = spent_height {

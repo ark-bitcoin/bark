@@ -469,8 +469,8 @@ struct Metrics {
 	round_output_htlc_send_volume: Counter<u64>,
 	round_output_htlc_recv_counter: Counter<u64>,
 	round_output_htlc_recv_volume: Counter<u64>,
-	unilateral_exit_counter: Counter<u64>,
-	unilateral_exit_volume: Counter<u64>,
+	onchain_exit_counter: Counter<u64>,
+	onchain_exit_volume: Counter<u64>,
 	unilateral_exit_claim_counter: Counter<u64>,
 	unilateral_exit_claim_volume: Counter<u64>,
 	onchain_genesis_tx_counter: Counter<u64>,
@@ -720,11 +720,11 @@ impl Metrics {
 			.with_description("Volume of server-htlc-recv VTXOs created by successful rounds, in sats")
 			.with_unit("sat")
 			.build();
-		let unilateral_exit_counter = meter.u64_counter("unilateral_exit_counter")
-			.with_description("Unilateral exits observed on-chain (one per user VTXO first put on-chain on its exit path)")
+		let onchain_exit_counter = meter.u64_counter("onchain_exit_counter")
+			.with_description("Unilateral exits that put a user VTXO on-chain, one per exit path")
 			.build();
-		let unilateral_exit_volume = meter.u64_counter("unilateral_exit_volume")
-			.with_description("Total VTXO value (sats) observed exiting unilaterally on-chain")
+		let onchain_exit_volume = meter.u64_counter("onchain_exit_volume")
+			.with_description("VTXO value that unilateral exits put on-chain, in sats; not what the user claims")
 			.with_unit("sat")
 			.build();
 		let unilateral_exit_claim_counter = meter.u64_counter("unilateral_exit_claim_counter")
@@ -896,8 +896,8 @@ impl Metrics {
 			round_output_htlc_send_volume,
 			round_output_htlc_recv_counter,
 			round_output_htlc_recv_volume,
-			unilateral_exit_counter,
-			unilateral_exit_volume,
+			onchain_exit_counter,
+			onchain_exit_volume,
 			unilateral_exit_claim_counter,
 			unilateral_exit_claim_volume,
 			onchain_genesis_tx_counter,
@@ -1261,14 +1261,14 @@ pub fn add_round_output_htlc_recv(amount_sats: u64) {
 	}
 }
 
-/// A tx spending a frontier VTXO confirmed and created a user VTXO, i.e.
-/// the user (or some watcher acting on their behalf) exited it. Each such
-/// VTXO counts as one exit; the volume is its amount.
-pub fn add_unilateral_exit(amount_sats: u64) {
+/// A unilateral exit put a user VTXO on-chain: the first on its exit path,
+/// which for an arkoor-received VTXO is the board or leaf it descends from.
+/// The volume is that VTXO's amount, not what the exiting user claims.
+pub fn add_onchain_exit(amount_sats: u64) {
 	if let Some(m) = TELEMETRY.get() {
 		let global_labels = m.global_labels();
-		m.unilateral_exit_counter.add(1, global_labels);
-		m.unilateral_exit_volume.add(amount_sats, global_labels);
+		m.onchain_exit_counter.add(1, global_labels);
+		m.onchain_exit_volume.add(amount_sats, global_labels);
 	}
 }
 
