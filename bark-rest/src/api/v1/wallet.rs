@@ -17,7 +17,6 @@ use ark::ProtocolEncoding;
 use bark::{ImportVtxoError, LightningSendOptions};
 use bark::payment_request::PaymentInitOutput;
 use bark::round::RoundStatus;
-use bark::subsystem::RoundMovement;
 use bark::vtxo::VtxoFilter;
 use bark_json::web::PendingRoundInfo;
 
@@ -818,11 +817,13 @@ pub async fn send(
 		(status = 404, description = "One the VTXOs wasn't found", body = error::NotFoundError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Registers the specified VTXOs for refresh in the next Ark round. The \
-		input VTXOs are locked immediately and will be forfeited once the round completes, \
-		yielding new VTXOs with a fresh expiry. The background daemon automatically \
-		participates in the round and progresses it to completion. Use the `rounds` \
-		endpoint to track progress.",
+	description = "Registers the specified VTXOs for refresh in the next Ark round, along \
+		with every VTXO that is due for a refresh: close to its expiry, too deep for the \
+		server to accept as an out-of-round input, or uneconomical to exit, as far as one \
+		round participation holds them next to the specified ones. The input VTXOs \
+		are locked immediately and will be forfeited once the round completes, yielding new \
+		VTXOs with a fresh expiry. The background daemon automatically participates in the \
+		round and progresses it to completion. Use the `rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -841,16 +842,11 @@ pub async fn refresh_vtxos(
 		.map(|s| ark::VtxoId::from_str(&s).badarg("Invalid VTXO id"))
 		.collect::<Result<Vec<_>, _>>()?;
 
-	let participation = wallet
-		.build_refresh_participation(vtxo_ids).await
-		.context("Failed to build round participation")?;
+	let round = wallet.join_next_round_refresh(vtxo_ids).await
+		.context("Failed to register the refresh")?;
 
-	match participation {
-		Some(participation) => {
-			let mut round = wallet
-				.join_next_round(participation, Some(RoundMovement::Refresh)).await
-				.context("Failed to store round participation")?;
-
+	match round {
+		Some(mut round) => {
 			let sync = round.sync(&wallet).await;
 			Ok(axum::Json(PendingRoundInfo::new(&round, sync)))
 		}
@@ -875,12 +871,17 @@ pub async fn refresh_vtxos(
 	description = "Registers the specified VTXOs for refresh as a delegated participation: \
 		the wallet hands the server a signed participation and the server carries it through \
 		the round, so the wallet doesn't need to follow the round interactively. The input \
-		VTXOs are locked immediately and will be forfeited once the round completes, yielding \
-		new VTXOs with a fresh expiry.\n\n\
-		Set `height` to schedule the refresh for a future block height: the refresh fee is \
-		priced at that height and the server includes the participation in the first round \
-		once the chain tip reaches it. When `height` is omitted, the participation is \
-		eligible for the next round. Use the `rounds` endpoint to track progress.",
+		VTXOs are only locked once the server has issued the round, and are forfeited once \
+		it completes, yielding new VTXOs with a fresh expiry.\n\n\
+		When `height` is omitted, the participation is eligible for the next round, and \
+		every VTXO that is due for a refresh comes along: close to its expiry, too deep for \
+		the server to accept as an out-of-round input, or uneconomical to exit. Set `height` \
+		to schedule the refresh for a future block height instead: the refresh fee is priced \
+		at that height and the server includes the participation in the first round once the \
+		chain tip reaches it. The wallet keeps a delegated refresh scheduled for every VTXO \
+		it holds anyway, so a VTXO already scheduled for an earlier height keeps that \
+		schedule, and the returned participation is the one holding the first specified VTXO. \
+		Use the `rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -920,7 +921,10 @@ pub async fn refresh_delegated(
 		(status = 200, description = "Returns the refresh result", body = bark_json::web::PendingRoundInfo),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Registers all spendable VTXOs for refresh in the next Ark round. The \
+	description = "Registers the spendable VTXOs for refresh in the next Ark round, as \
+		many as one round participation holds, soonest expiry first: the server limits its \
+		number of inputs and the amount of its output, and the rest stays scheduled for a \
+		delegated refresh. The \
 		input VTXOs are locked immediately and will be forfeited once the round completes, \
 		yielding new VTXOs with a fresh expiry. The background daemon automatically \
 		participates in the round and progresses it to completion. Use the `rounds` \
@@ -935,18 +939,16 @@ pub async fn refresh_all(
 
 	let vtxos = wallet
 		.spendable_vtxos().await
-		.context("Failed to get spendable VTXOs")?;
+		.context("Failed to get spendable VTXOs")?
+		.into_iter().map(|v| v.id()).collect::<Vec<_>>();
+	let vtxos = wallet.vtxos_within_participation_limits(vtxos).await
+		.context("Failed to select the VTXOs to refresh")?;
 
-	let participation = wallet
-		.build_refresh_participation(vtxos).await
-		.context("Failed to build round participation")?;
+	let round = wallet.join_next_round_refresh(vtxos).await
+		.context("Failed to register the refresh")?;
 
-	match participation {
-		Some(participation) => {
-			let mut round = wallet
-				.join_next_round(participation, Some(RoundMovement::Refresh)).await
-				.context("Failed to store round participation")?;
-
+	match round {
+		Some(mut round) => {
 			let sync = round.sync(&wallet).await;
 			Ok(axum::Json(PendingRoundInfo::new(&round, sync)))
 		}
@@ -965,10 +967,14 @@ pub async fn refresh_all(
 		(status = 404, description = "There is no VTXO to refresh", body = error::NotFoundError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Registers all out-of-round VTXOs held by the wallet for refresh in the \
-		next Ark round. Refreshing replaces out-of-round VTXOs under arkoor trust \
+	description = "Registers the out-of-round VTXOs held by the wallet for refresh in the \
+		next Ark round, as many as one round participation holds, soonest expiry first. \
+		Refreshing replaces out-of-round VTXOs under arkoor trust \
 		assumptions with trustless, in-round VTXOs. Out-of-round VTXOs whose entire \
-		transaction chain originates from your own in-round VTXOs are excluded. The \
+		transaction chain originates from your own in-round VTXOs are excluded. Every \
+		VTXO that is due for a refresh comes along: close to its expiry, too deep for \
+		the server to accept as an out-of-round input, or uneconomical to exit, as far \
+		as the participation has room. The \
 		background daemon automatically participates in the round and progresses it \
 		to completion. Use the `rounds` endpoint to track progress.",
 	tag = "wallet"
@@ -982,18 +988,19 @@ pub async fn refresh_counterparty(
 	let filter = VtxoFilter::new(&wallet).counterparty();
 	let vtxos = wallet
 		.spendable_vtxos_with(&filter).await
-		.context("Failed to get VTXOs")?;
+		.context("Failed to get VTXOs")?
+		.into_iter().map(|v| v.id()).collect::<Vec<_>>();
+	let vtxos = wallet.vtxos_within_participation_limits(vtxos).await
+		.context("Failed to select the VTXOs to refresh")?;
+	if vtxos.is_empty() {
+		not_found!(Vec::<String>::new(), "No VTXO to refresh");
+	}
 
-	let participation = wallet
-		.build_refresh_participation(vtxos).await
-		.context("Failed to build round participation")?;
+	let round = wallet.join_next_round_refresh(vtxos).await
+		.context("Failed to register the refresh")?;
 
-	match participation {
-		Some(participation) => {
-			let mut round = wallet
-				.join_next_round(participation, Some(RoundMovement::Refresh)).await
-				.context("Failed to store round participation")?;
-
+	match round {
+		Some(mut round) => {
 			let sync = round.sync(&wallet).await;
 			Ok(axum::Json(PendingRoundInfo::new(&round, sync)))
 		}

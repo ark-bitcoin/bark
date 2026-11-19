@@ -723,8 +723,9 @@ async fn max_round_amount() {
 		bark1.try_refresh_all_no_retry(),
 		srv.trigger_round(),
 	);
+	// The wallet refuses before submitting.
 	let err = res.unwrap_err().to_alt_string();
-	assert!(err.contains("round participation is temporarily disabled"), "err: {err}");
+	assert!(err.contains("the server has disabled round participation"), "err: {err}");
 	bark1.assert_unchanged_after_refusal(spendable).await;
 }
 

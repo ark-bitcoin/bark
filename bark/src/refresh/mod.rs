@@ -22,7 +22,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{bail, Context};
+use bitcoin::Amount;
 use log::{debug, error, info, trace, warn};
 use tokio::sync::{self, watch};
 
@@ -31,8 +32,9 @@ use bitcoin_ext::BlockHeight;
 use server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS;
 
 use crate::Wallet;
+use crate::lock_manager::LockGuard;
 use crate::movement::MovementStatus;
-use crate::persist::models::RoundStateId;
+use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
 use crate::round::RoundFlowState;
 use crate::subsystem::RoundMovement;
 use crate::utils::{in_flight_vtxos_from_error, rejected_vtxos_from_error};
@@ -97,18 +99,20 @@ pub struct FlushReport {
 	pub submitted: Vec<RoundStateId>,
 	/// The round states removed because a submission replaced them.
 	pub replaced: Vec<RoundStateId>,
-	/// The bundles the server refused because a round already holds one of
-	/// their inputs; the next flush tries them again.
-	pub deferred: Vec<Vec<VtxoId>>,
-	/// The errors that stopped a bundle from being submitted, other than
-	/// the deferrals above.
-	pub errors: Vec<anyhow::Error>,
+	/// The participations the server refused because a round already holds one of
+	/// their inputs, with the rejection; the next flush tries them again.
+	pub deferred: Vec<(Vec<VtxoId>, anyhow::Error)>,
+	/// The inputs the server reported unusable, dropped for this flush.
+	pub excluded: Vec<VtxoId>,
+	/// The participations that failed to be submitted for any other reason, with
+	/// the error.
+	pub failed: Vec<(Vec<VtxoId>, anyhow::Error)>,
 }
 
 impl FlushReport {
 	/// Whether every participation the planner wanted got submitted.
 	pub fn is_complete(&self) -> bool {
-		self.deferred.is_empty() && self.errors.is_empty()
+		self.deferred.is_empty() && self.failed.is_empty()
 	}
 }
 
@@ -116,6 +120,18 @@ impl Wallet {
 	/// The in-memory side of the refresh schedule.
 	pub fn refresh_manager(&self) -> &RefreshManager {
 		&self.inner.refresh
+	}
+
+	/// Take the cross-process refresh schedule lock. A flush holds it, and
+	/// so does an interactive refresh from planning its inputs until it
+	/// registers them.
+	pub(crate) async fn lock_refresh_schedule(&self) -> anyhow::Result<Box<dyn LockGuard>> {
+		self.inner.lock_manager.lock(
+			&format!("{}.refresh_schedule", self.fingerprint()),
+			REFRESH_SCHEDULE_LOCK_TIMEOUT,
+		).await.with_context(|| format!(
+			"timed out waiting for the refresh schedule lock (wallet {})", self.fingerprint(),
+		))
 	}
 
 	/// The planner settings this wallet runs with, given the server's
@@ -220,18 +236,145 @@ impl Wallet {
 		Ok(Some(self.flush_refresh_schedule().await?))
 	}
 
-	/// [Wallet::flush_refresh_schedule], planning with a request on top of
-	/// what the wallet holds.
+	/// The VTXOs an interactive refresh of `vtxos` takes along: those and the
+	/// ones that must be refreshed, plus, if that set is not empty, the ones
+	/// that should be refreshed. The extra VTXOs leave out the inputs of a
+	/// scheduled refresh the server may be running by now, and stop at what
+	/// one participation holds.
+	///
+	/// The requested VTXOs must be spendable, and are all taken, even past
+	/// that limit; [Wallet::vtxos_within_participation_limits] picks the ones
+	/// that fit. It is an error to request any while the server has disabled
+	/// round participation. This only plans: [Wallet::join_next_round_refresh]
+	/// also registers the refresh, under the schedule lock.
+	pub async fn interactive_refresh_set(&self, vtxos: Vec<VtxoId>) -> anyhow::Result<Vec<VtxoId>> {
+		self.check_inputs_spendable(&vtxos).await?;
+		let snapshot = self.refresh_snapshot(&HashSet::new(), &vtxos).await?;
+		let named = !vtxos.is_empty();
+		let request = RefreshRequest::Interactive { vtxos };
+		let schedule = plan(&snapshot, Some(&request));
+		if named && schedule.rounds_disabled {
+			bail!(ROUNDS_DISABLED);
+		}
+		Ok(schedule.immediate)
+	}
+
+	/// The soonest expiring of the spendable `vtxos` that fit the server's
+	/// input and amount limits for one round participation. A VTXO over the
+	/// amount limit on its own is left out. It is an error to ask for any
+	/// while the server has disabled round participation.
+	pub async fn vtxos_within_participation_limits(
+		&self,
+		vtxos: Vec<VtxoId>,
+	) -> anyhow::Result<Vec<VtxoId>> {
+		let (_, ark_info) = self.require_server().await?;
+		let cfg = self.planner_config(&ark_info);
+		if !vtxos.is_empty() && cfg.rounds_disabled() {
+			bail!(ROUNDS_DISABLED);
+		}
+		let wanted = vtxos.into_iter().collect::<HashSet<_>>();
+		let mut candidates = self.spendable_vtxos().await?.into_iter()
+			.filter(|v| wanted.contains(&v.id()))
+			.collect::<Vec<_>>();
+		candidates.sort_by_key(|v| (v.expiry_height(), v.id()));
+		let candidates = candidates.iter().map(|v| (v.id(), v.amount()));
+		Ok(planner::fill_within_caps(&cfg, 0, Amount::ZERO, candidates))
+	}
+
+	/// Submit a delegated refresh of `vtxos`, for the next round or at
+	/// `height`, and bring the rest of the schedule up to date.
+	///
+	/// For the next round, the VTXOs that must be refreshed come along, plus,
+	/// if that set is not empty, the ones that should be refreshed. At a
+	/// height, a VTXO already scheduled earlier keeps its schedule. Without
+	/// `vtxos`, only what is due goes to the next round, and unusable inputs
+	/// are dropped. With them, the submission stands or fails as a whole.
+	///
+	/// Returns the pending round states that hold the requested VTXOs, or
+	/// the submitted ones if none were requested. It is an error if a
+	/// requested VTXO ends up in none.
+	pub async fn request_delegated_refresh(
+		&self,
+		vtxos: Vec<VtxoId>,
+		height: Option<BlockHeight>,
+	) -> anyhow::Result<Vec<StoredRoundState<Unlocked>>> {
+		self.check_inputs_spendable(&vtxos).await?;
+		if !vtxos.is_empty() {
+			let (_, ark_info) = self.require_server().await?;
+			if self.planner_config(&ark_info).rounds_disabled() {
+				bail!(ROUNDS_DISABLED);
+			}
+		}
+		let request = match height {
+			Some(height) => RefreshRequest::Scheduled { vtxos, height },
+			None => RefreshRequest::Delegated { vtxos },
+		};
+		let mut report = self.flush_refresh_schedule_with(Some(&request)).await?;
+
+		let pending = self.pending_round_states().await?.into_iter()
+			.filter(|s| matches!(s.state().flow, RoundFlowState::NonInteractivePending { .. }))
+			.collect::<Vec<_>>();
+		let holds = |s: &StoredRoundState<Unlocked>, id: &VtxoId| {
+			s.state().participation().inputs.iter().any(|v| v.id() == *id)
+		};
+
+		if request.vtxos().is_empty() {
+			if report.submitted.is_empty() {
+				if let Some((_, e)) = report.failed.pop() {
+					return Err(e);
+				}
+				if !report.excluded.is_empty() {
+					warn!("no VTXOs to refresh after exclusions: {:?}", report.excluded);
+					bail!("no VTXOs to refresh after excluding: {:?}", report.excluded);
+				}
+			}
+			return Ok(pending.into_iter().filter(|s| report.submitted.contains(&s.id())).collect());
+		}
+
+		// The submission the request asked for is what the caller hears
+		// about, even when an earlier participation still holds the VTXOs.
+		let own = |inputs: &[VtxoId]| request.vtxos().iter().any(|id| inputs.contains(id));
+		if let Some(i) = report.failed.iter().position(|(inputs, _)| own(inputs)) {
+			let (inputs, e) = report.failed.swap_remove(i);
+			return Err(e.context(format!("failed to refresh VTXOs {:?}", inputs)));
+		}
+		if let Some(i) = report.deferred.iter().position(|(inputs, _)| own(inputs)) {
+			let (inputs, e) = report.deferred.swap_remove(i);
+			return Err(e.context(format!("a round already holds inputs of the requested \
+				refresh of {:?}", inputs)));
+		}
+		let missing = request.vtxos().iter()
+			.filter(|id| !pending.iter().any(|s| holds(s, id)))
+			.collect::<Vec<_>>();
+		if !missing.is_empty() {
+			bail!("VTXOs {:?} did not get a delegated refresh", missing);
+		}
+		let held = pending.into_iter()
+			.filter(|s| request.vtxos().iter().any(|id| holds(s, id)))
+			.collect::<Vec<_>>();
+		// A requested VTXO already scheduled no later than asked stays in the
+		// round state that held it.
+		for state in held.iter().filter(|s| !report.submitted.contains(&s.id())) {
+			let kept = request.vtxos().iter().filter(|id| holds(state, id)).collect::<Vec<_>>();
+			let at = match state.state().scheduled_height() {
+				Some(height) => format!("height {}", height),
+				None => "the next round".to_owned(),
+			};
+			trace!("Refresh request left VTXOs {:?} in round state {}, scheduled at {}",
+				kept, state.id(), at,
+			);
+		}
+		Ok(held)
+	}
+
+	/// [Wallet::flush_refresh_schedule], with a request on top of what the
+	/// wallet holds. A participation with a requested VTXO stands or fails as
+	/// a whole: no unusable input is dropped from it.
 	pub(crate) async fn flush_refresh_schedule_with(
 		&self,
 		request: Option<&RefreshRequest>,
 	) -> anyhow::Result<FlushReport> {
-		let _guard = self.inner.lock_manager.lock(
-			&format!("{}.refresh_schedule", self.fingerprint()),
-			REFRESH_SCHEDULE_LOCK_TIMEOUT,
-		).await.with_context(|| format!(
-			"timed out waiting for the refresh schedule lock (wallet {})", self.fingerprint(),
-		))?;
+		let _guard = self.lock_refresh_schedule().await?;
 		// Changes made while we run are picked up by the next flush.
 		self.inner.refresh.start_flush(self.inner.chain.tip().await?);
 
@@ -276,11 +419,18 @@ impl Wallet {
 						}
 					},
 					Err(e) => {
-						let rejected = rejected_vtxos_from_error(&e);
-						if !rejected.is_empty() {
+						let explicit = request.is_some_and(|r| {
+							r.vtxos().iter().any(|id| planned.inputs.contains(id))
+						});
+						// Only the participation's own inputs can be unusable in it.
+						let rejected = rejected_vtxos_from_error(&e).into_iter()
+							.filter(|id| planned.inputs.contains(id))
+							.collect::<Vec<_>>();
+						if !rejected.is_empty() && !explicit {
 							warn!("Server rejected {} unusable input(s) of a scheduled \
 								refresh ({:?}); scheduling the rest", rejected.len(), rejected,
 							);
+							report.excluded.extend(rejected.iter().copied());
 							excluded.extend(rejected);
 							progressed = true;
 							continue;
@@ -291,14 +441,14 @@ impl Wallet {
 								leaving it for the next flush", in_flight,
 							);
 							left_alone.extend(planned.inputs.iter().copied());
-							report.deferred.push(planned.inputs.clone());
+							report.deferred.push((planned.inputs.clone(), e));
 							continue;
 						}
 						warn!("Failed to submit a scheduled refresh of {} VTXO(s): {:#}",
 							planned.inputs.len(), e,
 						);
 						left_alone.extend(planned.inputs.iter().copied());
-						report.errors.push(e);
+						report.failed.push((planned.inputs.clone(), e));
 					},
 				}
 			}
