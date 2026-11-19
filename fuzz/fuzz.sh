@@ -193,6 +193,41 @@ summarize_contained() {
     echo "=== End contained-panic summary: $target ==="
 }
 
+# Report stored reproducers whose panic location was not reached during the
+# replay pass.
+#
+# A reproducer is the raw fuzzer payload, not the bytes the target finally built
+# from it, so it only reproduces as long as everything between the two is
+# unchanged: the fixture it splices into, and splice()'s own payload layout.
+# Change either and the saved bytes quietly decode to something else. The sink
+# is create_new (first-writer-wins), so the file is never refreshed and the
+# location it was captured for simply stops appearing — the report goes back to
+# "Contained panics: none" and a finding we already had disappears with no
+# signal. Compare what is stored against what the replay actually hit and name
+# the difference.
+stale_contained() {
+    local target="$1" cfile="$2" dir="$3"
+    [ -d "$dir" ] || return 0
+
+    # Sanitize observed locations the same way the harness names the files
+    # (fuzz/src/lib.rs), so the two sets are directly comparable.
+    local observed
+    observed=$(grep -E '^CONTAINED'$'\t' "$cfile" 2>/dev/null \
+        | grep -oE '[A-Za-z0-9_./-]+\.rs:[0-9]+:[0-9]+' \
+        | sed 's/[^A-Za-z0-9._-]/_/g' | sort -u) || observed=""
+
+    local f name stale=0
+    for f in "$dir"/*; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        if ! printf '%s\n' "$observed" | grep -qxF "$name"; then
+            echo "CONTAINED-STALE $target $name"
+            stale=$((stale + 1))
+        fi
+    done
+    echo "CONTAINED-STALE-SUMMARY target=$target stale=$stale"
+}
+
 run_fuzzing() {
     # Enable command tracing if verbose
     if [ "$VERBOSE" = "1" ]; then
@@ -356,6 +391,8 @@ run_fuzzing() {
                 set -e
                 unset HFUZZ_CONTAINED_FILE
                 summarize_contained "$target" "$contained_file"
+                stale_contained "$target" "$contained_file" \
+                    "$FUZZ_DIR/hfuzz_workspace/$target/contained"
                 rm -f "$contained_file"
             else
                 set +e
