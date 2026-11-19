@@ -97,6 +97,12 @@ impl TipWatcher {
 		*self.rx.borrow()
 	}
 
+	/// Whether the watcher task still runs: it stops on [TipWatcher::stop]
+	/// or when its backend connection breaks.
+	pub fn is_running(&self) -> bool {
+		self.rx.has_changed().is_ok()
+	}
+
 	/// Subscribe to tip changes.
 	///
 	/// The subscription keeps the watcher task alive.

@@ -4,12 +4,17 @@
 //! before its expiry, so an offline wallet still gets its VTXOs refreshed.
 //! An online wallet refreshes them itself first, in the must-refresh window.
 //!
-//! The [planner] decides what the server must hold; it is pure and tested
-//! on its own. [Wallet::flush_refresh_schedule] makes the server hold it: it
-//! submits the participations the planner wants and drops the local record
-//! of the ones they replace. The schedule itself is not stored anywhere: it
-//! is the set of pending delegated round states, so a crash between a
-//! submission and its cleanup is repaired by the next flush.
+//! The [planner] decides what the server must hold, and
+//! [Wallet::flush_refresh_schedule] submits it. The schedule is the set of
+//! pending delegated round states, so the next flush repairs a crash between
+//! a submission and its cleanup.
+//!
+//! `RefreshManager::mark_dirty` bumps a generation counter when the refresh
+//! inputs change: a VTXO is stored spendable or released from a lock, which
+//! every round that ends does with its inputs. A flush is due when the
+//! generation or the tip moved. The host drives [Wallet::run_refresh_manager],
+//! or flushes at startup and calls [Wallet::shutdown_refresh_manager] before
+//! it stops.
 
 pub mod planner;
 
@@ -19,11 +24,12 @@ pub use planner::{
 };
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context};
 use bitcoin::Amount;
+use futures::FutureExt;
 use log::{debug, error, info, trace, warn};
 use tokio::sync::{self, watch};
 
@@ -32,6 +38,7 @@ use bitcoin_ext::BlockHeight;
 use server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS;
 
 use crate::Wallet;
+use crate::daemon::tip_watcher::TipSubscription;
 use crate::lock_manager::LockGuard;
 use crate::movement::MovementStatus;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
@@ -46,49 +53,78 @@ pub(crate) const ROUNDS_DISABLED: &str = "the server has disabled round particip
 /// How long a flush waits for the schedule lock another process holds.
 const REFRESH_SCHEDULE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A flush re-plans after acting, since a submission changes what is
-/// pending; this bounds the passes.
+/// A planned participation that did not get submitted.
+#[derive(Debug)]
+pub struct Refusal {
+	pub inputs: Vec<VtxoId>,
+	/// The height it was planned at; `None` for the next round.
+	pub height: Option<BlockHeight>,
+	pub error: anyhow::Error,
+}
+
+/// The most plan-and-submit passes of one flush.
 const MAX_FLUSH_PASSES: usize = 8;
 
-/// The in-memory side of the refresh schedule: whether something changed
-/// since the last flush. The schedule itself lives in the pending delegated
-/// round states.
+/// The most participations one pass submits, which bounds how long it
+/// holds the schedule lock.
+const MAX_SUBMISSIONS_PER_PASS: usize = 16;
+
+/// The in-memory side of the refresh schedule. It tracks whether a flush is
+/// due, runs one automatic flush at a time and publishes the reports. A
+/// restart costs one flush.
 pub struct RefreshManager {
-	needs_flush: AtomicBool,
-	/// The chain tip the last flush ran at; zero before the first.
-	last_flush_tip: AtomicU32,
+	/// Bumped by [RefreshManager::mark_dirty].
+	generation: watch::Sender<u64>,
+	/// The generation and tip of the last successful flush; `None` before
+	/// the first.
+	flushed: Mutex<Option<(u64, BlockHeight)>>,
+	/// Held while an automatic flush runs.
+	running: sync::Mutex<()>,
+	reports: watch::Sender<Option<Arc<FlushReport>>>,
 }
 
 impl RefreshManager {
-	/// A fresh manager wants a flush: whatever the wallet holds may not be
-	/// scheduled yet.
 	pub(crate) fn new() -> Self {
 		Self {
-			needs_flush: AtomicBool::new(true),
-			last_flush_tip: AtomicU32::new(0),
+			generation: watch::Sender::new(0),
+			flushed: Mutex::new(None),
+			running: sync::Mutex::new(()),
+			reports: watch::Sender::new(None),
 		}
 	}
 
-	/// Note that the next flush has work: a VTXO was stored, or a pending
-	/// delegated participation went away.
-	pub fn mark_dirty(&self) {
-		self.needs_flush.store(true, Ordering::Relaxed);
+	/// Note a change to the refresh inputs, which makes a flush due.
+	pub(crate) fn mark_dirty(&self) {
+		self.generation.send_modify(|g| *g = g.wrapping_add(1));
 	}
 
-	/// Whether something changed since the last flush.
-	pub fn needs_flush(&self) -> bool {
-		self.needs_flush.load(Ordering::Relaxed)
+	/// The number of changes to the refresh inputs noted so far.
+	pub fn generation(&self) -> u64 {
+		*self.generation.borrow()
 	}
 
-	/// Whether a flush is due at this tip: something changed, or the tip
-	/// moved, which can make a deferred participation submittable.
+	/// Changes whenever the refresh inputs do.
+	pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+		self.generation.subscribe()
+	}
+
+	/// The report of the latest flush by the run loop, at shutdown or by
+	/// [Wallet::flush_refresh_schedule_if_due].
+	pub fn reports(&self) -> watch::Receiver<Option<Arc<FlushReport>>> {
+		self.reports.subscribe()
+	}
+
+	/// Whether a flush is due at this tip: the refresh inputs changed or the
+	/// tip moved since the last flush.
 	pub fn flush_due(&self, tip: BlockHeight) -> bool {
-		self.needs_flush() || self.last_flush_tip.load(Ordering::Relaxed) != tip.to_u32()
+		*self.flushed.lock().expect("poisoned") != Some((self.generation(), tip))
 	}
 
-	fn start_flush(&self, tip: BlockHeight) {
-		self.needs_flush.store(false, Ordering::Relaxed);
-		self.last_flush_tip.store(tip.to_u32(), Ordering::Relaxed);
+	/// Note a successful flush that started at `started_generation` and
+	/// `tip`. A flush notes no change itself, so a change noted while it ran
+	/// leaves the next flush due.
+	fn finish_flush(&self, started_generation: u64, tip: BlockHeight) {
+		*self.flushed.lock().expect("poisoned") = Some((started_generation, tip));
 	}
 }
 
@@ -99,21 +135,31 @@ pub struct FlushReport {
 	pub submitted: Vec<RoundStateId>,
 	/// The round states removed because a submission replaced them.
 	pub replaced: Vec<RoundStateId>,
-	/// The participations the server refused because a round already holds one of
-	/// their inputs, with the rejection; the next flush tries them again.
-	pub deferred: Vec<(Vec<VtxoId>, anyhow::Error)>,
-	/// The inputs the server reported unusable, dropped for this flush.
-	pub excluded: Vec<VtxoId>,
-	/// The participations that failed to be submitted for any other reason, with
-	/// the error.
-	pub failed: Vec<(Vec<VtxoId>, anyhow::Error)>,
-}
-
-impl FlushReport {
-	/// Whether every participation the planner wanted got submitted.
-	pub fn is_complete(&self) -> bool {
-		self.deferred.is_empty() && self.failed.is_empty()
-	}
+	/// The participations refused because a round already holds one of
+	/// their inputs; the next flush tries them again.
+	pub deferred: Vec<Refusal>,
+	/// The inputs the server reported unusable, with the height of their
+	/// participation. This flush drops them.
+	pub excluded: Vec<(VtxoId, Option<BlockHeight>)>,
+	/// The participations that failed for any other reason.
+	pub failed: Vec<Refusal>,
+	/// The scheduled participations still pending
+	/// [crate::Config::vtxo_refresh_schedule_grace] blocks past their height.
+	/// You exit their VTXOs.
+	pub stale: Vec<RoundStateId>,
+	/// The pending participations the plan left unaccounted for. Empty
+	/// unless the planner has a bug.
+	pub uncovered: Vec<RoundStateId>,
+	/// The VTXOs over the server's amount limit for one participation. No
+	/// refresh can take them, and you exit them.
+	pub unrefreshable: Vec<VtxoId>,
+	/// The replaced round states that failed to be removed; the next flush
+	/// removes them.
+	pub cleanup_failed: Vec<(RoundStateId, anyhow::Error)>,
+	/// The server disabled round participation, so nothing was scheduled.
+	pub rounds_disabled: bool,
+	/// Whether the flush stopped at its pass limit with work left.
+	pub pass_limit_reached: bool,
 }
 
 impl Wallet {
@@ -221,19 +267,58 @@ impl Wallet {
 	/// nothing is left. A refused or failed participation waits for the next
 	/// flush. An input the server reports unusable is dropped for this flush.
 	///
-	/// Only one flush runs at a time per wallet, across processes.
+	/// Each pass runs under the cross-process schedule lock, and a flush
+	/// waits for any other flush in this process.
 	pub async fn flush_refresh_schedule(&self) -> anyhow::Result<FlushReport> {
+		let _running = self.inner.refresh.running.lock().await;
 		self.flush_refresh_schedule_with(None).await
 	}
 
-	/// [Wallet::flush_refresh_schedule] when something changed since the
-	/// last flush or the chain tip moved; `None` otherwise.
-	pub async fn flush_refresh_schedule_if_due(&self) -> anyhow::Result<Option<FlushReport>> {
-		let tip = self.inner.chain.tip().await?;
-		if !self.inner.refresh.flush_due(tip) {
-			return Ok(None);
+	/// [Wallet::flush_refresh_schedule] when the refresh inputs changed or
+	/// the chain tip moved since the last flush; `None` otherwise.
+	///
+	/// A call waits for the running flush, then flushes for as long as a
+	/// flush is due. The report goes to [RefreshManager::reports].
+	pub async fn flush_refresh_schedule_if_due(&self) -> anyhow::Result<Option<Arc<FlushReport>>> {
+		let mgr = &self.inner.refresh;
+		let _running = mgr.running.lock().await;
+		let mut last = None;
+		loop {
+			let tip = self.inner.chain.tip().await?;
+			if !mgr.flush_due(tip) {
+				break;
+			}
+			let report = Arc::new(self.flush_refresh_schedule_with(None).await?);
+			mgr.reports.send_replace(Some(report.clone()));
+			last = Some(report);
 		}
-		Ok(Some(self.flush_refresh_schedule().await?))
+		Ok(last)
+	}
+
+	/// Keep the refresh schedule up to date until `tip` stops: flush now,
+	/// then on each change to the refresh inputs and each new block. The
+	/// host drives this future: the wallet spawns nothing and uses no timer.
+	/// Errors are logged, and the next change or block tries again.
+	pub async fn run_refresh_manager(&self, mut tip: TipSubscription) {
+		let mut changes = self.inner.refresh.subscribe_changes();
+		loop {
+			if let Err(e) = self.flush_refresh_schedule_if_due().await {
+				warn!("Error updating the scheduled refreshes: {:#}", e);
+			}
+			futures::select! {
+				changed = changes.changed().fuse() => if changed.is_err() { break },
+				changed = tip.changed().fuse() => if changed.is_err() { break },
+			}
+		}
+	}
+
+	/// Flush the refresh schedule a last time, due or not, before the host
+	/// stops. The report goes to [RefreshManager::reports].
+	pub async fn shutdown_refresh_manager(&self) -> anyhow::Result<Arc<FlushReport>> {
+		let _running = self.inner.refresh.running.lock().await;
+		let report = Arc::new(self.flush_refresh_schedule_with(None).await?);
+		self.inner.refresh.reports.send_replace(Some(report.clone()));
+		Ok(report)
 	}
 
 	/// The VTXOs an interactive refresh of `vtxos` takes along: those and the
@@ -309,6 +394,7 @@ impl Wallet {
 			Some(height) => RefreshRequest::Scheduled { vtxos, height },
 			None => RefreshRequest::Delegated { vtxos },
 		};
+		let _running = self.inner.refresh.running.lock().await;
 		let mut report = self.flush_refresh_schedule_with(Some(&request)).await?;
 
 		let pending = self.pending_round_states().await?.into_iter()
@@ -318,30 +404,39 @@ impl Wallet {
 			s.state().participation().inputs.iter().any(|v| v.id() == *id)
 		};
 
+		// Without VTXOs, report only the next-round submissions.
 		if request.vtxos().is_empty() {
-			if report.submitted.is_empty() {
-				if let Some((_, e)) = report.failed.pop() {
-					return Err(e);
+			let next_round = pending.into_iter()
+				.filter(|s| report.submitted.contains(&s.id()))
+				.filter(|s| s.state().scheduled_height().is_none())
+				.collect::<Vec<_>>();
+			if next_round.is_empty() {
+				if let Some(i) = report.failed.iter().position(|r| r.height.is_none()) {
+					return Err(report.failed.swap_remove(i).error);
 				}
-				if !report.excluded.is_empty() {
-					warn!("no VTXOs to refresh after exclusions: {:?}", report.excluded);
-					bail!("no VTXOs to refresh after excluding: {:?}", report.excluded);
+				let excluded = report.excluded.iter()
+					.filter(|(_, height)| height.is_none())
+					.map(|(id, _)| *id)
+					.collect::<Vec<_>>();
+				if !excluded.is_empty() {
+					warn!("no VTXOs to refresh after exclusions: {:?}", excluded);
+					bail!("no VTXOs to refresh after excluding: {:?}", excluded);
 				}
 			}
-			return Ok(pending.into_iter().filter(|s| report.submitted.contains(&s.id())).collect());
+			return Ok(next_round);
 		}
 
-		// The submission the request asked for is what the caller hears
-		// about, even when an earlier participation still holds the VTXOs.
+		// Report the requested submission, even if an earlier participation
+		// still holds its VTXOs.
 		let own = |inputs: &[VtxoId]| request.vtxos().iter().any(|id| inputs.contains(id));
-		if let Some(i) = report.failed.iter().position(|(inputs, _)| own(inputs)) {
-			let (inputs, e) = report.failed.swap_remove(i);
-			return Err(e.context(format!("failed to refresh VTXOs {:?}", inputs)));
+		if let Some(i) = report.failed.iter().position(|r| own(&r.inputs)) {
+			let refusal = report.failed.swap_remove(i);
+			return Err(refusal.error.context(format!("failed to refresh VTXOs {:?}", refusal.inputs)));
 		}
-		if let Some(i) = report.deferred.iter().position(|(inputs, _)| own(inputs)) {
-			let (inputs, e) = report.deferred.swap_remove(i);
-			return Err(e.context(format!("a round already holds inputs of the requested \
-				refresh of {:?}", inputs)));
+		if let Some(i) = report.deferred.iter().position(|r| own(&r.inputs)) {
+			let refusal = report.deferred.swap_remove(i);
+			return Err(refusal.error.context(format!("a round already holds inputs of the \
+				requested refresh of {:?}", refusal.inputs)));
 		}
 		let missing = request.vtxos().iter()
 			.filter(|id| !pending.iter().any(|s| holds(s, id)))
@@ -374,31 +469,81 @@ impl Wallet {
 		&self,
 		request: Option<&RefreshRequest>,
 	) -> anyhow::Result<FlushReport> {
-		let _guard = self.lock_refresh_schedule().await?;
 		// Changes made while we run are picked up by the next flush.
-		self.inner.refresh.start_flush(self.inner.chain.tip().await?);
+		let started_generation = self.inner.refresh.generation();
+		let started_tip = self.inner.chain.tip().await?;
 
 		let mut report = FlushReport::default();
 		let mut excluded = HashSet::new();
 		let mut left_alone = HashSet::<VtxoId>::new();
+		let mut submitted_inputs = HashSet::<VtxoId>::new();
+		let mut done = false;
 		for pass in 0..MAX_FLUSH_PASSES {
+			// Held per pass, so a waiting interactive refresh can register
+			// its inputs between passes.
+			let _guard = self.lock_refresh_schedule().await?;
 			let requested = request.map(|r| r.vtxos()).unwrap_or_default();
 			let snapshot = self.refresh_snapshot(&excluded, requested).await?;
-			let schedule = plan(&snapshot, request);
+			if pass == 0 {
+				report.stale = snapshot.pending.iter()
+					.filter(|p| snapshot.is_stale(p.height))
+					.map(|p| p.state_id)
+					.collect();
+				if !report.stale.is_empty() {
+					warn!("Scheduled refreshes {:?} are past their height and the grace period \
+						without the server running them; exit their VTXOs", report.stale,
+					);
+				}
+			}
+			// A VTXO this flush submitted leaves the request, so the next pass
+			// does not open its participation again.
+			let narrowed = request.map(|r| {
+				let vtxos = r.vtxos().iter()
+					.filter(|id| !submitted_inputs.contains(id))
+					.copied()
+					.collect();
+				match r {
+					RefreshRequest::Interactive { .. } => RefreshRequest::Interactive { vtxos },
+					RefreshRequest::Delegated { .. } => RefreshRequest::Delegated { vtxos },
+					RefreshRequest::Scheduled { height, .. } => {
+						RefreshRequest::Scheduled { vtxos, height: *height }
+					},
+				}
+			});
+			let schedule = plan(&snapshot, narrowed.as_ref());
+			if pass == 0 && schedule.rounds_disabled {
+				warn!("The server disabled round participation; no refresh is scheduled");
+				report.rounds_disabled = true;
+			}
+			if pass == 0 && !schedule.unrefreshable.is_empty() {
+				warn!("VTXOs {:?} are worth more than the server lets one refresh hold; \
+					exit them", schedule.unrefreshable,
+				);
+				report.unrefreshable = schedule.unrefreshable.clone();
+			}
 			let uncovered = schedule.uncovered(&snapshot);
 			if !uncovered.is_empty() {
 				error!("Refresh plan leaves pending delegated participations unaccounted \
 					for: {:?}", uncovered,
 				);
+				report.uncovered.extend(uncovered.into_iter()
+					.filter(|id| !report.uncovered.contains(id)).collect::<Vec<_>>());
 			}
-			self.remove_overlapped_pending(&snapshot, &schedule, &mut report).await;
+			self.remove_overlapped_pending(&schedule, &mut report).await;
 
-			let todo = schedule.participations.iter()
-				.filter(|b| b.is_new())
-				.filter(|b| !b.inputs.iter().any(|id| left_alone.contains(id)))
+			let mut todo = schedule.participations.iter()
+				.filter(|p| p.is_new())
+				.filter(|p| !p.inputs.iter().any(|id| left_alone.contains(id)))
 				.collect::<Vec<_>>();
+			// What the caller asked for goes first, then the next round.
+			todo.sort_by_key(|p| {
+				(!p.inputs.iter().any(|id| requested.contains(id)), p.height.is_some())
+			});
+			let capped = todo.len() > MAX_SUBMISSIONS_PER_PASS;
+			todo.truncate(MAX_SUBMISSIONS_PER_PASS);
 			if todo.is_empty() {
 				trace!("Refresh schedule flushed after {} pass(es)", pass);
+				done = true;
 				break;
 			}
 
@@ -407,15 +552,10 @@ impl Wallet {
 				match self.submit_planned_participation(planned).await {
 					Ok(id) => {
 						report.submitted.push(id);
+						submitted_inputs.extend(planned.inputs.iter().copied());
 						progressed = true;
 						for old in planned.supersedes.iter() {
-							match self.remove_superseded_round_state(*old).await {
-								Ok(true) => report.replaced.push(*old),
-								Ok(false) => {},
-								Err(e) => warn!("Failed to remove round state #{} replaced by \
-									#{}: {:#}", old, id, e,
-								),
-							}
+							self.remove_replaced_state(*old, &mut report).await;
 						}
 					},
 					Err(e) => {
@@ -430,7 +570,7 @@ impl Wallet {
 							warn!("Server rejected {} unusable input(s) of a scheduled \
 								refresh ({:?}); scheduling the rest", rejected.len(), rejected,
 							);
-							report.excluded.extend(rejected.iter().copied());
+							report.excluded.extend(rejected.iter().map(|id| (*id, planned.height)));
 							excluded.extend(rejected);
 							progressed = true;
 							continue;
@@ -441,22 +581,34 @@ impl Wallet {
 								leaving it for the next flush", in_flight,
 							);
 							left_alone.extend(planned.inputs.iter().copied());
-							report.deferred.push((planned.inputs.clone(), e));
+							report.deferred.push(Refusal {
+								inputs: planned.inputs.clone(), height: planned.height, error: e,
+							});
 							continue;
 						}
 						warn!("Failed to submit a scheduled refresh of {} VTXO(s): {:#}",
 							planned.inputs.len(), e,
 						);
 						left_alone.extend(planned.inputs.iter().copied());
-						report.failed.push((planned.inputs.clone(), e));
+						report.failed.push(Refusal {
+							inputs: planned.inputs.clone(), height: planned.height, error: e,
+						});
 					},
 				}
 			}
-			if !progressed {
+			// A refused participation is left alone, so the next pass tries the
+			// ones this pass did not reach.
+			if !progressed && !capped {
+				done = true;
 				break;
 			}
 		}
+		if !done {
+			warn!("Refresh schedule flush stopped after {} passes with work left", MAX_FLUSH_PASSES);
+			report.pass_limit_reached = true;
+		}
 
+		self.inner.refresh.finish_flush(started_generation, started_tip);
 		Ok(report)
 	}
 
@@ -507,49 +659,51 @@ impl Wallet {
 		Ok(true)
 	}
 
-	/// Drop pending delegated states a later submission fully covers: after
-	/// a crash between a resubmission and its cleanup, both the old and the
-	/// new state are pending while the server only holds the new one. The
-	/// planner gives every shared input to the later state, so an older one
-	/// with nothing left is gone on the server.
-	async fn remove_overlapped_pending(
-		&self,
-		snapshot: &WalletSnapshot,
-		schedule: &RefreshSchedule,
-		report: &mut FlushReport,
-	) {
-		let spendable = snapshot.vtxos.iter().map(|v| v.id).collect::<HashSet<_>>();
-		let covered = schedule.participations.iter()
-			.flat_map(|b| b.matches.iter().chain(b.supersedes.iter()))
-			.copied()
-			.collect::<HashSet<_>>();
-		for pending in snapshot.pending.iter() {
-			if covered.contains(&pending.state_id) || snapshot.is_frozen(pending.height) {
-				continue;
-			}
-			let live = pending.inputs.iter()
-				.filter(|id| spendable.contains(id))
-				.collect::<Vec<_>>();
-			if live.is_empty() {
-				continue;
-			}
-			let overlapped = live.iter().all(|id| snapshot.pending.iter().any(|other| {
-				other.state_id.0 > pending.state_id.0 && other.inputs.contains(id)
-			}));
-			if !overlapped {
-				continue;
-			}
+	/// [Wallet::remove_superseded_round_state], with the outcome recorded in
+	/// `report`.
+	async fn remove_replaced_state(&self, id: RoundStateId, report: &mut FlushReport) {
+		match self.remove_superseded_round_state(id).await {
+			Ok(true) => report.replaced.push(id),
+			Ok(false) => {},
+			Err(e) => {
+				warn!("Failed to remove replaced round state #{}: {:#}", id, e);
+				report.cleanup_failed.push((id, e));
+			},
+		}
+	}
+
+	/// Drop the pending delegated states the plan found overlapped. A crash
+	/// between a resubmission and its cleanup leaves both states pending, and
+	/// the planner gives every shared input to the later one.
+	async fn remove_overlapped_pending(&self, schedule: &RefreshSchedule, report: &mut FlushReport) {
+		for id in schedule.overlapped.iter().copied() {
 			info!("Pending delegated participation #{} was replaced by a later submission \
-				over all its inputs; removing it", pending.state_id,
+				over its inputs; removing it", id,
 			);
-			match self.remove_superseded_round_state(pending.state_id).await {
-				Ok(true) => report.replaced.push(pending.state_id),
-				Ok(false) => {},
-				Err(e) => warn!("Failed to remove overlapped round state #{}: {:#}",
-					pending.state_id, e,
-				),
-			}
+			self.remove_replaced_state(id, report).await;
 		}
 	}
 }
 
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_change_noted_during_a_flush_leaves_the_next_one_due() {
+		let mgr = RefreshManager::new();
+		let tip = BlockHeight::new(100);
+		assert!(mgr.flush_due(tip), "the first flush is due");
+
+		let started = mgr.generation();
+		mgr.finish_flush(started, tip);
+		assert!(!mgr.flush_due(tip));
+		assert!(mgr.flush_due(BlockHeight::new(101)), "a new block makes one due");
+
+		let started = mgr.generation();
+		mgr.mark_dirty();
+		mgr.finish_flush(started, tip);
+		assert!(mgr.flush_due(tip));
+	}
+}
