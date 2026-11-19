@@ -218,10 +218,29 @@ run_fuzzing() {
     echo "cargo $(cargo --version)"
     echo "rustc $(rustc --version)"
 
-    # Ensure cargo-hfuzz is installed (nix provides honggfuzz but not the cargo subcommand)
-    if ! cargo hfuzz version &>/dev/null; then
-        echo "Installing cargo-hfuzz..."
-        cargo install --force honggfuzz --no-default-features
+    # Ensure cargo-hfuzz is installed (nix provides honggfuzz but not the cargo
+    # subcommand, so it lives in ~/.cargo/bin — cargo finds it there via
+    # $CARGO_HOME/bin even though that dir is not on the devShell PATH).
+    #
+    # honggfuzz REQUIRES the cargo-hfuzz executable and the honggfuzz library
+    # dependency to be the exact same version, so pin the install to whatever
+    # Cargo.lock resolved rather than installing latest. An unversioned
+    # `cargo install honggfuzz` grabs the newest release and every target then
+    # fails to build with "version ... do not match".
+    hfuzz_locked_version() {
+        awk '/^name = "honggfuzz"$/ { getline; gsub(/[",]/, "", $3); print $3; exit }' \
+            "$FUZZ_DIR/Cargo.lock" 2>/dev/null
+    }
+    want_hfuzz=$(hfuzz_locked_version)
+    if [ -z "$want_hfuzz" ]; then
+        echo "ERROR: could not read the honggfuzz version from $FUZZ_DIR/Cargo.lock" >&2
+        exit 1
+    fi
+    have_hfuzz=$(cargo hfuzz version 2>/dev/null \
+        | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1) || have_hfuzz=""
+    if [ "$have_hfuzz" != "$want_hfuzz" ]; then
+        echo "Installing cargo-hfuzz $want_hfuzz (have: ${have_hfuzz:-none})..."
+        cargo install --force honggfuzz --version "$want_hfuzz" --no-default-features
     fi
 
     # Get all fuzz targets from src/bin/
