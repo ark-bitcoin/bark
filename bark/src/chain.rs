@@ -458,14 +458,17 @@ impl ChainSource {
 			},
 			ChainSourceClient::Esplora(client) => {
 				// We should first verify the transaction is in the mempool to maintain the same
-				// behavior as Bitcoin Core
-				let status = self.tx_status(txid).await?;
-				if !matches!(status, TxStatus::Mempool) {
-					return Err(anyhow!("{} is not in the mempool, status is {:?}", txid, status));
+				// behavior as Bitcoin Core. The info of the transaction also lists its parents,
+				// so the walk below starts from them.
+				let Some(root) = client.get_tx_info(&txid).await? else {
+					return Err(anyhow!("{} is not in the mempool, status is {:?}", txid, TxStatus::NotFound));
+				};
+				if root.status.confirmed {
+					return Err(anyhow!("{} is not in the mempool, it is confirmed", txid));
 				}
 
-				let mut info_map: HashMap<Txid, esplora_client::Tx> = HashMap::new();
-				let mut set = HashSet::from([txid]);
+				let mut set = root.vin.iter().map(|vin| vin.txid).collect::<HashSet<_>>();
+				let mut info_map: HashMap<Txid, esplora_client::Tx> = HashMap::from([(txid, root)]);
 				while !set.is_empty() {
 					// Start requests asynchronously
 					let requests = set.iter().filter_map(|txid| if info_map.contains_key(txid) {
