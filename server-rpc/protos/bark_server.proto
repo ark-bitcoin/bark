@@ -651,7 +651,10 @@ message RoundParticipationStatusResponse {
 	// (provided if status == ROUND_PART_RELEASED)
 	optional bytes unlock_preimage = 4;
 
-	// last index: 5
+	// the block height the participation was scheduled for, if any
+	optional uint32 scheduled_height = 6;
+
+	// last index: 6
 }
 
 message LeafVtxoCosignRequest {

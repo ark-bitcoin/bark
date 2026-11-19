@@ -2402,7 +2402,8 @@ impl Wallet {
 			);
 			return Ok(());
 		}
-		let state = RoundState::new_delegated(participation, unlock_hash, None, None);
+		let scheduled_height = resp.scheduled_height.map(BlockHeight::new);
+		let state = RoundState::new_delegated(participation, unlock_hash, scheduled_height, None);
 		self.inner.db.store_round_state(&state).await?;
 		Ok(())
 	}
