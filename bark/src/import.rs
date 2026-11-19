@@ -134,6 +134,10 @@ impl Wallet {
 		let rows = to_store.iter().map(|(v, s)| (*v, s)).collect::<Vec<_>>();
 		self.inner.db.store_vtxos(&rows).await
 			.context("failed to store imported VTXOs")?;
+		// A spendable VTXO needs a scheduled refresh.
+		if to_store.iter().any(|(_, state)| *state == VtxoState::Spendable) {
+			self.refresh_manager().mark_dirty();
+		}
 
 		for (vtxo, state) in &to_store {
 			info!("Successfully imported VTXO {} as {}", vtxo.id(), state.kind());

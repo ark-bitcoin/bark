@@ -129,10 +129,16 @@ impl Server {
 		&self,
 		builder: ArkoorPackageBuilder<ServerCanCosign>,
 	) -> anyhow::Result<(ArkoorPackageBuilder<ServerSigned>, u64)> {
-		let vtxo_guard = self.vtxos_in_flux.try_lock(builder.input_ids()).map_err(|e| {
-			slog!(ArkoorInputAlreadyInFlux, vtxo: e.id);
-			badarg_err!("some VTXO is already locked by another process: {}", e.id)
-		})?;
+		// Another request of the same client can hold an input briefly, so
+		// tag the refusal for the client to retry.
+		let vtxo_guard = match self.vtxos_in_flux.try_lock(builder.input_ids()) {
+			Ok(guard) => guard,
+			Err(e) => {
+				slog!(ArkoorInputAlreadyInFlux, vtxo: e.id);
+				return badarg!("some VTXO is already locked by another process: {}", e.id)
+					.in_flight_inputs([e.id]);
+			},
+		};
 
 		// The only cosign path that spends htlc-recv vtxos is the lightning
 		// receive claim, so cosigning their spend resolves them as fulfilled.

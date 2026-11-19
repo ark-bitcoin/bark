@@ -494,6 +494,12 @@ impl DaemonProcess {
 					warn!("An error occured while syncing pending rounds: {e:#}");
 				}
 
+				if self.connected.load(Ordering::Relaxed) {
+					if let Err(e) = wallet.flush_refresh_schedule_if_due().await {
+						warn!("An error occured while updating the scheduled refreshes: {e:#}");
+					}
+				}
+
 				// Runs last so the wallet state it scans is up to date.
 				if let Err(e) = wallet.sync_force_exited_vtxos().await {
 					warn!("An error occured while scanning for force-exited VTXOs: {e:#}");

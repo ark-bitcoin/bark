@@ -528,6 +528,7 @@ use crate::persist::BarkPersister;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
 #[cfg(feature = "socks5-proxy")]
 use crate::proxy::proxy_for_url;
+use crate::refresh::RefreshManager;
 use crate::round::{RoundParticipation, RoundSecretNonces, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::rejected_vtxos_from_error;
@@ -953,6 +954,10 @@ struct WalletInner {
 	/// recovery action drops its checkpoint when it is done, so this is where the
 	/// final report is read from.
 	finished_recovery: parking_lot::Mutex<Option<RecoveryReport>>,
+
+	/// Whether the scheduled delegated refreshes need a flush.
+	/// See [`crate::refresh`].
+	refresh: RefreshManager,
 }
 
 /// The central entry point for using this library as an Ark wallet.
@@ -1495,6 +1500,7 @@ impl Wallet {
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
 			round_secret_nonces: RoundSecretNonces::new(),
 			finished_recovery: parking_lot::Mutex::new(None),
+			refresh: RefreshManager::new(),
 		})};
 
 		ret.inner.exit.load().await
@@ -1575,6 +1581,7 @@ impl Wallet {
 			round_secret_nonces: RoundSecretNonces::new(),
 			#[cfg(feature = "nwc")]
 			nwc: parking_lot::Mutex::new(None),
+			refresh: RefreshManager::new(),
 		})};
 		(wallet, conn)
 	}
@@ -2200,6 +2207,9 @@ impl Wallet {
 	///
 	/// Notes:
 	/// - Exits are only synced if we detect onchain activity which has force-exited our VTXO.
+	/// - Then the scheduled refreshes are updated if something changed (see
+	///   [crate::refresh]). This submits participations for VTXOs without one.
+	///   The fee is paid only when the round runs, near the VTXO's expiry.
 	pub async fn sync(&self) {
 		self.inner.chain.invalidate_caches().await;
 
@@ -2270,6 +2280,12 @@ impl Wallet {
 				}
 			}
 		);
+
+		// After the rest: a round that just confirmed stored new VTXOs, and
+		// a delegated participation that just ended freed its inputs.
+		if let Err(e) = self.flush_refresh_schedule_if_due().await {
+			warn!("Error updating the scheduled refreshes: {:#}", e);
+		}
 	}
 
 	/// Sync the status of emergency exits

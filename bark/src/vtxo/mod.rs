@@ -267,7 +267,12 @@ impl Wallet {
 		}
 
 		let ids: Vec<_> = vtxos.into_iter().map(|v| v.vtxo_id()).collect();
-		self.inner.db.update_vtxo_states_checked(&ids, state.clone(), allowed_states).await
+		self.inner.db.update_vtxo_states_checked(&ids, state.clone(), allowed_states).await?;
+		// A spendable VTXO needs a scheduled refresh.
+		if *state == VtxoState::Spendable {
+			self.refresh_manager().mark_dirty();
+		}
+		Ok(())
 	}
 
 	/// Stores the given collection of VTXOs in the wallet with an initial state of
@@ -354,6 +359,10 @@ impl Wallet {
 		} else {
 			debug!("Stored {} VTXOs", vtxos.len());
 			trace!("New VTXO IDs: {:?}", vtxos.into_iter().map(|(v, _)| v.id()).collect::<Vec<_>>());
+			// A spendable VTXO needs a scheduled refresh.
+			if *state == VtxoState::Spendable {
+				self.refresh_manager().mark_dirty();
+			}
 			Ok(())
 		}
 	}
@@ -415,15 +424,24 @@ impl Wallet {
 	/// locked by `holder` are silently skipped, so calling this
 	/// repeatedly is equivalent to calling it once and can safely be
 	/// retried after a crash mid-batch.
+	///
+	/// Every call makes a flush of the refresh schedule due, even if it
+	/// released nothing: every round that ends releases its inputs here.
 	pub async fn unlock_vtxos(
 		&self,
 		vtxos: impl IntoIterator<Item = impl VtxoRef>,
 		holder: Option<VtxoLockHolder>,
 	) -> anyhow::Result<()> {
+		let mut result = Ok(());
 		for v in vtxos {
-			self.inner.db.release_vtxo_lock(v.vtxo_id(), holder.as_ref()).await?;
+			if let Err(e) = self.inner.db.release_vtxo_lock(v.vtxo_id(), holder.as_ref()).await {
+				result = Err(e);
+				break;
+			}
 		}
-		Ok(())
+		// The releases before a failed one went through.
+		self.refresh_manager().mark_dirty();
+		result
 	}
 }
 
