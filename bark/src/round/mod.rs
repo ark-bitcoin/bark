@@ -702,6 +702,23 @@ impl RoundState {
 					return Ok(SyncStep::Done(RoundStatus::Canceled));
 				}
 
+				// Before its height, the server can only have dropped a
+				// scheduled participation. Ask once, when the tip enters the
+				// margin, so the wallet can still refresh a dropped one itself.
+				if before_height {
+					let margin = wallet.config().vtxo_refresh_schedule_margin;
+					let in_margin = scheduled_height.is_some_and(|h| tip + margin >= h);
+					if !in_margin || wallet.refresh_manager().margin_checked(unlock_hash) {
+						trace!("Delegated round participation scheduled at {:?} not due at tip {}",
+							scheduled_height, tip,
+						);
+						return Ok(SyncStep::Done(RoundStatus::Pending));
+					}
+					debug!("Checking the status of the refresh scheduled at {:?}, now in its margin",
+						scheduled_height,
+					);
+				}
+
 				//TODO(stevenroose) we failed here but we might actualy be able to
 				// succeed if we retry. should we implement some kind of limited
 				// retry after which we mark as failed?
@@ -709,7 +726,14 @@ impl RoundState {
 					wallet, &self.participation, &mut self.movement_id, unlock_hash, scheduled_height,
 				).await.context("error progressing delegated round")?;
 				match progress {
-					HarkProgressResult::RoundPending => Ok(SyncStep::Done(RoundStatus::Pending)),
+					HarkProgressResult::RoundPending => {
+						// Only an answer counts as the margin check. After an
+						// error, the next sync asks again.
+						if let Some(height) = scheduled_height && before_height {
+							wallet.refresh_manager().record_margin_check(unlock_hash, height, tip);
+						}
+						Ok(SyncStep::Done(RoundStatus::Pending))
+					},
 					// Stored before the inputs are locked under it.
 					HarkProgressResult::MovementCreated => Ok(SyncStep::Checkpoint),
 					HarkProgressResult::RoundNotFound if self.sent_forfeit_sigs => {

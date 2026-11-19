@@ -23,7 +23,7 @@ pub use planner::{
 	RefreshSchedule, WalletSnapshot, plan,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +34,7 @@ use log::{debug, error, info, trace, warn};
 use tokio::sync::{self, watch};
 
 use ark::{ArkInfo, VtxoId};
+use ark::tree::signed::UnlockHash;
 use bitcoin_ext::BlockHeight;
 use server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS;
 
@@ -80,6 +81,9 @@ pub struct RefreshManager {
 	flushed: Mutex<Option<(u64, BlockHeight)>>,
 	/// Held while an automatic flush runs.
 	running: sync::Mutex<()>,
+	/// The unlock hash and height of each scheduled participation whose
+	/// status the server reported within its margin.
+	margin_checked: Mutex<HashMap<UnlockHash, BlockHeight>>,
 	reports: watch::Sender<Option<Arc<FlushReport>>>,
 }
 
@@ -89,6 +93,7 @@ impl RefreshManager {
 			generation: watch::Sender::new(0),
 			flushed: Mutex::new(None),
 			running: sync::Mutex::new(()),
+			margin_checked: Mutex::new(HashMap::new()),
 			reports: watch::Sender::new(None),
 		}
 	}
@@ -125,6 +130,26 @@ impl RefreshManager {
 	/// leaves the next flush due.
 	fn finish_flush(&self, started_generation: u64, tip: BlockHeight) {
 		*self.flushed.lock().expect("poisoned") = Some((started_generation, tip));
+	}
+
+	/// Whether the server already reported the status of a scheduled
+	/// participation within its margin. In memory only.
+	pub(crate) fn margin_checked(&self, unlock_hash: UnlockHash) -> bool {
+		self.margin_checked.lock().expect("poisoned").contains_key(&unlock_hash)
+	}
+
+	/// Note that the server reported the status of the participation
+	/// scheduled at `height`. Forget the ones whose height the tip reached:
+	/// every sync checks those.
+	pub(crate) fn record_margin_check(
+		&self,
+		unlock_hash: UnlockHash,
+		height: BlockHeight,
+		tip: BlockHeight,
+	) {
+		let mut checked = self.margin_checked.lock().expect("poisoned");
+		checked.retain(|_, h| *h > tip);
+		checked.insert(unlock_hash, height);
 	}
 }
 
@@ -689,6 +714,8 @@ impl Wallet {
 mod test {
 	use super::*;
 
+	use bitcoin::hashes::Hash;
+
 	#[cfg_attr(not(target_arch = "wasm32"), test)]
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 	fn a_change_noted_during_a_flush_leaves_the_next_one_due() {
@@ -705,5 +732,22 @@ mod test {
 		mgr.mark_dirty();
 		mgr.finish_flush(started, tip);
 		assert!(mgr.flush_due(tip));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_margin_check_is_forgotten_once_the_tip_reaches_its_height() {
+		let mgr = RefreshManager::new();
+		let early = UnlockHash::from_byte_array([1; 32]);
+		let late = UnlockHash::from_byte_array([2; 32]);
+		assert!(!mgr.margin_checked(early), "not asked yet");
+
+		mgr.record_margin_check(early, BlockHeight::new(110), BlockHeight::new(100));
+		assert!(mgr.margin_checked(early));
+
+		// At tip 110 the early one is checked on every sync anyway.
+		mgr.record_margin_check(late, BlockHeight::new(120), BlockHeight::new(110));
+		assert!(!mgr.margin_checked(early));
+		assert!(mgr.margin_checked(late));
 	}
 }
