@@ -9,6 +9,13 @@ license = "MIT"
 honggfuzz = { version = "0.5.62" , default-features = false }
 ark = { package = "ark-lib", path = "../lib", features = ["test-util"] }
 bitcoin = { version = "0.32", default-features = false, features = ["std"]}
+# For arkoor_cosign_request_decode: the prost proto types + TryFrom conversions.
+# default-features = false drops tonic's transport stack (we only need messages).
+bark-server-rpc = { path = "../server-rpc", default-features = false }
+prost = "0.14"
+
+[dev-dependencies]
+jiff = { version = "1", default-features = false, features = ["std"] }  # examples only
 
 [profile.release]
 debug = 1
