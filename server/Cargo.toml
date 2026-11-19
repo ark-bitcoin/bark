@@ -46,6 +46,7 @@ smallvec = "1.13"
 lazy_static.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
+jiff.workspace = true
 clap.workspace = true
 futures.workspace = true
 async-trait.workspace = true

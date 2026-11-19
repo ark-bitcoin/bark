@@ -62,7 +62,7 @@ async fn mailbox_checkpoint_visibility_gap() {
 	).await).await.expect("upsert vtxos");
 
 	let writers_done = Arc::new(AtomicBool::new(false));
-	let expiry = chrono::Local::now() + Duration::from_secs(300);
+	let expiry = jiff::Timestamp::now() + Duration::from_secs(300);
 	let auth_bytes = MailboxAuthorization::new(&mailbox_kp, expiry).serialize().to_vec();
 	let unblinded_id = mailbox_id.serialize();
 
@@ -268,7 +268,7 @@ async fn mailbox_lightning_receive_pending() {
 
 	let incoming = tokio::time::timeout(Duration::from_secs(15), async {
 		loop {
-			let expiry = chrono::Local::now() + Duration::from_secs(60);
+			let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 			let mailbox_auth = MailboxAuthorization::new(&mailbox_kp, expiry);
 
 			let read_req = protos::mailbox_server::MailboxRequest {
@@ -336,7 +336,7 @@ async fn mailbox_lightning_send_finished() {
 
 	let send_finished = tokio::time::timeout(Duration::from_secs(10), async {
 		loop {
-			let expiry = chrono::Local::now() + Duration::from_secs(60);
+			let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 			let mailbox_auth = MailboxAuthorization::new(&mailbox_kp, expiry);
 
 			let read_req = protos::mailbox_server::MailboxRequest {

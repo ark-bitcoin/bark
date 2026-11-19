@@ -20,7 +20,7 @@ fn dummy_xpriv(network: NetworkKind) -> Xpriv {
 }
 
 fn auth(xpriv: &Xpriv, server_pubkey: PublicKey) -> Vec<u8> {
-	let expiry = chrono::Local::now() + Duration::from_secs(60);
+	let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 	XpubRecoveryAuthorization::new(xpriv, server_pubkey, expiry).serialize()
 }
 
@@ -206,7 +206,7 @@ async fn recover_vtxos_by_xpub_rejects_bad_requests() {
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
 
 	let expired = XpubRecoveryAuthorization::new(&xpriv, server_pubkey,
-		chrono::Local::now() - Duration::from_secs(60));
+		jiff::Timestamp::now() - Duration::from_secs(60));
 	let err = client.recover_vtxos_by_xpub(protos::RecoverVtxosByXpubRequest {
 		authorization: expired.serialize(),
 		..xpub_request(&xpriv, server_pubkey, 0)

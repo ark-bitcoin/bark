@@ -103,7 +103,7 @@ impl Wallet {
 	/// with the Ark server.
 	pub fn mailbox_authorization(
 		&self,
-		authorization_expiry: chrono::DateTime<chrono::Local>,
+		authorization_expiry: jiff::Timestamp,
 	) -> MailboxAuthorization {
 		MailboxAuthorization::new(&self.mailbox_keypair(), authorization_expiry)
 	}
@@ -126,7 +126,7 @@ impl Wallet {
 		};
 
 		// we just need a short authorization for the stream initialization
-		let expiry = chrono::Local::now() + std::time::Duration::from_secs(10);
+		let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(10);
 		let auth = self.mailbox_authorization(expiry);
 		let mailbox_id = auth.mailbox();
 
@@ -276,7 +276,7 @@ impl Wallet {
 		let (mut srv, _) = self.require_server().await?;
 
 		// we should be able to do all our syncing in 10 minutes
-		let expiry = chrono::Local::now() + std::time::Duration::from_secs(10 * 60);
+		let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(10 * 60);
 		let auth = self.mailbox_authorization(expiry);
 		let mailbox_id = auth.mailbox();
 
@@ -642,7 +642,7 @@ impl Wallet {
 
 		// Prove ownership of the recovery mailbox; short validity is enough as
 		// it's consumed by this single request.
-		let expiry = chrono::Local::now() + std::time::Duration::from_secs(60);
+		let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(60);
 		let auth = MailboxAuthorization::new(&self.recovery_mailbox_keypair(), expiry);
 		let mailbox_id = self.recovery_mailbox_identifier().serialize();
 

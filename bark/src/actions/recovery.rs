@@ -271,7 +271,7 @@ async fn run_xpub(
 ) -> anyhow::Result<Option<(u32, Option<Vec<u8>>)>> {
 	let (mut srv, ark_info) = wallet.require_server().await?;
 
-	let expiry = chrono::Local::now() + std::time::Duration::from_secs(60);
+	let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(60);
 	let auth = XpubRecoveryAuthorization::new(
 		&wallet.inner.seed.vtxo, ark_info.server_pubkey, expiry,
 	);
@@ -395,7 +395,7 @@ async fn read_recovery_page(
 	let (mut srv, _) = wallet.require_server().await?;
 
 	// One page is read well within this window.
-	let expiry = chrono::Local::now() + std::time::Duration::from_secs(10 * 60);
+	let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(10 * 60);
 	let auth = MailboxAuthorization::new(keypair, expiry);
 	let req = protos::mailbox_server::MailboxRequest {
 		mailbox_id: auth.mailbox().serialize(),

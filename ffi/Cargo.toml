@@ -57,6 +57,7 @@ base64.workspace = true
 bip39.workspace = true
 bitcoin.workspace = true
 chrono.workspace = true
+jiff.workspace = true
 futures-util = "0.3"
 hex = "0.4"
 lightning-invoice.workspace = true

@@ -6,7 +6,7 @@ use base64::Engine;
 use log::{info, warn};
 use bip39::Mnemonic;
 use bitcoin::hex::FromHex;
-use chrono::{DateTime, Duration, Local};
+use jiff::SignedDuration;
 
 use ark::lightning::{Invoice, Offer, PaymentHash};
 use ark::{ProtocolEncoding, VtxoId};
@@ -2501,9 +2501,9 @@ fn invoice_expiry(expiry_secs: Option<u64>) -> Result<Option<std::time::Duration
 }
 
 /// Absolute expiry `expiry_secs` from now.
-fn mailbox_auth_expiry(expiry_secs: u32) -> Result<DateTime<Local>, Error> {
-	Local::now()
-		.checked_add_signed(Duration::seconds(expiry_secs as i64))
+fn mailbox_auth_expiry(expiry_secs: u32) -> Result<jiff::Timestamp, Error> {
+	jiff::Timestamp::now()
+		.checked_add(SignedDuration::from_secs(i64::from(expiry_secs)))
 		.context("mailbox authorization expiry out of range")
 		.map_err(Error::from)
 }
@@ -2561,21 +2561,21 @@ mod tests {
 
 	#[test]
 	fn mailbox_auth_expiry_counts_from_now() {
-		let assert_offset = |secs: u32, want: Duration| {
-			let offset = mailbox_auth_expiry(secs).unwrap() - Local::now();
-			assert!(offset > want - Duration::seconds(5), "{offset}");
-			assert!(offset <= want, "{offset}");
+		let assert_offset = |secs: u32, want: SignedDuration| {
+			let offset = mailbox_auth_expiry(secs).unwrap().duration_since(jiff::Timestamp::now());
+			assert!(offset > want - SignedDuration::from_secs(5), "{offset:?}");
+			assert!(offset <= want, "{offset:?}");
 		};
 
-		assert_offset(60, Duration::seconds(60));
-		assert_offset(24 * 60 * 60, Duration::hours(24));
+		assert_offset(60, SignedDuration::from_secs(60));
+		assert_offset(24 * 60 * 60, SignedDuration::from_hours(24));
 	}
 
 	/// `u32::MAX` seconds is ~136 years, which has to resolve rather than
 	/// overflow.
 	#[test]
 	fn mailbox_auth_expiry_accepts_the_longest_expiry() {
-		assert!(mailbox_auth_expiry(u32::MAX).unwrap() > Local::now());
+		assert!(mailbox_auth_expiry(u32::MAX).unwrap() > jiff::Timestamp::now());
 	}
 
 	#[test]

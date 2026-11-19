@@ -19,12 +19,12 @@ use crate::rpcserver::macros::badarg;
 /// timing details so we can attribute failures to clock skew.
 fn check_auth_not_expired(auth: &MailboxAuthorization) -> Result<(), tonic::Status> {
 	if auth.is_expired() {
-		let now = chrono::Local::now();
+		let now = jiff::Timestamp::now();
 		let expiry = auth.expiry();
 		slog!(MailboxAuthorizationExpired,
 			expiry,
 			now,
-			late_by_secs: (now - expiry).num_seconds(),
+			late_by_secs: expiry.duration_until(now).as_secs(),
 		);
 		return crate::error::badarg!("mailbox authorization expired").to_status();
 	}

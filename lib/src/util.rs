@@ -161,3 +161,12 @@ pub trait IteratorExt: Iterator {
 }
 
 impl<I: Iterator> IteratorExt for I {}
+
+/// Convert unix seconds to a [jiff::Timestamp], saturating at jiff's range.
+pub(crate) fn timestamp_saturating(secs: i64) -> jiff::Timestamp {
+	jiff::Timestamp::from_second(secs).unwrap_or(if secs > 0 {
+		jiff::Timestamp::MAX
+	} else {
+		jiff::Timestamp::MIN
+	})
+}
