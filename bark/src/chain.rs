@@ -88,6 +88,12 @@ impl Future for WasmSleep {
 	}
 }
 
+/// The time in seconds an esplora request can take before it fails.
+///
+/// [CachedChainSource] sends one request per key and makes all other callers of the key
+/// wait for it, so a request without an answer must fail and release them.
+const ESPLORA_REQUEST_TIMEOUT_SECS: u64 = 60;
+
 #[cfg(feature = "bitcoind-rpc")]
 const MIN_BITCOIND_VERSION: usize = 290000;
 
@@ -315,9 +321,11 @@ impl ChainSource {
 				// the esplora client doesn't deal well with trailing slash in url
 				let url = url.strip_suffix("/").unwrap_or(&url);
 				#[cfg(feature = "socks5-proxy")]
-				let mut builder = esplora_client::Builder::new(url);
+				let mut builder = esplora_client::Builder::new(url)
+					.timeout(ESPLORA_REQUEST_TIMEOUT_SECS);
 				#[cfg(not(feature = "socks5-proxy"))]
-				let builder = esplora_client::Builder::new(url);
+				let builder = esplora_client::Builder::new(url)
+					.timeout(ESPLORA_REQUEST_TIMEOUT_SECS);
 				#[cfg(feature = "socks5-proxy")]
 				if let Some(proxy) = proxy {
 					builder = builder.proxy(proxy);
