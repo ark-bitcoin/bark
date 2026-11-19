@@ -66,6 +66,11 @@ pub const DEFAULT_VTXO_KEY_GAP_LIMIT: u32 = 250;
 /// unbounded work. The worst real case seen so far needed 10,000.
 pub const MAX_VTXO_KEY_GAP_LIMIT: u32 = 100_000;
 
+/// The smallest [Config::vtxo_refresh_schedule_margin] accepted.
+///
+/// Below this, the freeze window, a sixth of the margin, is one block or none.
+pub const MIN_VTXO_REFRESH_SCHEDULE_MARGIN: BlockDelta = BlockDelta::new(12);
+
 /// Configuration of the Bark wallet.
 ///
 /// - [Config::esplora_address] or [Config::bitcoind_address] must be provided.
@@ -151,8 +156,39 @@ pub struct Config {
 
 	/// The number of blocks before expiration to refresh vtxos.
 	///
-	/// Default value: 144 (24h) for mainnet, 12 for testnets
+	/// A VTXO closer than this to its expiry must be refreshed, by the daemon
+	/// or by maintenance.
+	///
+	/// Default value: 216 (36h) for mainnet, 36 for testnets
 	pub vtxo_refresh_expiry_threshold: BlockDelta,
+
+	/// The head start an online wallet gets to refresh a VTXO itself, without
+	/// trusting the server, before the server runs its scheduled delegated
+	/// refresh.
+	///
+	/// The must-refresh window opens `vtxo_refresh_expiry_threshold` blocks
+	/// before expiry, and the scheduled refresh runs this many blocks into it.
+	/// Must be at least 12 and below `vtxo_refresh_expiry_threshold`.
+	///
+	/// Default value: 72 (12h) for mainnet, 12 for testnets
+	pub vtxo_refresh_schedule_margin: BlockDelta,
+
+	/// The largest expiry gap between two VTXOs in one scheduled delegated
+	/// refresh. A VTXO is refreshed at most this many blocks early.
+	///
+	/// Default value: 144 (24h) for mainnet, 6 for testnets
+	pub vtxo_refresh_participation_delta: BlockDelta,
+
+	/// The number of blocks past its scheduled height in which the server may
+	/// run a scheduled delegated refresh. After that, the wallet reports it as
+	/// stale, and you exit its VTXOs.
+	///
+	/// A stale refresh must leave time to exit:
+	/// `vtxo_refresh_expiry_threshold - vtxo_refresh_schedule_margin` must be
+	/// at least `vtxo_exit_margin + vtxo_refresh_schedule_grace`.
+	///
+	/// Default value: 24 (4h) for mainnet, 12 for testnets
+	pub vtxo_refresh_schedule_grace: BlockDelta,
 
 	/// An upper limit of the number of blocks we expect to need to
 	/// safely exit the vtxos.
@@ -273,7 +309,10 @@ impl Config {
 			bitcoind_zmq_address: None,
 			#[cfg(feature = "socks5-proxy")]
 			socks5_proxy: None,
-			vtxo_refresh_expiry_threshold: BlockDelta::new(144),
+			vtxo_refresh_expiry_threshold: BlockDelta::new(216),
+			vtxo_refresh_schedule_margin: BlockDelta::new(72),
+			vtxo_refresh_participation_delta: BlockDelta::new(144),
+			vtxo_refresh_schedule_grace: BlockDelta::new(24),
 			vtxo_exit_margin: BlockDelta::new(12),
 			board_lifetime: BlockDelta::new(72 * 6),
 			htlc_recv_claim_delta: BlockDelta::new(18),
@@ -289,7 +328,10 @@ impl Config {
 		};
 
 		if network != Network::Bitcoin {
-			ret.vtxo_refresh_expiry_threshold = BlockDelta::new(12);
+			ret.vtxo_refresh_expiry_threshold = BlockDelta::new(36);
+			ret.vtxo_refresh_schedule_margin = BlockDelta::new(12);
+			ret.vtxo_refresh_participation_delta = BlockDelta::new(6);
+			ret.vtxo_refresh_schedule_grace = BlockDelta::new(12);
 			ret.board_lifetime = BlockDelta::new(4320);
 			ret.fallback_fee_rate = Some(FeeRate::from_sat_per_vb_u32(1));
 			ret.round_tx_required_confirmations = BlockDelta::new(1);
@@ -336,8 +378,41 @@ impl Config {
 			bail!("vtxo_key_gap_limit {} is above the maximum of {}",
 				config.vtxo_key_gap_limit, MAX_VTXO_KEY_GAP_LIMIT);
 		}
+		config.check_refresh_schedule()?;
 
 		Ok(config)
+	}
+
+	/// The blocks before its scheduled height during which a scheduled
+	/// delegated refresh is left alone, because the server can run it at any
+	/// block once the tip reaches that height.
+	/// A sixth of the margin: 12 blocks on mainnet, 2 on testnets.
+	pub fn vtxo_refresh_schedule_freeze(&self) -> BlockDelta {
+		BlockDelta::new(self.vtxo_refresh_schedule_margin.to_u16() / 6)
+	}
+
+	/// Refuse scheduled refresh settings outside their valid range.
+	/// Checked when a config loads and when a wallet opens with one.
+	pub(crate) fn check_refresh_schedule(&self) -> anyhow::Result<()> {
+		if self.vtxo_refresh_schedule_margin < MIN_VTXO_REFRESH_SCHEDULE_MARGIN {
+			bail!("vtxo_refresh_schedule_margin {} is below the minimum of {}",
+				self.vtxo_refresh_schedule_margin, MIN_VTXO_REFRESH_SCHEDULE_MARGIN);
+		}
+		if self.vtxo_refresh_schedule_margin >= self.vtxo_refresh_expiry_threshold {
+			bail!("vtxo_refresh_schedule_margin {} must be below \
+				vtxo_refresh_expiry_threshold {}",
+				self.vtxo_refresh_schedule_margin, self.vtxo_refresh_expiry_threshold);
+		}
+		// A stale refresh must leave vtxo_exit_margin blocks to exit.
+		let before_expiry = self.vtxo_refresh_expiry_threshold
+			.saturating_sub(self.vtxo_refresh_schedule_margin);
+		let needed = self.vtxo_exit_margin.checked_add(self.vtxo_refresh_schedule_grace);
+		if needed.is_none_or(|needed| before_expiry < needed) {
+			bail!("vtxo_refresh_expiry_threshold - vtxo_refresh_schedule_margin ({}) must be \
+				at least vtxo_exit_margin + vtxo_refresh_schedule_grace ({} + {})",
+				before_expiry, self.vtxo_exit_margin, self.vtxo_refresh_schedule_grace);
+		}
+		Ok(())
 	}
 
 	/// Creates a [crate::chain::ChainSource] instance to communicate with a chain
@@ -415,5 +490,30 @@ mod test {
 		assert_eq!(config.vtxo_key_gap_limit, MAX_VTXO_KEY_GAP_LIMIT);
 
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn the_default_refresh_schedules_pass_the_check() {
+		for network in [Network::Bitcoin, Network::Testnet, Network::Signet, Network::Regtest] {
+			Config::network_default(network).check_refresh_schedule()
+				.unwrap_or_else(|e| panic!("{network} defaults: {e:#}"));
+		}
+	}
+
+	#[test]
+	fn a_refresh_schedule_without_room_to_exit_is_refused() {
+		let mut cfg = Config::network_default(Network::Bitcoin);
+		// 216 - 72 = 144 >= 12 + 132, the most grace that fits
+		cfg.vtxo_refresh_schedule_grace = BlockDelta::new(132);
+		cfg.check_refresh_schedule().expect("exactly enough room");
+		cfg.vtxo_refresh_schedule_grace = BlockDelta::new(133);
+		let err = cfg.check_refresh_schedule().expect_err("no room left to exit");
+		assert!(err.to_string().contains("must be at least"), "err: {err:#}");
+
+		let mut cfg = Config::network_default(Network::Bitcoin);
+		cfg.vtxo_refresh_schedule_margin = BlockDelta::new(11);
+		cfg.check_refresh_schedule().expect_err("a margin below the minimum");
+		cfg.vtxo_refresh_schedule_margin = BlockDelta::new(216);
+		cfg.check_refresh_schedule().expect_err("a margin as wide as the threshold");
 	}
 }

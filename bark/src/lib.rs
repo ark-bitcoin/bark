@@ -1400,6 +1400,8 @@ impl Wallet {
 				config.change_vtxo_split_factor,
 			);
 		}
+		// A config built in code has not been through Config::load.
+		config.check_refresh_schedule()?;
 
 		let fingerprint = seed.fingerprint();
 		let lock_manager = if let Some(lm) = args.lock_manager {

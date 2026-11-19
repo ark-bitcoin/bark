@@ -663,6 +663,9 @@ impl TestContext {
 			socks5_proxy: None,
 
 			vtxo_refresh_expiry_threshold: BlockDelta::new(24),
+			vtxo_refresh_schedule_margin: BlockDelta::new(12),
+			vtxo_refresh_participation_delta: BlockDelta::new(6),
+			vtxo_refresh_schedule_grace: BlockDelta::new(0),
 			vtxo_exit_margin: BlockDelta::new(12),
 			board_lifetime: BlockDelta::new(4320),
 			htlc_recv_claim_delta: BlockDelta::new(18),
