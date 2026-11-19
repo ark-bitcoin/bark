@@ -475,9 +475,10 @@ impl Wallet {
 			None => debug!("Submitting a delegated refresh of {} VTXO(s) for the next round",
 				planned.inputs.len()),
 		}
-		let state = self.join_delegated_round(
-			participation, Some(RoundMovement::Refresh), planned.height,
-		).await?;
+		// A scheduled refresh gets its movement once the server has run it.
+		// A refresh for the next round is an action taken now.
+		let movement = planned.height.is_none().then_some(RoundMovement::Refresh);
+		let state = self.join_delegated_round(participation, movement, planned.height).await?;
 		Ok(state.id())
 	}
 

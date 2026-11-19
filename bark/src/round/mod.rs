@@ -706,10 +706,12 @@ impl RoundState {
 				// succeed if we retry. should we implement some kind of limited
 				// retry after which we mark as failed?
 				let progress = progress_delegated(
-					wallet, &self.participation, self.movement_id, unlock_hash, scheduled_height,
+					wallet, &self.participation, &mut self.movement_id, unlock_hash, scheduled_height,
 				).await.context("error progressing delegated round")?;
 				match progress {
 					HarkProgressResult::RoundPending => Ok(SyncStep::Done(RoundStatus::Pending)),
+					// Stored before the inputs are locked under it.
+					HarkProgressResult::MovementCreated => Ok(SyncStep::Checkpoint),
 					HarkProgressResult::RoundNotFound if self.sent_forfeit_sigs => {
 						// The server holds our forfeits, so our inputs are no
 						// longer ours to spend.
@@ -1458,6 +1460,9 @@ async fn check_funding_tx_confirmations(
 enum HarkProgressResult {
 	RoundPending,
 	RoundNotFound,
+	/// A scheduled participation got its movement. Store the state, then
+	/// progress it again to lock the inputs.
+	MovementCreated,
 	FundingTxUnconfirmed {
 		funding_txid: Txid,
 	},
@@ -1468,10 +1473,16 @@ enum HarkProgressResult {
 	},
 }
 
+/// The action that owns the movement of the delegated refresh with this
+/// unlock hash.
+fn delegated_refresh_action_id(unlock_hash: UnlockHash) -> String {
+	format!("delegated_refresh.{}", unlock_hash)
+}
+
 async fn progress_delegated(
 	wallet: &Wallet,
 	participation: &RoundParticipation,
-	movement_id: Option<MovementId>,
+	movement_id: &mut Option<MovementId>,
 	unlock_hash: UnlockHash,
 	scheduled_height: Option<BlockHeight>,
 ) -> anyhow::Result<HarkProgressResult> {
@@ -1522,6 +1533,21 @@ async fn progress_delegated(
 	// Check the confirmation status of the funding tx
 	let confirmed = check_funding_tx_confirmations(wallet, funding_txid, &funding_tx).await
 		.context("checking funding tx confirmations")?;
+
+	// A scheduled refresh gets its movement once the server has run it.
+	// The state is stored before the inputs are locked under it, and the
+	// movement is keyed by the unlock hash, so a crash finds it again.
+	if movement_id.is_none() {
+		let update = participation.to_movement_update()?;
+		let id = wallet.inner.movements.get_or_create_movement_with_action(
+			Subsystem::ROUND,
+			RoundMovement::Refresh.to_string(),
+			&delegated_refresh_action_id(unlock_hash),
+			update,
+		).await.context("failed to create the movement of an issued delegated round")?;
+		*movement_id = Some(id);
+		return Ok(HarkProgressResult::MovementCreated);
+	}
 
 	// The server has issued the round and its funding tx is in our mempool or a
 	// block: the server no longer accepts these inputs, so hold them like the
@@ -2327,7 +2353,12 @@ impl Wallet {
 			error!("Not recovering round participation {}: value overflow", unlock_hash);
 			return Ok(());
 		};
-		let fee = total_in.checked_sub(total_out).unwrap_or(Amount::ZERO);
+		let Some(fee) = total_in.checked_sub(total_out) else {
+			error!("Not recovering round participation {}: its outputs of {} exceed \
+				its inputs of {}", unlock_hash, total_out, total_in,
+			);
+			return Ok(());
+		};
 		let (Some(in_scaled), Some(fee_scaled)) = (
 			total_in.checked_mul(MAX_RECOVERED_PARTICIPATION_FEE_PERCENT),
 			fee.checked_mul(100),

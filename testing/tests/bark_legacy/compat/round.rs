@@ -310,24 +310,15 @@ async fn delegated_maintenance_refresh() {
 	// Let vtxo almost expire so it needs refresh
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
 
-	// Call delegated maintenance - should return immediately
+	// Delegated maintenance returns at once. The VTXO's scheduled refresh is
+	// past its height, so maintenance leaves it to the server.
 	bark.maintain_delegated().await;
 
 	// Trigger a round so the server can complete the delegated refresh
 	srv.trigger_round().await;
 
-	// Check that a pending refresh movement was created
-	let movements = bark.history().await;
-	let refresh_movement = movements.iter().find(|m| {
-		m.subsystem.name == "bark.round" &&
-		m.subsystem.kind == "refresh" &&
-		m.status == bark_json::movements::MovementStatus::Pending
-	}).expect("should have pending refresh movement");
-	let movement_id = refresh_movement.id;
-
-	info!("Found pending refresh movement: {:?}", movement_id);
-
-	// Wait loop: call sync() until the movement shows success
+	// Sync until the refresh movement succeeds. A scheduled refresh gets its
+	// movement only once the server runs it.
 	let mut success = false;
 	for i in 0..100 {
 		// Sync the wallet
@@ -335,7 +326,9 @@ async fn delegated_maintenance_refresh() {
 
 		// Check movement status
 		let movements = bark.history().await;
-		if let Some(movement) = movements.iter().find(|m| m.id == movement_id) {
+		if let Some(movement) = movements.iter().find(|m| {
+			m.subsystem.name == "bark.round" && m.subsystem.kind == "refresh"
+		}) {
 			info!("Movement status: {:?}", movement.status);
 			if movement.status == bark_json::movements::MovementStatus::Successful {
 				success = true;

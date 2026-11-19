@@ -80,10 +80,8 @@ async fn a_received_vtxo_is_refreshed_without_the_wallet() {
 		"scheduled {SCHEDULE_BEFORE_EXPIRY} blocks before the expiry");
 	let inputs = scheduled.state().participation().inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
 	assert_eq!(inputs, vec![vtxo.id()]);
-	let movement = wallet.history().await.expect("history").into_iter()
-		.find(|m| m.subsystem.kind == "refresh")
-		.expect("the scheduled refresh has a movement");
-	assert_eq!(movement.status, MovementStatus::Pending);
+	assert!(!wallet.history().await.expect("history").iter().any(|m| m.subsystem.kind == "refresh"),
+		"a scheduled refresh has no movement until the server runs it");
 
 	// The server runs it at the scheduled height, without the wallet.
 	mine_to(&ctx, &srv, height).await;
@@ -97,8 +95,10 @@ async fn a_received_vtxo_is_refreshed_without_the_wallet() {
 	let replacement = sync_until_replaced(&ctx, &wallet, vtxo.id()).await;
 	assert!(replacement.expiry_height() > vtxo.expiry_height(), "a fresh expiry");
 	let movement = wallet.history().await.expect("history").into_iter()
-		.find(|m| m.id == movement.id).expect("the refresh movement");
+		.find(|m| m.subsystem.kind == "refresh").expect("the refresh movement, once run");
 	assert_eq!(movement.status, MovementStatus::Successful);
+	assert_eq!(movement.input_vtxos, vec![vtxo.id()]);
+	assert_eq!(movement.output_vtxos, vec![replacement.id()]);
 
 	let scheduled = only(scheduled_refreshes(&wallet).await, "the replacement has one scheduled refresh");
 	assert_eq!(
@@ -109,9 +109,8 @@ async fn a_received_vtxo_is_refreshed_without_the_wallet() {
 	assert_eq!(inputs, vec![replacement.id()]);
 }
 
-/// Spending an input of a scheduled refresh drops that participation, with
-/// its movement canceled, and the next sync schedules the other inputs
-/// again.
+/// Spending an input of a scheduled refresh drops it, and the next sync
+/// reschedules the rest. Neither leaves a movement.
 #[tokio::test]
 async fn spending_an_input_reschedules_the_rest() {
 	let ctx = TestContext::new("bark_sdk/spending_an_input_reschedules_the_rest").await;
@@ -149,13 +148,8 @@ async fn spending_an_input_reschedules_the_rest() {
 	assert_ne!(scheduled.id(), first_id, "a fresh submission");
 	let inputs = scheduled.state().participation().inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
 	assert_eq!(inputs, vec![b]);
-	let movements = wallet.history().await.expect("history");
-	let dropped = movements.iter()
-		.find(|m| m.subsystem.kind == "refresh" && m.input_vtxos.len() == 2)
-		.expect("the movement of the first submission");
-	assert_eq!(dropped.status, MovementStatus::Canceled, "dropped, not failed");
-	assert!(movements.iter().any(|m| m.status == MovementStatus::Pending
-		&& m.input_vtxos == vec![b]), "the new submission has a pending movement");
+	assert!(!wallet.history().await.expect("history").iter().any(|m| m.subsystem.kind == "refresh"),
+		"scheduled refreshes that never ran leave no movement");
 }
 
 /// A manual refresh takes along the VTXOs that should be refreshed.
@@ -288,12 +282,7 @@ async fn a_scheduled_request_only_moves_a_refresh_earlier() {
 	assert_eq!(earlier.state().scheduled_height(), Some(earlier_height));
 	let remaining = only(scheduled_refreshes(&wallet).await, "the old one is gone");
 	assert_eq!(remaining.id(), earlier.id());
-	let movements = wallet.history().await.expect("history");
-	let refreshes = movements.iter().filter(|m| m.subsystem.kind == "refresh").collect::<Vec<_>>();
-	assert_eq!(refreshes.len(), 2, "one movement per submission: {refreshes:?}");
-	assert!(refreshes.iter().any(|m| m.status == MovementStatus::Canceled),
-		"the replaced submission is canceled");
-	assert!(refreshes.iter().any(|m| m.status == MovementStatus::Pending),
-		"the new submission is pending");
+	assert!(!wallet.history().await.expect("history").iter().any(|m| m.subsystem.kind == "refresh"),
+		"scheduled refreshes that never ran leave no movement");
 }
 
