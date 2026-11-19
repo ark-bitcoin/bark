@@ -198,6 +198,130 @@ pub mod harness {
 	}
 }
 
+/// Splice fuzzer bytes into a baseline, varying its **length** as well as its
+/// content.
+///
+/// An in-place overwrite alone can never change a decoded structure's *shape*:
+/// [`ProtocolEncoding::deserialize`](ark::encode::ProtocolEncoding) rejects
+/// trailing bytes, so growing a length prefix hits EOF and shrinking one leaves
+/// a trailing tail — both refused. The insert and delete modes let the fuzzer
+/// actually add or remove a genesis transition, tree leaf, signature, etc., so
+/// fixture-plus-mutator targets can reach shapes deeper (or shallower) than the
+/// baseline.
+///
+/// `payload` layout: `[mode][offset:u16 LE][len:u16 LE][bytes..]`. `mode % 3`
+/// selects overwrite / insert / delete; `offset` and `len` are reduced modulo
+/// the relevant bound. Returns `None` when there is nothing to splice.
+///
+/// Offset and length are 16-bit because a byte caps both at 255: every index a
+/// single-byte offset plus a single-byte length can name is below 510, so on a
+/// fixture larger than that the tail is unreachable and the deep end of the
+/// object — the last genesis transition of a multi-hop chain, the trailing
+/// leaves and signatures of a tree — can never be mutated. `arkoor_htlc_out_vtxo`
+/// alone serializes to 659 bytes.
+pub fn splice(original: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+	const HEADER: usize = 5;
+	if payload.len() < HEADER || original.is_empty() {
+		return None;
+	}
+	let mode = payload[0] % 3;
+	let offset = (u16::from_le_bytes([payload[1], payload[2]]) as usize) % original.len();
+	let want_len = u16::from_le_bytes([payload[3], payload[4]]) as usize;
+	let bytes = &payload[HEADER..];
+
+	let mut out = original.to_vec();
+	match mode {
+		// Overwrite in place (length-preserving).
+		0 => {
+			let len = want_len.min(bytes.len()).min(original.len() - offset);
+			if len == 0 {
+				return None;
+			}
+			out[offset..offset + len].copy_from_slice(&bytes[..len]);
+		}
+		// Insert new bytes at offset (grows the buffer).
+		1 => {
+			let len = want_len.min(bytes.len());
+			if len == 0 {
+				return None;
+			}
+			out.splice(offset..offset, bytes[..len].iter().copied());
+		}
+		// Delete a run at offset (shrinks the buffer).
+		2 => {
+			let len = want_len.min(original.len() - offset);
+			if len == 0 {
+				return None;
+			}
+			out.drain(offset..offset + len);
+		}
+		_ => unreachable!(),
+	}
+	Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// `arkoor_htlc_out_vtxo`, the deepest fixture, serializes to 659 bytes, so
+	/// a mutator that cannot name an index past it leaves the end of the chain
+	/// untouched no matter how long the campaign runs.
+	const DEEP_FIXTURE_LEN: usize = 659;
+
+	/// Every byte of a fixture that size must be reachable by some payload.
+	#[test]
+	fn splice_reaches_the_whole_fixture() {
+		let original = vec![0u8; DEEP_FIXTURE_LEN];
+
+		for target_idx in [0, 255, 256, 509, 510, DEEP_FIXTURE_LEN - 1] {
+			let off = (target_idx as u16).to_le_bytes();
+			let mut payload = vec![0, off[0], off[1], 1, 0];
+			payload.push(0xff);
+
+			let out = splice(&original, &payload).expect("splice applies");
+			assert_eq!(out.len(), original.len(), "overwrite preserves length");
+			assert_eq!(out[target_idx], 0xff, "byte {target_idx} must be reachable");
+		}
+	}
+
+	/// Insert and delete must reach the tail too, not just overwrite.
+	#[test]
+	fn splice_shape_changes_reach_the_tail() {
+		let original = vec![0u8; DEEP_FIXTURE_LEN];
+		let off = ((DEEP_FIXTURE_LEN - 1) as u16).to_le_bytes();
+
+		let inserted = splice(&original, &[1, off[0], off[1], 2, 0, 0xaa, 0xbb])
+			.expect("insert applies");
+		assert_eq!(inserted.len(), DEEP_FIXTURE_LEN + 2);
+		assert_eq!(&inserted[DEEP_FIXTURE_LEN - 1..DEEP_FIXTURE_LEN + 1], &[0xaa, 0xbb]);
+
+		// A length that exceeds the remaining tail is clamped, not rejected.
+		let deleted = splice(&original, &[2, off[0], off[1], 0xff, 0xff])
+			.expect("delete applies");
+		assert_eq!(deleted.len(), DEEP_FIXTURE_LEN - 1);
+	}
+
+	/// A run longer than 255 bytes must survive as one edit.
+	#[test]
+	fn splice_writes_runs_longer_than_a_byte_length() {
+		let original = vec![0u8; DEEP_FIXTURE_LEN];
+		let mut payload = vec![0, 0, 0, 0x90, 0x01]; // offset 0, len 400
+		payload.extend(std::iter::repeat(0xcd).take(400));
+
+		let out = splice(&original, &payload).expect("splice applies");
+		assert_eq!(out[..400], [0xcd; 400], "the whole run is written");
+		assert_eq!(out[400], 0, "and nothing past it");
+	}
+
+	#[test]
+	fn splice_declines_when_there_is_nothing_to_do() {
+		assert!(splice(&[1, 2, 3], &[0, 0, 0, 0]).is_none(), "payload shorter than header");
+		assert!(splice(&[], &[0, 0, 0, 1, 0, 0xff]).is_none(), "empty baseline");
+		assert!(splice(&[1, 2, 3], &[0, 0, 0, 0, 0]).is_none(), "zero-length edit");
+	}
+}
+
 /// `assert!` that reports through the oracle channel (see
 /// [`harness::oracle_fail`]).
 #[macro_export]
