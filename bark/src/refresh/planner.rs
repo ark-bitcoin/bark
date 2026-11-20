@@ -1352,4 +1352,148 @@ mod tests {
 		assert!(s.is_stale(Some(h(TIP - 12))));
 		assert!(s.is_frozen(Some(h(TIP - 12))), "a stale participation stays frozen");
 	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_rider_in_the_soonest_participation_stays() {
+		let mut v1 = vtxo(1, TIP + 1000);
+		v1.must_refresh = true;
+		let mut v2 = vtxo(2, TIP + 1001);
+		v2.should_refresh = true;
+		let s = snapshot(vec![v1, v2], vec![pending(7, &[1, 2], Some(TIP + 500))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)));
+		assert!(schedule.immediate.is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_rider_joins_the_soonest_participation_whatever_its_expiry() {
+		let mut rider = vtxo(3, TIP + 9000);
+		rider.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 1000), vtxo(2, TIP + 3000), rider], vec![
+			pending(7, &[1], Some(TIP + 856)),
+			pending(8, &[2], Some(TIP + 2856)),
+		]);
+		let schedule = plan_checked(&s, None);
+		let joined = new_participations(&schedule);
+		assert_eq!(joined.len(), 1);
+		assert_eq!(joined[0].inputs, ids(&[1, 3]));
+		assert_eq!(joined[0].height, Some(h(TIP + 856)), "a rider does not move the height");
+		assert_eq!(joined[0].supersedes, vec![RoundStateId(7)]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_held_rider_only_moves_earlier() {
+		let mut rider = vtxo(2, TIP + 3000);
+		rider.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 1000), rider, vtxo(3, TIP + 3001)], vec![
+			pending(7, &[1], Some(TIP + 856)),
+			pending(8, &[2, 3], Some(TIP + 2856)),
+		]);
+		let schedule = plan_checked(&s, None);
+		let joined = schedule.participations.iter().find(|p| p.inputs.contains(&vid(2)))
+			.expect("the rider is scheduled");
+		assert_eq!(joined.inputs, ids(&[1, 2]));
+		assert_eq!(joined.height, Some(h(TIP + 856)));
+		assert_eq!(joined.supersedes, vec![RoundStateId(7), RoundStateId(8)]);
+		let left = schedule.participations.iter().find(|p| p.inputs == ids(&[3]))
+			.expect("the participation it left is resubmitted");
+		assert_eq!(left.height, Some(h(TIP + 2856)));
+		assert_eq!(left.supersedes, vec![RoundStateId(8)],
+			"either submission makes the server drop the participation the rider left");
+		let superseded = schedule.participations.iter()
+			.flat_map(|p| p.supersedes.iter().copied()).collect::<HashSet<_>>();
+		assert_eq!(superseded, [RoundStateId(7), RoundStateId(8)].into());
+
+		// A rider in the soonest participation has nowhere earlier to go.
+		let mut rider = vtxo(1, TIP + 1000);
+		rider.must_refresh = true;
+		let s = snapshot(vec![rider, vtxo(2, TIP + 3000)], vec![
+			pending(7, &[1], Some(TIP + 856)),
+			pending(8, &[2], Some(TIP + 2856)),
+		]);
+		let schedule = plan_checked(&s, None);
+		assert!(new_participations(&schedule).is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_rider_due_before_every_participation_opens_its_own() {
+		let mut r1 = vtxo(2, TIP + 300);
+		r1.must_refresh = true;
+		let mut r2 = vtxo(3, TIP + 9000);
+		r2.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 1000), r1, r2],
+			vec![pending(7, &[1], Some(TIP + 856))]);
+		let schedule = plan_checked(&s, None);
+		let own = new_participations(&schedule);
+		assert_eq!(own.len(), 1);
+		assert_eq!(own[0].inputs, ids(&[2, 3]), "the next rider joins the new soonest one");
+		assert_eq!(own[0].height, Some(h(TIP + 300 - 144)));
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(7))));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn riders_skip_a_frozen_or_full_participation() {
+		let mut rider = vtxo(3, TIP + 9000);
+		rider.should_refresh = true;
+		let mut s = snapshot(vec![vtxo(1, TIP + 300), vtxo(2, TIP + 1000), rider], vec![
+			pending(7, &[1], Some(TIP + 5)), // frozen
+			pending(8, &[2], Some(TIP + 856)),
+		]);
+		let schedule = plan_checked(&s, None);
+		let joined = new_participations(&schedule);
+		assert_eq!(joined.len(), 1);
+		assert_eq!(joined[0].inputs, ids(&[2, 3]));
+
+		s.cfg.max_inputs = 1;
+		let schedule = plan_checked(&s, None);
+		let own = new_participations(&schedule);
+		assert_eq!(own.len(), 1);
+		assert_eq!(own[0].inputs, ids(&[3]));
+		assert_eq!(own[0].height, Some(h(TIP + 9000 - 144)));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn participations_group_split_and_take_riders_by_expiry() {
+		// Mainnet, tip 1000: A (2000), B (2100) and C (5000) arrive together.
+		let tip = 1000;
+		let mut s = snapshot(vec![vtxo(1, 2000), vtxo(2, 2100), vtxo(3, 5000)], vec![]);
+		s.tip = h(tip);
+		let first = plan_checked(&s, None);
+		let heights = first.participations.iter()
+			.map(|p| (p.inputs.clone(), p.height)).collect::<Vec<_>>();
+		assert_eq!(heights, vec![(ids(&[1, 2]), Some(h(1856))), (ids(&[3]), Some(h(4856)))]);
+
+		// D (2050) joins {A, B}; E (1900) would spread 200 and opens its own;
+		// F (9000), should-refresh, rides the soonest: {E}.
+		let mut f = vtxo(6, 9000);
+		f.should_refresh = true;
+		s.vtxos.extend([vtxo(4, 2050), vtxo(5, 1900), f]);
+		s.pending = vec![pending(1, &[1, 2], Some(1856)), pending(2, &[3], Some(4856))];
+		let second = plan_checked(&s, None);
+		let with = |id| second.participations.iter().find(|p| p.inputs.contains(&vid(id)))
+			.map(|p| (p.inputs.clone(), p.height)).expect("scheduled");
+		assert_eq!(with(4), (ids(&[1, 2, 4]), Some(h(1856))));
+		assert_eq!(with(5), (ids(&[5, 6]), Some(h(1756))));
+		assert_eq!(with(3), (ids(&[3]), Some(h(4856))));
+
+		// C, once should-refresh, moves to {E, F} too.
+		s.vtxos.iter_mut().filter(|v| v.id == vid(3)).for_each(|v| v.should_refresh = true);
+		s.pending = vec![
+			pending(1, &[1, 2, 4], Some(1856)),
+			pending(2, &[3], Some(4856)),
+			pending(3, &[5, 6], Some(1756)),
+		];
+		let third = plan_checked(&s, None);
+		let joined = new_participations(&third);
+		assert_eq!(joined.len(), 1);
+		assert_eq!(joined[0].inputs, ids(&[5, 6, 3]));
+		assert_eq!(joined[0].height, Some(h(1756)));
+	}
 }
