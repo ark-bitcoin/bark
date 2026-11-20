@@ -522,6 +522,9 @@ async fn watchman_reindexes_frontier() {
 	wm.add_slog_handler(failures.clone());
 	let mut log_repaired = wm.subscribe_log::<FrontierRepairedSpend>();
 	let mut log_complete = wm.subscribe_log::<FrontierReindexComplete>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 	// An empty block, so that bark3's board tx stays in the mempool.
 	generate_empty_blocks(&wm_bitcoind, 1);
 	wm.wait_for_sync_height(tip + 1).await;
@@ -563,6 +566,37 @@ async fn watchman_reindexes_frontier() {
 	assert_eq!(msg.vtxo_id.to_string(), checkpoint_id);
 	let msg = log_complete.recv().wait_millis(15_000).await.expect("no reindex complete log");
 	assert_eq!(3, msg.spends_repaired);
+
+	// The telemetry of what the erased rows hid.
+	let (change_txid, change_amount, board1_spent_txid) = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT c.vtxo_txid, c.amount, b.onchain_spent_txid \
+			FROM vtxo c, vtxo b WHERE c.vtxo_id = $1 AND b.vtxo_id = $2",
+			&[&change_id, &board1_id],
+		).await?;
+		Ok((row.get::<_, String>(0), row.get::<_, i64>(1), row.get::<_, String>(2)))
+	}).await.unwrap();
+	let board1_vtxo = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT vtxo_id FROM vtxo WHERE vtxo_txid = $1", &[&board1_spent_txid],
+		).await?;
+		Ok(VtxoId::from_str(&row.get::<_, String>(0)).unwrap())
+	}).await.unwrap();
+	let genesis = received_genesis_txs(&mut log_genesis);
+	// bark1's exit put its 300k board VTXO on-chain. The change continues that
+	// exit through a checkpoint, so it isn't a new one.
+	assert_eq!(received_onchain_exits(&mut log_exits), vec![(board1_vtxo, sat(300_000))]);
+	// bark1's claim of the change, whose spend was erased.
+	let change = VtxoId::from_str(&change_id).unwrap();
+	assert_eq!(received_claims(&mut log_claims), vec![(change, sat(change_amount as u64))]);
+	// The board exit tx put bark1's board VTXO on-chain, and the checkpoint
+	// spend the re-added change.
+	let board_tx = genesis.iter().find(|g| g.txid.to_string() == board1_spent_txid)
+		.expect("no genesis log for bark1's board exit tx");
+	assert_eq!(board_tx.vtxo_ids, vec![board1_vtxo]);
+	let change_tx = genesis.iter().find(|g| g.txid.to_string() == change_txid)
+		.expect("no genesis log for the checkpoint spend");
+	assert_eq!(change_tx.vtxo_ids, vec![change]);
 
 	// Verify the database was repaired.
 	let repaired = db.read(async |t| {
