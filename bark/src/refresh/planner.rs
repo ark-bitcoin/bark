@@ -1496,4 +1496,224 @@ mod tests {
 		assert_eq!(joined[0].inputs, ids(&[5, 6, 3]));
 		assert_eq!(joined[0].height, Some(h(1756)));
 	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_request_moves_a_participation_earlier_but_never_later() {
+		let s = snapshot(vec![vtxo(1, TIP + 1000)],
+			vec![pending(7, &[1], Some(TIP + 500))]);
+
+		let earlier = RefreshRequest::Scheduled { vtxos: ids(&[1]), height: h(TIP + 400) };
+		let schedule = plan_checked(&s, Some(&earlier));
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].height, Some(h(TIP + 400)));
+		assert_eq!(schedule.participations[0].supersedes, vec![RoundStateId(7)]);
+
+		let later = RefreshRequest::Scheduled { vtxos: ids(&[1]), height: h(TIP + 600) };
+		let schedule = plan_checked(&s, Some(&later));
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)), "soonest wins");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_request_does_not_keep_an_input_in_a_displaced_participation() {
+		// The server holds 1 in the later state 9, at the later height.
+		let s = snapshot(vec![vtxo(1, TIP + 1000)], vec![
+			pending(7, &[1], Some(TIP + 100)),
+			pending(9, &[1], Some(TIP + 500)),
+		]);
+		let request = RefreshRequest::Scheduled { vtxos: ids(&[1]), height: h(TIP + 200) };
+		let schedule = plan_checked(&s, Some(&request));
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.matches, None, "the earlier schedule of 1 is gone on the server");
+		assert_eq!(p.height, Some(h(TIP + 200)));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_requested_height_at_the_tip_means_the_next_round() {
+		let s = snapshot(vec![vtxo(1, TIP + 1000)], vec![]);
+		let req = RefreshRequest::Scheduled { vtxos: ids(&[1]), height: h(TIP) };
+		let schedule = plan_checked(&s, Some(&req));
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.height, None);
+		assert!(schedule.immediate.is_empty(), "a scheduled request executes nothing");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn an_immediate_request_takes_must_and_should_along() {
+		let mut v2 = vtxo(2, TIP + 1000);
+		v2.must_refresh = true;
+		let mut v3 = vtxo(3, TIP + 1001);
+		v3.should_refresh = true;
+		let mut v4 = vtxo(4, TIP + 1002);
+		v4.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 999), v2, v3, v4, vtxo(5, TIP + 2000)], vec![
+			pending(7, &[2], Some(TIP + 500)),
+			pending(8, &[4], Some(TIP + 5)), // frozen
+		]);
+
+		// Interactive: everything, scheduled or not, except the frozen input.
+		let req = RefreshRequest::Interactive { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[1, 2, 3]));
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(8))));
+		assert!(!schedule.participations.iter().any(|p| p.inputs.contains(&vid(2))),
+			"a VTXO refreshed right away is not scheduled");
+		assert!(!schedule.participations.iter().any(|p| p.supersedes.contains(&RoundStateId(7))),
+			"nothing is left of the participation the request empties");
+
+		// Delegated: a next-round participation takes the same set and
+		// supersedes the one it empties. The frozen one stays.
+		let req = RefreshRequest::Delegated { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert!(schedule.immediate.is_empty());
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none())
+			.expect("a next-round participation");
+		assert_eq!(next_round.inputs, ids(&[1, 2, 3]));
+		assert_eq!(next_round.supersedes, vec![RoundStateId(7)]);
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(8))));
+
+		// An empty request, as delegated maintenance sends, still takes the
+		// must VTXO out of its participation.
+		let req = RefreshRequest::Delegated { vtxos: vec![] };
+		let schedule = plan_checked(&s, Some(&req));
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none())
+			.expect("a next-round participation");
+		assert_eq!(next_round.inputs, ids(&[2, 3]));
+
+		let req = RefreshRequest::Delegated { vtxos: ids(&[2]) };
+		let schedule = plan_checked(&s, Some(&req));
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none())
+			.expect("a next-round participation");
+		assert_eq!(next_round.inputs, ids(&[2, 3]));
+		assert_eq!(next_round.supersedes, vec![RoundStateId(7)],
+			"the participation the request empties is replaced by the next-round one");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn should_refresh_alone_triggers_nothing() {
+		let mut v1 = vtxo(1, TIP + 1000);
+		v1.should_refresh = true;
+		let s = snapshot(vec![v1], vec![]);
+		let req = RefreshRequest::Interactive { vtxos: vec![] };
+		let schedule = plan_checked(&s, Some(&req));
+		assert!(schedule.immediate.is_empty());
+		assert_eq!(schedule.participations.len(), 1, "it is scheduled like any other");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_next_round_request_opens_up_the_frozen_participation_it_names() {
+		let s = snapshot(vec![vtxo(4, TIP + 300), vtxo(6, TIP + 301)],
+			vec![pending(8, &[4, 6], Some(TIP + 5))]);
+
+		let req = RefreshRequest::Interactive { vtxos: ids(&[4]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[4]));
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].inputs, ids(&[6]), "the other input is resubmitted");
+		assert_eq!(schedule.participations[0].supersedes, vec![RoundStateId(8)]);
+
+		let req = RefreshRequest::Delegated { vtxos: ids(&[4]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.participations.len(), 2, "{:?}", schedule);
+		assert!(schedule.immediate.is_empty(), "a delegated request executes nothing");
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none())
+			.expect("a next-round participation");
+		assert_eq!(next_round.inputs, ids(&[4]));
+		let rest = schedule.participations.iter().find(|p| p.inputs == ids(&[6]))
+			.expect("the other input is resubmitted");
+		assert_eq!(rest.supersedes, vec![RoundStateId(8)]);
+
+		// A scheduled request leaves a frozen participation alone.
+		let req = RefreshRequest::Scheduled { vtxos: ids(&[4]), height: h(TIP + 100) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].matches, Some(RoundStateId(8)));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_cluster_does_not_join_an_opened_next_round_participation() {
+		let s = snapshot(vec![vtxo(4, TIP + 300), vtxo(6, TIP + 301), vtxo(9, TIP + 350)],
+			vec![pending(8, &[4, 6], None)]);
+		let req = RefreshRequest::Delegated { vtxos: ids(&[4]) };
+		let schedule = plan_checked(&s, Some(&req));
+		let with_9 = schedule.participations.iter().find(|p| p.inputs.contains(&vid(9)))
+			.expect("scheduled");
+		assert_eq!(with_9.inputs, ids(&[9]));
+		assert_eq!(with_9.height, Some(h(TIP + 350 - 144)));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn an_interactive_request_takes_vtxos_along_up_to_the_caps() {
+		let mut v2 = vtxo(2, TIP + 300);
+		v2.must_refresh = true;
+		let mut v3 = vtxo(3, TIP + 200);
+		v3.must_refresh = true;
+		let mut v4 = vtxo(4, TIP + 5000);
+		v4.should_refresh = true;
+		let mut s = snapshot(vec![vtxo(1, TIP + 1000), v2, v3, v4], vec![]);
+		s.cfg.max_amount = Some(sat(25_000));
+		let req = RefreshRequest::Interactive { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[1, 3]), "the soonest expiry goes first");
+		for id in [2, 4] {
+			assert!(schedule.participations.iter().any(|p| p.inputs.contains(&vid(id))),
+				"VTXO {} that did not fit is scheduled", id);
+		}
+
+		s.cfg.max_amount = None;
+		s.cfg.max_inputs = 2;
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[1, 3]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_schedule_is_a_fixpoint() {
+		let s = snapshot(vec![
+			vtxo(1, TIP + 1000), vtxo(2, TIP + 1050), vtxo(3, TIP + 3000), vtxo(4, TIP + 134),
+		], vec![pending(7, &[1], Some(TIP + 1000 - 144))]);
+		let first = plan_checked(&s, None);
+
+		// Act on it: every new participation becomes a pending one, superseded ones go.
+		let act = |s: &WalletSnapshot, schedule: &RefreshSchedule, next_id: u32| {
+			let superseded = schedule.participations.iter()
+				.flat_map(|p| p.supersedes.iter().copied())
+				.collect::<HashSet<_>>();
+			let mut pending = s.pending.iter().filter(|p| !superseded.contains(&p.state_id))
+				.cloned().collect::<Vec<_>>();
+			for (i, p) in schedule.participations.iter().filter(|p| p.is_new()).enumerate() {
+				pending.push(PendingParticipation {
+					state_id: RoundStateId(next_id + i as u32),
+					inputs: p.inputs.clone(),
+					height: p.height,
+				});
+			}
+			WalletSnapshot { pending, ..s.clone() }
+		};
+		let s2 = act(&s, &first, 100);
+
+		let second = plan_checked(&s2, None);
+		assert!(second.participations.iter().all(|p| !p.is_new()), "nothing left to do: {:?}", second);
+
+		// Nor after the tip moves.
+		let mut s3 = s2.clone();
+		s3.tip = h(TIP + 50);
+		let third = plan_checked(&s3, None);
+		assert!(third.participations.iter().all(|p| !p.is_new()), "{:?}", third);
+
+		// Riders move to the soonest participation once, and stay there.
+		s3.vtxos.iter_mut().for_each(|v| v.must_refresh = true);
+		let moved = plan_checked(&s3, None);
+		let s4 = act(&s3, &moved, 200);
+		let fourth = plan_checked(&s4, None);
+		assert!(fourth.participations.iter().all(|p| !p.is_new()), "{:?}", fourth);
+	}
 }
