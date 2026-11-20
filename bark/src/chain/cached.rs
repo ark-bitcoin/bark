@@ -18,9 +18,12 @@ use super::{
 	BroadcastError, ChainSource, FeeRates, MempoolAncestorInfo, TxsSpendingInputsResult,
 };
 
-/// How long the chain source serves a tip from its cache.
+/// How long the chain source serves a tip, a block hash, a transaction status or a spend
+/// status from its cache.
 ///
-/// The cache removes duplicate queries within one sync pass. The tip can be up to this old.
+/// The cache removes duplicate queries within one sync pass. A broadcast, a new tip and
+/// [CachedChainSource::invalidate_caches] also invalidate the cached statuses. The tip
+/// itself can be up to this old.
 const CHAIN_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// Fee estimates change on the scale of minutes, so refreshing more often
@@ -36,8 +39,10 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 /// - [CachedChainSource::update_fee_rates] refreshes internal fee estimates; if backend
 ///   estimates fail and a fallback fee is provided, it will be used for all tiers.
 /// - [CachedChainSource::fee_rates] returns the last cached [FeeRates].
-/// - The tip is cached for up to 10 seconds. [CachedChainSource::invalidate_caches] clears
-///   it. Concurrent calls share a single backend query.
+/// - The tip, block hashes, transaction statuses, spend statuses and mempool ancestry are
+///   cached for up to 10 seconds. A broadcast and a new tip invalidate all of them except
+///   the tip, and [CachedChainSource::invalidate_caches] invalidates all of them. Concurrent
+///   calls for one value share a single backend query.
 pub struct CachedChainSource {
 	source: ChainSource,
 	fee_rates: RwLock<FeeRates>,
@@ -47,6 +52,10 @@ pub struct CachedChainSource {
 	/// The last tip the chain source saw, however long ago.
 	last_tip: parking_lot::Mutex<Option<BlockRef>>,
 	tip_cache: ChainQueryCache<(), BlockRef>,
+	block_ref_cache: ChainQueryCache<BlockHeight, BlockRef>,
+	tx_status_cache: ChainQueryCache<Txid, TxStatus>,
+	outpoint_spent_cache: ChainQueryCache<OutPoint, bool>,
+	mempool_ancestor_cache: ChainQueryCache<Txid, MempoolAncestorInfo>,
 }
 
 impl CachedChainSource {
@@ -62,6 +71,10 @@ impl CachedChainSource {
 			fee_rates_fetched_at: RwLock::new(None),
 			last_tip: parking_lot::Mutex::new(None),
 			tip_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			block_ref_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			tx_status_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			outpoint_spent_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			mempool_ancestor_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 		}
 	}
 
@@ -131,7 +144,7 @@ impl CachedChainSource {
 
 	/// The current tip. It can be up to 10 seconds old.
 	pub async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		self.tip_cache.get_or_fetch((), || async {
+		self.tip_cache.get_or_fetch((), |_| true, || async {
 			let block_ref = self.source.tip_ref().await?;
 			self.record_observed_tip(block_ref);
 			Ok(block_ref)
@@ -149,16 +162,30 @@ impl CachedChainSource {
 		self.last_tip.lock().map(|block_ref| block_ref.height)
 	}
 
-	/// Records an observed tip.
+	/// Records an observed tip. A tip other than the last one invalidates the cached
+	/// statuses, because the new blocks can confirm or reorg any transaction.
 	fn record_observed_tip(&self, block_ref: BlockRef) {
-		*self.last_tip.lock() = Some(block_ref);
+		let mut last_tip = self.last_tip.lock();
+		if *last_tip != Some(block_ref) {
+			*last_tip = Some(block_ref);
+			self.clear_statuses();
+		}
 	}
 
-	/// Drop the cached tip and fee-rate values, forcing the next call to
-	/// `tip()` or `update_fee_rates()` to round-trip the backend. Useful
-	/// in tests that fabricate chain changes faster than the TTL so the
-	/// next observation is deterministic without sleeping.
+	/// Drops the cached block hashes, statuses and mempool ancestry.
+	fn clear_statuses(&self) {
+		self.block_ref_cache.clear();
+		self.tx_status_cache.clear();
+		self.outpoint_spent_cache.clear();
+		self.mempool_ancestor_cache.clear();
+	}
+
+	/// Drop the cached tip, statuses and fee-rate values, forcing the next
+	/// call to `tip()`, a status lookup or `update_fee_rates()` to round-trip
+	/// the backend. Useful in tests that fabricate chain changes faster than
+	/// the TTL so the next observation is deterministic without sleeping.
 	pub async fn invalidate_caches(&self) {
+		self.clear_statuses();
 		self.tip_cache.clear();
 		*self.fee_rates_fetched_at.write().await = None;
 	}
@@ -179,8 +206,11 @@ impl CachedChainSource {
 		TipWatcher::start_poll(self.clone(), poll_interval).await
 	}
 
+	/// The block at `height` in the current chain.
 	pub async fn block_ref(&self, height: BlockHeight) -> anyhow::Result<BlockRef> {
-		self.source.block_ref(height).await
+		self.block_ref_cache.get_or_fetch(height, |_| true, || {
+			self.source.block_ref(height)
+		}).await
 	}
 
 	pub async fn block(&self, hash: BlockHash) -> anyhow::Result<Option<Block>> {
@@ -190,7 +220,9 @@ impl CachedChainSource {
 	/// Retrieves basic CPFP ancestry information of the given transaction. Confirmed transactions
 	/// are ignored as they are not relevant to CPFP.
 	pub async fn mempool_ancestor_info(&self, txid: Txid) -> anyhow::Result<MempoolAncestorInfo> {
-		self.source.mempool_ancestor_info(txid).await
+		self.mempool_ancestor_cache.get_or_fetch(txid, |_| true, || {
+			self.source.mempool_ancestor_info(txid)
+		}).await
 	}
 
 	/// For each provided outpoint, fetches the ID of any confirmed or unconfirmed in which the
@@ -207,12 +239,19 @@ impl CachedChainSource {
 		self.source.txs_spending_inputs(outpoints, block_scan_start).await
 	}
 
+	/// Broadcasts `tx` and invalidates the cached statuses, whatever the outcome.
 	pub async fn broadcast_tx(&self, tx: &Transaction) -> anyhow::Result<()> {
-		self.source.broadcast_tx(tx).await
+		let res = self.source.broadcast_tx(tx).await;
+		self.clear_statuses();
+		res
 	}
 
+	/// Broadcasts `txs` as a package and invalidates the cached statuses, whatever the
+	/// outcome.
 	pub async fn broadcast_package(&self, txs: &[impl Borrow<Transaction>]) -> Result<(), BroadcastError> {
-		self.source.broadcast_package(txs).await
+		let res = self.source.broadcast_package(txs).await;
+		self.clear_statuses();
+		res
 	}
 
 	pub async fn get_tx(&self, txid: &Txid) -> anyhow::Result<Option<Transaction>> {
@@ -225,8 +264,23 @@ impl CachedChainSource {
 	}
 
 	/// Returns the status of the given transaction, including the block height if it is confirmed
+	///
+	/// The status can be up to 10 seconds old. [TxStatus::NotFound] is never served from the
+	/// cache, because another party can broadcast the transaction at any moment.
 	pub async fn tx_status(&self, txid: Txid) -> anyhow::Result<TxStatus> {
-		self.source.tx_status(txid).await
+		self.tx_status_cache.get_or_fetch(txid, is_cacheable_status, || {
+			self.source.tx_status(txid)
+		}).await
+	}
+
+	/// Returns the status of the given transaction from the backend, never from the cache.
+	///
+	/// Use this to check a status again after an earlier lookup, when the answer
+	/// decides an action that can not be undone. The answer replaces the cached status.
+	pub async fn refresh_tx_status(&self, txid: Txid) -> anyhow::Result<TxStatus> {
+		self.tx_status_cache.refresh(txid, is_cacheable_status, || {
+			self.source.tx_status(txid)
+		}).await
 	}
 
 	#[allow(unused)]
@@ -236,8 +290,13 @@ impl CachedChainSource {
 
 	/// Whether `outpoint` has been spent by a transaction that is confirmed. See
 	/// [ChainSource::outpoint_spent_confirmed].
+	///
+	/// A `false` answer can be up to 10 seconds old. A `true` answer is never served from the
+	/// cache, because a reorg can remove the spend.
 	pub async fn outpoint_spent_confirmed(&self, outpoint: OutPoint) -> anyhow::Result<bool> {
-		self.source.outpoint_spent_confirmed(outpoint).await
+		self.outpoint_spent_cache.get_or_fetch(outpoint, |spent| !*spent, || {
+			self.source.outpoint_spent_confirmed(outpoint)
+		}).await
 	}
 }
 
@@ -251,4 +310,10 @@ impl TipSource for CachedChainSource {
 		self.tip_cache.insert((), block_ref).await;
 		Ok(block_ref)
 	}
+}
+
+/// Whether the cache can keep `status`. A transaction that is not found can appear at any
+/// moment, so that answer is not kept.
+fn is_cacheable_status(status: &TxStatus) -> bool {
+	!matches!(status, TxStatus::NotFound)
 }

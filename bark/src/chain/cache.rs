@@ -41,8 +41,13 @@ impl<K: Eq + Hash + Clone, V: Clone> ChainQueryCache<K, V> {
 
 	/// Returns the valid answer for `key`, or runs `fetch` and stores its answer.
 	///
-	/// An answer is stored only if `fetch` succeeds.
-	pub async fn get_or_fetch<F, Fut, E>(&self, key: K, fetch: F) -> Result<V, E>
+	/// An answer is stored only if `fetch` succeeds and `cacheable` accepts it.
+	pub async fn get_or_fetch<F, Fut, E>(
+		&self,
+		key: K,
+		cacheable: impl FnOnce(&V) -> bool,
+		fetch: F,
+	) -> Result<V, E>
 	where
 		F: FnOnce() -> Fut,
 		Fut: Future<Output = Result<V, E>>,
@@ -56,11 +61,47 @@ impl<K: Eq + Hash + Clone, V: Clone> ChainQueryCache<K, V> {
 			}
 		}
 
+		Self::fetch_into(&mut entry, cacheable, fetch).await
+	}
+
+	/// Runs `fetch` even if a valid answer exists, and stores its answer.
+	///
+	/// Concurrent calls for `key` wait for this query and then receive its answer.
+	pub async fn refresh<F, Fut, E>(
+		&self,
+		key: K,
+		cacheable: impl FnOnce(&V) -> bool,
+		fetch: F,
+	) -> Result<V, E>
+	where
+		F: FnOnce() -> Fut,
+		Fut: Future<Output = Result<V, E>>,
+	{
+		let slot = self.slot(key);
+		let mut entry = slot.lock().await;
+		Self::fetch_into(&mut entry, cacheable, fetch).await
+	}
+
+	/// Runs `fetch` and stores its answer in `entry`, or empties `entry` if `cacheable`
+	/// rejects the answer.
+	async fn fetch_into<F, Fut, E>(
+		entry: &mut Option<Entry<V>>,
+		cacheable: impl FnOnce(&V) -> bool,
+		fetch: F,
+	) -> Result<V, E>
+	where
+		F: FnOnce() -> Fut,
+		Fut: Future<Output = Result<V, E>>,
+	{
 		let value = fetch().await?;
-		*entry = Some(Entry {
-			value: value.clone(),
-			fetched_at: Instant::now(),
-		});
+		*entry = if cacheable(&value) {
+			Some(Entry {
+				value: value.clone(),
+				fetched_at: Instant::now(),
+			})
+		} else {
+			None
+		};
 		Ok(value)
 	}
 

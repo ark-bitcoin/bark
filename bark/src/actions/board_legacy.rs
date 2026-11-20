@@ -271,7 +271,7 @@ async fn run_broadcast(
 		// A confirmed funding tx spends its own inputs, which reads as a conflict, and
 		// the probe above cannot rule that out when the chain source errors. Write the
 		// board off on a positive "absent" answer only.
-		FundingConflict::Fatal => match wallet.inner.chain.tx_status(funding_txid).await {
+		FundingConflict::Fatal => match wallet.inner.chain.refresh_tx_status(funding_txid).await {
 			Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)) => Ok(BroadcastOutcome::Seen),
 			Ok(TxStatus::NotFound) => Ok(BroadcastOutcome::Conflicted),
 			Err(_) => Ok(BroadcastOutcome::Waiting),

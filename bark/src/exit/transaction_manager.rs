@@ -550,8 +550,10 @@ impl ExitTransactionManager {
 			.map_err(|e| ExitError::TipRetrievalFailure { error: e.to_string() })
 	}
 
+	/// Fetches the status of `txid` from the chain. The manager keeps its own statuses, so
+	/// each fetch must bypass the cache of the chain source.
 	async fn get_tx_status(&self, txid: Txid) -> anyhow::Result<TxStatus, ExitError> {
-		self.chain_source.tx_status(txid).await
+		self.chain_source.refresh_tx_status(txid).await
 			.map_err(|e| ExitError::TransactionRetrievalFailure { txid, error: e.to_string() })
 	}
 
