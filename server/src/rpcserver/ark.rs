@@ -1160,6 +1160,7 @@ pub async fn run_rpc_server(srv: Arc<Server>) -> anyhow::Result<()> {
 	let routes = tonic::service::Routes::default()
 		.add_service(rpc::server::ArkServiceServer::from_arc(srv.clone()))
 		.add_service(rpc::server::MailboxServiceServer::from_arc(srv.clone()))
+		.add_service(rpc::server::BoardServiceServer::from_arc(srv.clone()))
 		.add_service(health_server);
 
 	tonic::transport::Server::builder()

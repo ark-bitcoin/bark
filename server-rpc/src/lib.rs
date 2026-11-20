@@ -66,6 +66,9 @@ pub mod protos {
 	pub mod mailbox_server {
 		tonic::include_proto!("mailbox_server");
 	}
+	pub mod board_server {
+		tonic::include_proto!("board_server");
+	}
 }
 
 pub use client::ServerConnection;
@@ -96,10 +99,15 @@ pub mod server {
 	pub use crate::protos::bark_server::nursery_admin_service_server::{NurseryAdminService, NurseryAdminServiceServer};
 	pub use crate::protos::intman::integration_service_server::{IntegrationService, IntegrationServiceServer};
 	pub use crate::protos::mailbox_server::mailbox_service_server::{MailboxService, MailboxServiceServer};
+	pub use crate::protos::board_server::board_service_server::{BoardService, BoardServiceServer};
 }
 
 pub mod mailbox {
 	pub use crate::protos::mailbox_server::mailbox_service_client::MailboxServiceClient;
+}
+
+pub mod board {
+	pub use crate::protos::board_server::board_service_client::BoardServiceClient;
 }
 
 
@@ -152,6 +160,11 @@ pub const MAX_NB_MAILBOX_ARKOOR_VTXOS: usize = 100;
 
 /// The maximum number of inputs of a board funding tx
 pub const MAX_NB_BOARD_FUNDING_INPUTS: usize = 100;
+
+/// The maximum size in bytes of a board cosign attestation.
+///
+/// The client returns the attestation unchanged and doesn't interpret it.
+pub const MAX_BOARD_COSIGN_ATTESTATION_SIZE: usize = 256;
 
 /// The maximum number of input VTXOs of one round participation, interactive
 /// or delegated. The wallet caps the scheduled refreshes it plans at this.
