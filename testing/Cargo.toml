@@ -82,8 +82,7 @@ bdk_wallet.workspace = true
 bdk_bitcoind_rpc.workspace = true
 log.workspace = true
 env_logger.workspace = true
-chrono.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = [ "tz-system", "tzdb-zoneinfo" ] }
 rand.workspace = true
 tokio = { workspace = true, features = [ "process" ] }
 tokio-stream.workspace = true

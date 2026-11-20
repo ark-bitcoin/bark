@@ -702,9 +702,9 @@ async fn execute_command(command: Command, config: &Configuration) -> anyhow::Re
 		Command::Watch => {
 			// Only notifications from now on, like the in-process watch. The
 			// `since` bound is exclusive, so none is printed twice.
-			let mut since = chrono::Utc::now();
+			let mut since = jiff::Timestamp::now();
 			loop {
-				let resp = notifications_api::wait_notification(config, Some(since.fixed_offset()))
+				let resp = notifications_api::wait_notification(config, Some(since.to_string()))
 					.await.rest()?;
 				for notification in &resp.notifications {
 					output_json(notification);

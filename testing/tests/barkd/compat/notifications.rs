@@ -6,7 +6,6 @@ use ark_testing::daemon::barkd::{Barkd, BarkdChainSource};
 use ark_testing::util::FutureExt;
 use bark_json::movements::PaymentMethod;
 use bark_json::notifications::WalletNotification;
-use chrono::Utc;
 use futures::StreamExt;
 
 /// Verify that barkd pushes a `MovementCreated` notification over its
@@ -67,7 +66,7 @@ async fn barkd_long_polls_notification_on_arkoor_received() {
 	assert!(resp.last_pushed_at.is_none(), "there is no notification in the buffer yet");
 
 	// Calling wait before any notifications are pushed should return an empty response
-	let now = Utc::now();
+	let now = jiff::Timestamp::now();
 	let resp = receiver.wait_notification(Some(now)).await;
 	assert!(resp.notifications.is_empty(), "should not have received any notifications yet");
 	assert_eq!(resp.last_pushed_at, Some(now),

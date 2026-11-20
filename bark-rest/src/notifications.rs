@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bark::{Wallet, WalletNotification};
-use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use parking_lot::Mutex;
 use tokio::sync::RwLock;
@@ -15,7 +14,7 @@ const NOTIFICATION_BUFFER_TTL_SECONDS: u64 = 600;
 
 #[derive(Clone)]
 struct NotificationBuffer {
-	inner: Arc<RwLock<BTreeMap<DateTime<Utc>, Vec<WalletNotification>>>>,
+	inner: Arc<RwLock<BTreeMap<jiff::Timestamp, Vec<WalletNotification>>>>,
 	notify: Arc<tokio::sync::Notify>,
 }
 
@@ -24,20 +23,20 @@ impl NotificationBuffer {
 		Self { inner: Arc::new(RwLock::new(BTreeMap::new())), notify: Arc::new(tokio::sync::Notify::new()) }
 	}
 
-	async fn push(&self, timestamp: DateTime<Utc>, notification: WalletNotification) {
+	async fn push(&self, timestamp: jiff::Timestamp, notification: WalletNotification) {
 		let mut lock = self.inner.write().await;
 		lock.entry(timestamp).or_insert_with(Vec::new).push(notification);
 		self.notify.notify_waiters();
 	}
 
 	/// Purge notifications older than the given timestamp
-	 async fn purge(&self, timestamp: DateTime<Utc>) {
+	 async fn purge(&self, timestamp: jiff::Timestamp) {
 		let mut lock = self.inner.write().await;
 		lock.retain(|t, _| *t > timestamp);
 	}
 
-	async fn get_since(&self, since: Option<DateTime<Utc>>)
-		-> Option<(DateTime<Utc>, Vec<WalletNotification>)>
+	async fn get_since(&self, since: Option<jiff::Timestamp>)
+		-> Option<(jiff::Timestamp, Vec<WalletNotification>)>
 	{
 		let lock = self.inner.read().await;
 		let notifications = match since {
@@ -77,7 +76,7 @@ impl NotificationManagerProcess {
 				tokio::select! {
 					notification = stream.next() => {
 						if let Some(notification) = notification {
-							let now = Utc::now();
+							let now = jiff::Timestamp::now();
 
 							let expiration_bound = now - Duration::from_secs(NOTIFICATION_BUFFER_TTL_SECONDS);
 							buffer.purge(expiration_bound).await;
@@ -142,7 +141,7 @@ impl NotificationManager {
 		Ok(())
 	}
 
-	pub(crate) async fn wait_notifications(&self, since: Option<DateTime<Utc>>) -> Option<(DateTime<Utc>, Vec<WalletNotification>)> {
+	pub(crate) async fn wait_notifications(&self, since: Option<jiff::Timestamp>) -> Option<(jiff::Timestamp, Vec<WalletNotification>)> {
 		if let Some(notifications) = self.0.buffer.get_since(since).await {
 			return Some(notifications);
 		}
