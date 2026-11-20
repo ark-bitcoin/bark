@@ -7,7 +7,7 @@
 //! first point funds become committed (broadcast) and owns the durable part of
 //! the lifecycle: broadcast -> confirm -> register, plus the near-expiry exit
 //! salvage path. Identity (the funding tx, `id`, `vtxo_id`, `amount`,
-//! `movement_id`) lives on [`Board`] as top-level fields; the mutable bit is the
+//! `movement_id`) lives on [`BoardLegacy`] as top-level fields; the mutable bit is the
 //! [`Progress`] enum.
 
 use anyhow::Context;
@@ -43,7 +43,7 @@ pub(crate) fn psbt_is_finalized(psbt: &Psbt) -> bool {
 /// on-chain wallet, which isn't available inside `advance`. It sits in `funding_tx`
 /// or `funding_psbt`, exactly one of which is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Board {
+pub struct BoardLegacy {
 	// Immutable state:
 	pub id: WalletActionId,
 	/// The funding transaction of a board checkpointed before `funding_psbt`
@@ -69,13 +69,13 @@ pub struct Board {
 	pub progress: Progress,
 }
 
-impl Board {
+impl BoardLegacy {
 	pub fn id(&self) -> WalletActionId {
 		self.id.clone()
 	}
 
 	/// The funding transaction, signed or not. For inspection only; broadcasting
-	/// goes through [Board::to_broadcast].
+	/// goes through [BoardLegacy::to_broadcast].
 	pub fn funding(&self) -> anyhow::Result<&Transaction> {
 		self.funding_tx.as_ref()
 			.or(self.funding_psbt.as_ref().map(|psbt| &psbt.unsigned_tx))
@@ -89,7 +89,7 @@ impl Board {
 	}
 
 	/// The funding transaction, but only if we hold the signatures for it. The only
-	/// route from a [Board] to the chain source.
+	/// route from a [BoardLegacy] to the chain source.
 	pub fn to_broadcast(&self) -> anyhow::Result<Option<Transaction>> {
 		if let Some(tx) = &self.funding_tx {
 			return Ok(Some(tx.clone()));
@@ -141,11 +141,11 @@ pub(crate) fn board_action_id(utxo: OutPoint) -> WalletActionId {
 
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-impl WalletAction for Board {
-	fn id(&self) -> WalletActionId { Board::id(self) }
+impl WalletAction for BoardLegacy {
+	fn id(&self) -> WalletActionId { BoardLegacy::id(self) }
 
 	fn from_checkpoint(checkpoint: WalletActionCheckpoint) -> Option<Self> {
-		checkpoint.into_board()
+		checkpoint.into_board_legacy()
 	}
 
 	async fn advance(self, wallet: &Wallet) -> Result<Advance<Self>, AdvanceError> {
@@ -154,7 +154,7 @@ impl WalletAction for Board {
 				match run_broadcast(wallet, &self, signed_vtxo).await? {
 					BroadcastOutcome::Seen => {
 						record_funding_tx(wallet, &self).await;
-						Ok(Advance::Next(Board {
+						Ok(Advance::Next(BoardLegacy {
 							progress: Progress::Confirming { last_park_error: None },
 							..self
 						}))
@@ -194,7 +194,7 @@ impl WalletAction for Board {
 			},
 		};
 		Advance::Park {
-			state: Board { progress, ..self },
+			state: BoardLegacy { progress, ..self },
 			wake_after: None,
 			error: Some(error),
 		}
@@ -205,7 +205,7 @@ impl WalletAction for Board {
 /// like `OnchainWallet::drain` does for its own spends: a sync can lag the
 /// mempool, and until one sees the spend the wallet would hand the funding
 /// inputs to the next transaction.
-async fn record_funding_tx(wallet: &Wallet, board: &Board) {
+async fn record_funding_tx(wallet: &Wallet, board: &BoardLegacy) {
 	let Some(onchain) = wallet.inner.onchain.as_ref() else { return };
 	match board.to_broadcast() {
 		Ok(Some(tx)) => {
@@ -236,7 +236,7 @@ enum BroadcastOutcome {
 #[allow(deprecated)]
 async fn run_broadcast(
 	wallet: &Wallet,
-	board: &Board,
+	board: &BoardLegacy,
 	signed_vtxo: &Vtxo<Full>,
 ) -> Result<BroadcastOutcome, AdvanceError> {
 	// The server doesn't know this vtxo until `register_board`, so skip the
@@ -293,7 +293,7 @@ async fn run_broadcast(
 /// tx dropped (or fail the board if it was double-spent), register once
 /// sufficiently confirmed, and kick off an exit near expiry (keeping the board
 /// around so registration can still win while the exit is abortable).
-async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, AdvanceError> {
+async fn run_confirm(wallet: &Wallet, board: BoardLegacy) -> Result<Advance<BoardLegacy>, AdvanceError> {
 	let (_, ark_info) = wallet.require_server().await.retry()?;
 	let current_height = wallet.inner.chain.tip().await.retry()?;
 	let required = BlockDelta::new(ark_info.required_board_confirmations as u16);
@@ -336,7 +336,7 @@ async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, Ad
 				// drive.
 				FundingConflict::Undecided(reason) => {
 					return Ok(Advance::Park {
-						state: Board {
+						state: BoardLegacy {
 							progress: Progress::Confirming {
 								last_park_error: Some(reason),
 							},
@@ -390,7 +390,7 @@ async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, Ad
 	}
 
 	Ok(Advance::Park {
-		state: Board { progress: Progress::Confirming { last_park_error }, ..board },
+		state: BoardLegacy { progress: Progress::Confirming { last_park_error }, ..board },
 		wake_after: None,
 		error: None,
 	})
@@ -400,7 +400,7 @@ async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, Ad
 /// movement. All steps are idempotent: the server tolerates an already-registered
 /// board and the state update is gated on the unspent states.
 #[allow(deprecated)]
-async fn run_register(wallet: &Wallet, board: &Board) -> anyhow::Result<()> {
+async fn run_register(wallet: &Wallet, board: &BoardLegacy) -> anyhow::Result<()> {
 	let (mut srv, _) = wallet.require_server().await?;
 
 	// Get the full vtxo (including the genesis chain) since we send the
@@ -467,7 +467,7 @@ enum FundingConflict {
 /// nothing about the funding tx itself.
 async fn funding_conflict(
 	wallet: &Wallet,
-	board: &Board,
+	board: &BoardLegacy,
 ) -> Result<FundingConflict, AdvanceError> {
 	for input in &board.funding().abort()?.input {
 		let parent = input.previous_output.txid;
@@ -553,8 +553,8 @@ mod test {
 		psbt
 	}
 
-	fn board(funding_tx: Option<Transaction>, funding_psbt: Option<Psbt>) -> Board {
-		Board {
+	fn board(funding_tx: Option<Transaction>, funding_psbt: Option<Psbt>) -> BoardLegacy {
+		BoardLegacy {
 			id: "board.test.0".to_string(),
 			funding_tx,
 			funding_psbt,
@@ -605,7 +605,7 @@ mod test {
 			"movement_id": 7,
 			"progress": { "Confirming": { "last_park_error": null } },
 		});
-		let board: Board = serde_json::from_value(legacy).unwrap();
+		let board: BoardLegacy = serde_json::from_value(legacy).unwrap();
 		assert_eq!(board.funding_tx.as_ref(), Some(&tx));
 		assert_eq!(board.funding_psbt, None);
 		assert_eq!(board.to_broadcast().unwrap(), Some(tx));
@@ -619,7 +619,7 @@ mod test {
 		assert_eq!(json["funding_psbt"], psbt.serialize_hex());
 		assert!(json.get("funding_tx").is_none(), "funding_tx is never written: {json}");
 
-		let board: Board = serde_json::from_value(json).unwrap();
+		let board: BoardLegacy = serde_json::from_value(json).unwrap();
 		assert_eq!(board.funding_psbt, Some(psbt));
 		assert_eq!(board.funding_tx, None);
 	}
@@ -642,14 +642,14 @@ mod test {
 		}
 
 		let tx = finalized_psbt().extract_tx().unwrap();
-		let v1: Board = serde_json::from_value(
+		let v1: BoardLegacy = serde_json::from_value(
 			payload("funding_tx", consensus::encode::serialize_hex(&tx)),
 		).expect("a funding_tx checkpoint must still deserialise");
 		assert_eq!(v1.funding_tx, Some(tx.clone()));
 		assert_eq!(v1.funding_psbt, None);
 
 		let psbt = psbt();
-		let v2: Board = serde_json::from_value(
+		let v2: BoardLegacy = serde_json::from_value(
 			payload("funding_psbt", psbt.serialize_hex()),
 		).expect("a funding_psbt checkpoint must deserialise");
 		assert_eq!(v2.funding_psbt, Some(psbt));
@@ -670,8 +670,8 @@ mod test {
 /// closed.
 async fn fail_dead_board(
 	wallet: &Wallet,
-	board: &Board,
-) -> Result<Advance<Board>, AdvanceError> {
+	board: &BoardLegacy,
+) -> Result<Advance<BoardLegacy>, AdvanceError> {
 	warn!("Board {} funding input was spent by a confirmed conflicting tx, \
 		failing the board", board.id);
 	wallet.inner.db.update_vtxo_state_checked(

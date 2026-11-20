@@ -91,7 +91,7 @@ mod test {
 	use ark::VtxoId;
 
 	use crate::actions::WalletActionCheckpoint;
-	use crate::actions::board::Progress;
+	use crate::actions::board_legacy::Progress;
 	use crate::persist::sqlite::migrations::MigrationContext;
 
 	use bitcoin::consensus::encode::serialize_hex;
@@ -161,7 +161,7 @@ mod test {
 			params![id], |row| row.get(0),
 		).unwrap();
 		let cp: WalletActionCheckpoint = serde_json::from_slice(&payload).unwrap();
-		let board = cp.into_board().expect("checkpoint is a board");
+		let board = cp.into_board_legacy().expect("checkpoint is a board");
 		assert_eq!(board.id, id);
 		assert_eq!(board.vtxo_id, vtxo_id);
 		assert_eq!(board.movement_id.0, 7);

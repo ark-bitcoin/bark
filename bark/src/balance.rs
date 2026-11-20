@@ -194,7 +194,7 @@ impl Wallet {
 				WalletActionCheckpoint::ArkoorSend(a) => {
 					balance.pending_arkoor_send += held_by(a, &vtxos, &mut counted);
 				},
-				WalletActionCheckpoint::Board(a) => {
+				WalletActionCheckpoint::BoardLegacy(a) => {
 					balance.pending_board += held_by(a, &vtxos, &mut counted);
 				},
 				WalletActionCheckpoint::Offboard(a) => {

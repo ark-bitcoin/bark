@@ -13,7 +13,7 @@ use server_rpc::{protos, MAX_NB_BOARD_FUNDING_INPUTS};
 
 use crate::{Wallet, WalletVtxo};
 use crate::actions::DriveMode;
-use crate::actions::board::{Board, Progress, board_action_id};
+use crate::actions::board_legacy::{BoardLegacy, Progress, board_action_id};
 use crate::movement::update::MovementUpdate;
 use crate::persist::models::PendingBoard;
 use crate::subsystem::{BoardMovement, Subsystem};
@@ -250,10 +250,10 @@ impl Wallet {
 	}
 
 	/// Returns every in-progress board checkpoint.
-	pub(crate) async fn boards_in_progress(&self) -> anyhow::Result<Vec<Board>> {
+	pub(crate) async fn boards_in_progress(&self) -> anyhow::Result<Vec<BoardLegacy>> {
 		Ok(self.inner.db.get_all_wallet_action_checkpoints().await?
 			.into_iter()
-			.filter_map(|cp| cp.into_board())
+			.filter_map(|cp| cp.into_board_legacy())
 			.collect())
 	}
 
@@ -311,7 +311,7 @@ impl Wallet {
 		info!("Syncing {} pending boards", pending.len());
 		for board in pending {
 			let id = board.id();
-			if let Err(e) = self.drive_action::<Board>(&id, DriveMode::UntilParkOrDone).await {
+			if let Err(e) = self.drive_action::<BoardLegacy>(&id, DriveMode::UntilParkOrDone).await {
 				warn!("Failed to sync board {}: {:#}", id, e);
 			}
 		}
@@ -449,7 +449,7 @@ impl Wallet {
 		// send start here too. `funding_tx` is never written: it exists to read
 		// checkpoints from before `funding_psbt`, which a bark that predates it cannot
 		// read in turn.
-		let board = Board {
+		let board = BoardLegacy {
 			id: board_action_id(utxo),
 			funding_tx: None,
 			funding_psbt: Some(board_psbt),
@@ -469,7 +469,7 @@ impl Wallet {
 		// Persist the checkpoint before any vtxo lock so a crash between here and
 		// `drive_checkpoint` leaves something to resume (the action stores the
 		// vtxo and broadcasts), rather than an orphaned lock.
-		let mut checkpoint = self.try_lock_action::<Board>(&board.id).await?
+		let mut checkpoint = self.try_lock_action::<BoardLegacy>(&board.id).await?
 			.context("board already in progress")?;
 		checkpoint.create(self, board).await?;
 
