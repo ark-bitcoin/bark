@@ -47,6 +47,7 @@ async fn test_round_refresh() {
 	wallet.board_amount(Amount::from_sat(90_000)).await
 		.expect("failed to board");
 	generate_blocks(BOARD_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_boards().await.expect("failed to sync boards");
 
 	let before = wallet.balance().await.expect("failed to get balance");

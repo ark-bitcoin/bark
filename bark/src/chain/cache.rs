@@ -194,3 +194,128 @@ impl<V: Clone> InfallibleChainQueryCache<V> {
 		self.cache.clear();
 	}
 }
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	fn counting_fetch(
+		calls: &AtomicUsize,
+		value: u32,
+	) -> impl Future<Output = Result<u32, ()>> + '_ {
+		calls.fetch_add(1, Ordering::SeqCst);
+		async move { Ok(value) }
+	}
+
+	#[tokio::test]
+	async fn serves_cached_answer() {
+		let cache = ChainQueryCache::<u32, u32>::new(Duration::from_secs(60));
+		let calls = AtomicUsize::new(0);
+
+		for _ in 0..3 {
+			let v = cache.get_or_fetch(1, |_| true, || counting_fetch(&calls, 7)).await;
+			assert_eq!(v, Ok(7));
+		}
+		assert_eq!(calls.load(Ordering::SeqCst), 1);
+	}
+
+	#[tokio::test]
+	async fn answer_of_query_started_before_clear_is_not_served() {
+		let cache = ChainQueryCache::<u32, u32>::new(Duration::from_secs(60));
+
+		let v = cache.get_or_fetch(1, |_| true, || async {
+			cache.clear();
+			Ok::<_, ()>(1)
+		}).await;
+		assert_eq!(v, Ok(1));
+
+		let v = cache.get_or_fetch(1, |_| true, || async { Ok::<_, ()>(2) }).await;
+		assert_eq!(v, Ok(2));
+	}
+
+	#[tokio::test]
+	async fn rejected_and_failed_answers_are_not_stored() {
+		let cache = ChainQueryCache::<u32, Option<u32>>::new(Duration::from_secs(60));
+
+		let v = cache.get_or_fetch(1, |v| v.is_some(), || async { Ok::<_, ()>(None) }).await;
+		assert_eq!(v, Ok(None));
+		let v = cache.get_or_fetch(1, |v| v.is_some(), || async { Err::<Option<u32>, _>(()) }).await;
+		assert_eq!(v, Err(()));
+		let v = cache.get_or_fetch(1, |v| v.is_some(), || async { Ok::<_, ()>(Some(3)) }).await;
+		assert_eq!(v, Ok(Some(3)));
+		let v = cache.get_or_fetch(1, |v| v.is_some(), || async { Ok::<_, ()>(Some(4)) }).await;
+		assert_eq!(v, Ok(Some(3)));
+	}
+
+	#[tokio::test]
+	async fn refresh_replaces_a_valid_answer() {
+		let cache = ChainQueryCache::<u32, Option<u32>>::new(Duration::from_secs(60));
+		let cacheable = |v: &Option<u32>| v.is_some();
+
+		cache.get_or_fetch(1, cacheable, || async { Ok::<_, ()>(Some(1)) }).await.unwrap();
+		let v = cache.refresh(1, cacheable, || async { Ok::<_, ()>(Some(2)) }).await;
+		assert_eq!(v, Ok(Some(2)));
+		let v = cache.get_or_fetch(1, cacheable, || async { Ok::<_, ()>(Some(3)) }).await;
+		assert_eq!(v, Ok(Some(2)));
+
+		// A rejected answer must not leave the older answer in place.
+		let v = cache.refresh(1, cacheable, || async { Ok::<_, ()>(None) }).await;
+		assert_eq!(v, Ok(None));
+		let v = cache.get_or_fetch(1, cacheable, || async { Ok::<_, ()>(Some(4)) }).await;
+		assert_eq!(v, Ok(Some(4)));
+	}
+
+	#[tokio::test]
+	async fn concurrent_calls_share_one_query() {
+		let cache = ChainQueryCache::<u32, u32>::new(Duration::from_secs(60));
+		let calls = AtomicUsize::new(0);
+
+		let queries = (0..16).map(|_| {
+			cache.get_or_fetch(1, |_| true, || async {
+				calls.fetch_add(1, Ordering::SeqCst);
+				// Let the other calls reach the cache while this query runs.
+				for _ in 0..10 {
+					tokio::task::yield_now().await;
+				}
+				Ok::<_, ()>(5)
+			})
+		});
+		for answer in futures::future::join_all(queries).await {
+			assert_eq!(answer, Ok(5));
+		}
+		assert_eq!(calls.load(Ordering::SeqCst), 1);
+	}
+
+	#[tokio::test]
+	async fn infallible_cache_keeps_last_value() {
+		let cache = InfallibleChainQueryCache::new(Duration::from_secs(60), 0u32);
+		let calls = AtomicUsize::new(0);
+		assert_eq!(cache.get(), 0);
+
+		// A failed refresh keeps the value or sets the fallback, and is not cached.
+		let v = cache.refresh(None, || async { Err::<u32, _>(()) }).await;
+		assert_eq!(v, Err(()));
+		assert_eq!(cache.get(), 0);
+		let v = cache.refresh(Some(1), || async { Err::<u32, _>(()) }).await;
+		assert_eq!(v, Err(()));
+		assert_eq!(cache.get(), 1);
+
+		for _ in 0..2 {
+			let v = cache.refresh(Some(1), || counting_fetch(&calls, 7)).await;
+			assert_eq!(v, Ok(7));
+		}
+		assert_eq!(calls.load(Ordering::SeqCst), 1);
+		assert_eq!(cache.get(), 7);
+
+		// After a clear, the next refresh queries again. Until it succeeds, get() keeps the value.
+		cache.clear();
+		let v = cache.refresh(None, || async { Err::<u32, _>(()) }).await;
+		assert_eq!(v, Err(()));
+		assert_eq!(cache.get(), 7);
+		let v = cache.refresh(None, || counting_fetch(&calls, 8)).await;
+		assert_eq!(v, Ok(8));
+		assert_eq!(calls.load(Ordering::SeqCst), 2);
+	}
+}

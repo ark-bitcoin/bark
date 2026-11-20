@@ -126,8 +126,9 @@ async fn chain_source_block_ref() {
 			.expect("Block Ref should be valid");
 	}
 
-	// Ensure network problems result in errors
+	// Ensure network problems result in errors once the cache is cleared.
 	drop(ctx);
+	chain_source.invalidate_caches().await;
 	chain_source.block_ref(start_height).await
 		.expect_err("We shouldn't be able to retrieve data");
 }
@@ -290,9 +291,10 @@ async fn chain_source_get_tx() {
 		})),
 	}
 
-	// Ensure network problems result in errors
+	// Ensure network problems result in errors. A found transaction stays in the cache, so
+	// query one that was not found.
 	drop(ctx);
-	chain_source.get_tx(&pending).await
+	chain_source.get_tx(&Hash::from_engine(HashEngine::default())).await
 		.expect_err("We shouldn't be able to retrieve data");
 }
 
@@ -314,8 +316,10 @@ async fn chain_source_tx_confirmed() {
 		.expect("Unconfirmed transactions are valid");
 	assert!(matches!(pending_result, None));
 
-	// Ensure confirmed transactions are returned
+	// Ensure confirmed transactions are returned. The cache still holds the mempool
+	// status, so clear it.
 	ctx.generate_blocks(1).await;
+	chain_source.invalidate_caches().await;
 	let confirmed_result = chain_source.tx_confirmed(pending).await
 		.expect("Confirmed transactions are valid");
 	match confirmed_result {
@@ -323,8 +327,9 @@ async fn chain_source_tx_confirmed() {
 		None => panic!("Transaction should be confirmed"),
 	}
 
-	// Ensure network problems result in errors
+	// Ensure network problems result in errors once the cache is cleared.
 	drop(ctx);
+	chain_source.invalidate_caches().await;
 	chain_source.tx_confirmed(pending).await
 		.expect_err("We shouldn't be able to retrieve data");
 }
@@ -347,8 +352,10 @@ async fn chain_source_tx_status() {
 		.expect("Unconfirmed transactions are valid");
 	assert!(matches!(pending_result, TxStatus::Mempool));
 
-	// Ensure confirmed transactions are returned
+	// Ensure confirmed transactions are returned. The cache still holds the mempool
+	// status, so clear it.
 	ctx.generate_blocks(1).await;
+	chain_source.invalidate_caches().await;
 	let confirmed_result = chain_source.tx_status(pending).await
 		.expect("Confirmed transactions are valid");
 	match confirmed_result {
@@ -358,8 +365,9 @@ async fn chain_source_tx_status() {
 		_ => panic!("Transaction should be confirmed"),
 	}
 
-	// Ensure network problems result in errors
+	// Ensure network problems result in errors once the cache is cleared.
 	drop(ctx);
+	chain_source.invalidate_caches().await;
 	chain_source.tx_status(pending).await
 		.expect_err("We shouldn't be able to retrieve data");
 }

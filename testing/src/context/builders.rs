@@ -674,6 +674,7 @@ impl<'a> BarkSdkBuilder<'a> {
 				self.ctx.await_transaction(board.funding_tx.compute_txid()).await;
 			}
 			self.ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+			wallet.chain().invalidate_caches().await;
 			wallet.sync_pending_boards().await?;
 		} else if !self.board_amounts.is_empty() {
 			self.ctx.try_board(&wallet, &self.board_amounts).await?;

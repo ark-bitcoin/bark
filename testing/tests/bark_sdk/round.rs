@@ -187,6 +187,7 @@ async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 
 	// Age both vtxos so they are due for refresh.
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
+	wallet.chain().invalidate_caches().await;
 
 	// `maintenance_refresh` blocks until the round it joins finishes, so trigger a round
 	// alongside it (after a short delay so it subscribes first). It should submit
@@ -207,6 +208,8 @@ async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 	// wait for the output to actually appear — `good` disappearing alone is too early, the
 	// round tx may not have confirmed yet.
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
+
 	let mut refreshed = false;
 	for _ in 0..30 {
 		wallet.sync().await;
@@ -217,6 +220,8 @@ async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 			break;
 		}
 		ctx.generate_blocks(1).await;
+		wallet.chain().invalidate_caches().await;
+
 		tokio::time::sleep(Duration::from_millis(200)).await;
 	}
 
@@ -546,6 +551,8 @@ async fn scheduled_delegated_refresh_refuses_unexitable_replacements() {
 	// [delegated_refresh_completes_with_expired_inputs].
 	let tip = srv.bitcoind().get_block_count().await as u32;
 	ctx.generate_blocks(input_expiry.to_u32() - 1 - tip).await;
+	wallet.chain().invalidate_caches().await;
+
 	let tip = srv.bitcoind().get_block_count().await as u32;
 	assert!(input_expiry.to_u32() > tip,
 		"the input must still be unexpired for the exit margin check to apply, \
@@ -626,6 +633,7 @@ async fn delegated_refresh_rechecks_exit_room_after_failed_forfeit_nonces() {
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 
 	// The replacements still leave room for an exit here, so this sync gets
 	// as far as asking for the forfeit nonces.
@@ -636,6 +644,8 @@ async fn delegated_refresh_rechecks_exit_room_after_failed_forfeit_nonces() {
 	// replacements no longer leave room for an exit.
 	let tip = srv.bitcoind().get_block_count().await as u32;
 	ctx.generate_blocks(input_expiry.to_u32() - 1 - tip).await;
+	wallet.chain().invalidate_caches().await;
+
 	proxy.armed.store(false, Ordering::SeqCst);
 	wallet.sync_pending_rounds().await.expect("sync pending rounds");
 
@@ -696,6 +706,8 @@ async fn delegated_refresh_completes_with_expired_inputs() {
 	// pass their expiry height. The input was created before the round, so
 	// clearing the replacements' expiry clears the input's too.
 	ctx.generate_blocks(ROUND_CONFIRMATIONS + VTXO_LIFETIME as u32).await;
+	wallet.chain().invalidate_caches().await;
+
 	let tip = srv.bitcoind().get_block_count().await as u32;
 	assert!(input_expiry.to_u32() <= tip,
 		"the input should be expired by now, expires at {input_expiry} (tip {tip})",
@@ -814,6 +826,7 @@ async fn delegated_refresh_keeps_forfeited_round_when_server_withholds_preimage(
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 
 	proxy.armed.store(true, Ordering::SeqCst);
 
@@ -902,6 +915,8 @@ async fn maintenance_refresh_delegated_errors_when_all_inputs_unspendable() {
 
 	// Age both vtxos so they are due for refresh, then poison the whole batch.
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
+	wallet.chain().invalidate_caches().await;
+
 	*bad.lock().unwrap() = Some(vtxos.iter().map(|v| v.id()).collect());
 
 	// The batch is submitted, every input is rejected and excluded, and the loop
@@ -926,6 +941,8 @@ async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 	).await;
 
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
+	wallet.chain().invalidate_caches().await;
+
 	let res = wallet.maintenance_refresh().await
 		.expect("delegated maintenance should schedule a refresh, dropping the rejected input");
 	assert!(matches!(res, Some(MaintenanceRefresh::Delegated(_))), "{res:?}");
@@ -934,6 +951,8 @@ async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 	// Confirm the round and sync until the refresh settles: `good` is forfeited and replaced
 	// by the round output (back to two spendable vtxos), while `bad` is left untouched.
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
+
 	let mut refreshed = false;
 	for _ in 0..100 {
 		wallet.sync().await;
@@ -944,6 +963,8 @@ async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 			break;
 		}
 		ctx.generate_blocks(1).await;
+		wallet.chain().invalidate_caches().await;
+
 		tokio::time::sleep(Duration::from_millis(200)).await;
 	}
 

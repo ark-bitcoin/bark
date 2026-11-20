@@ -125,6 +125,7 @@ async fn watchman_sweeps_funding_tx_during_exit() {
 	// Progressing repeatedly without new blocks keeps it one deep while the exit reaches the
 	// state that does the checking, so this can't pass by never getting that far.
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	let mut shallow = None;
 	for _ in 0..3 {
 		wallet.sync_onchain().await.expect("onchain sync");

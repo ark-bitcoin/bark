@@ -50,6 +50,7 @@ async fn test_daemon_processes_incoming_arkoor() {
 	sender.board_amount(Amount::from_sat(90_000)).await
 		.expect("failed to board");
 	generate_blocks(BOARD_CONFIRMATIONS).await;
+	sender.chain().invalidate_caches().await;
 	sender.sync_pending_boards().await.expect("failed to sync boards");
 
 	// -- Receiver: open with the daemon running in the browser --

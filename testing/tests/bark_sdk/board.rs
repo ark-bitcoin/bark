@@ -145,6 +145,7 @@ async fn board_psbt_legacy_funding_address() {
 	wallet.board_psbt(psbt, &funding).await.expect("board a legacy funding address");
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 	let generation = refresh_generation(&wallet);
 	wallet.sync_pending_boards().await.unwrap();
 	assert_eq!(wallet.balance().await.unwrap().spendable, sat(90_000));
@@ -177,6 +178,7 @@ async fn board_with_expiry_and_external_funding() {
 
 	// One confirmation short: the board stays locked.
 	ctx.generate_blocks(BOARD_CONFIRMATIONS.checked_sub(1).unwrap()).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_boards().await.unwrap();
 	let vtxo = wallet.get_vtxo_by_id(board.vtxos[0]).await.unwrap();
 	assert!(matches!(vtxo.state, VtxoState::Locked { .. }));
@@ -184,6 +186,7 @@ async fn board_with_expiry_and_external_funding() {
 
 	// The board becomes spendable once confirmed and registered.
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_boards().await.unwrap();
 	let vtxo = wallet.get_vtxo_by_id(board.vtxos[0]).await.unwrap();
 	assert!(matches!(vtxo.state, VtxoState::Spendable));
@@ -206,6 +209,7 @@ async fn board_with_expiry_and_external_funding() {
 	assert_eq!(vtxo.expiry_height(), funding.expiry_height());
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_boards().await.unwrap();
 	assert_eq!(wallet.balance().await.unwrap().spendable, sat(250_000));
 }
@@ -230,6 +234,7 @@ async fn board_psbt_rejects_nearly_expired_funding_address() {
 	let psbt = funding_psbt(&wallet, &funding, sat(90_000)).await;
 
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 
 	let err = wallet.board_psbt(psbt, &funding).await.unwrap_err();
 	assert!(format!("{err:#}").contains("use a new funding address"), "unexpected error: {err:#}");
@@ -274,6 +279,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 			serde_json::json!([bitcoin::consensus::encode::serialize_hex(&conflict_tx)]),
 		]).expect("failed to mine the conflicting tx");
 		ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+		wallet.chain().invalidate_caches().await;
 
 		wallet.sync_pending_boards().await.unwrap();
 
@@ -281,6 +287,8 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert_eq!(wallet.pending_boards().await.unwrap().len(), 1);
 		let tip = wallet.chain().tip().await.unwrap();
 		ctx.generate_blocks(expiry.to_u32().checked_sub(tip.to_u32()).unwrap()).await;
+		wallet.chain().invalidate_caches().await;
+
 		wallet.sync_pending_boards().await.unwrap();
 
 		let balance = wallet.balance().await.unwrap();
@@ -461,6 +469,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		// Drive the board repeatedly while the other party stays silent.
 		for _ in 0..3 {
 			ctx.generate_blocks(1).await;
+			wallet.chain().invalidate_caches().await;
 			let _ = wallet.sync_pending_boards().await;
 		}
 		assert!(!in_mempool(&ctx, txid), "no drive may broadcast it either");
@@ -511,6 +520,8 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		wallet.board_psbt(psbt, &funding).await.unwrap();
 
 		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
+		wallet.chain().invalidate_caches().await;
+
 		wallet.sync_pending_boards().await.unwrap();
 
 		assert!(wallet.pending_boards().await.unwrap().is_empty());
@@ -573,6 +584,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert_eq!(wallet.balance().await.unwrap().pending_board, sat(120_000));
 
 		ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+		wallet.chain().invalidate_caches().await;
 		wallet.sync_pending_boards().await.unwrap();
 
 		let balance = wallet.balance().await.unwrap();
@@ -620,6 +632,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert_ne!(conflict.compute_txid(), board_txid);
 		ctx.bitcoind().sync_client().send_raw_transaction(&conflict).unwrap();
 		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
+		wallet.chain().invalidate_caches().await;
 
 		wallet.sync_pending_boards().await.unwrap();
 
@@ -662,9 +675,11 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		// Confirm the conflict before the board is ever pushed.
 		ctx.bitcoind().sync_client().send_raw_transaction(&conflict).unwrap();
 		ctx.generate_blocks(1).await;
+		wallet.chain().invalidate_caches().await;
 
 		wallet.board_psbt(psbt, &funding).await.unwrap();
 		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
+		wallet.chain().invalidate_caches().await;
 		wallet.sync_pending_boards().await.unwrap();
 
 		assert_eq!(

@@ -218,6 +218,7 @@ async fn offboard_rejects_unsigned_finish_response() {
 	// offboard settles like any other.
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 	assert_eq!(offboard_movement(&wallet).await.status, MovementStatus::Successful);
 	assert_ne!(ctx.bitcoind().get_received_by_address(&address), Amount::ZERO);
@@ -278,6 +279,7 @@ async fn offboard_recovers_expired_session_by_repreparing() {
 	);
 
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 	assert_eq!(offboard_movement(&wallet).await.status, MovementStatus::Successful);
 	assert_ne!(ctx.bitcoind().get_received_by_address(&address), Amount::ZERO);
@@ -338,6 +340,7 @@ async fn offboard_rebroadcasts_evicted_tx_within_grace_period() {
 
 	// From here the offboard settles like any other.
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 	assert_eq!(offboard_movement(&wallet).await.status, MovementStatus::Successful);
 	assert_ne!(ctx.bitcoind().get_received_by_address(&address), Amount::ZERO);
@@ -396,6 +399,7 @@ async fn offboard_reports_lost_tx_after_grace_period() {
 	// no re-broadcast, and the checkpoint and its locked vtxos stay
 	// exactly where they are.
 	bark_node.restart_wiping_mempool().await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 
 	assert!(!bark_node.sync_client().get_raw_mempool().expect("mempool").contains(&txid),
@@ -456,6 +460,7 @@ async fn offboard_recovers_lost_finish_by_adopting_chain_tx() {
 
 	// From here the offboard settles like any other.
 	ctx.generate_blocks(1).await;
+	wallet.chain().invalidate_caches().await;
 	wallet.sync_pending_offboards().await.expect("sync pending offboards");
 	assert_eq!(offboard_movement(&wallet).await.status, MovementStatus::Successful);
 	assert_ne!(ctx.bitcoind().get_received_by_address(&address), Amount::ZERO);
@@ -592,6 +597,8 @@ async fn send_onchain_skips_expired_vtxos() {
 		.expect("board with a short expiry");
 	let expiring = board.vtxos[0];
 	ctx.generate_blocks(constants::BOARD_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
+
 	wallet.sync_pending_boards().await.unwrap();
 	let vtxo = wallet.get_vtxo_by_id(expiring).await.unwrap();
 	assert!(matches!(vtxo.state, VtxoState::Spendable), "board not registered: {:?}", vtxo.state);
