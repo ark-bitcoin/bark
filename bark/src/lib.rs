@@ -443,6 +443,7 @@ pub mod nwc;
 pub mod onchain;
 pub mod payment_request;
 pub mod persist;
+pub mod refresh;
 pub mod round;
 pub mod subsystem;
 pub mod vtxo;
