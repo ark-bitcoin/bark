@@ -221,7 +221,7 @@ async fn board_validates_requests_and_replays_retries() {
 		assert!(err.message().contains("unconfirmed"), "{err}");
 
 		// The funding tx is one confirmation short
-		let required = u32::try_from(srv.config().required_board_confirmations).unwrap();
+		let required = u32::try_from(srv.config().board_trust_confirmations).unwrap();
 		confirm(utxo.txid, required - 1).await;
 		let err = rpc.register_board_vtxo(register.clone()).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::Internal, "{err}");
@@ -314,7 +314,7 @@ async fn board_validates_requests_and_replays_retries() {
 			sat(100_000), sat(200), utxo, *builder.user_pub_nonce(),
 		).unwrap().server_cosign(&other_server);
 		let vtxo = builder.build_vtxo(&cosign, &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 
 		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
 			.await.unwrap_err();
@@ -332,7 +332,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
 		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
 		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 
 		// The exit tx spends the board utxo. It is still in the mempool.
 		let exit_tx = vtxo.transactions().next().unwrap().tx;
@@ -378,7 +378,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
 		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
 		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 
 		block(&source.script_pubkey()).await;
 		let mut blocked = srv.subscribe_log::<BoardAttemptBlockedAddress>();
@@ -455,7 +455,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let second = cosign(sat(1_100)).await.unwrap();
 		assert_ne!(first.id(), second.id());
 		unbind().await;
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 		rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: first.serialize() })
 			.await.unwrap();
 		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: second.serialize() })
@@ -485,7 +485,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let err = rpc.request_board_cosign(req).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("does not pay the board script"), "{err}");
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 
 		block(&funding_tx.output[utxo.vout as usize].script_pubkey).await;
 
@@ -511,7 +511,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
 		let cosign = rpc.request_board_cosign(req.clone()).await.unwrap().into_inner();
 		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		confirm(utxo.txid, u32::try_from(srv.config().board_trust_confirmations).unwrap()).await;
 
 		srv.stop().await.unwrap();
 		srv.config_mut().max_board_amount = Some(Amount::ZERO);

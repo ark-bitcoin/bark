@@ -314,7 +314,7 @@ impl Server {
 			htlc_send_expiry_delta: self.config.htlc_send_expiry_delta,
 			htlc_expiry_delta: self.config.htlc_expiry_delta,
 			max_vtxo_amount: self.config.max_vtxo_amount,
-			required_board_confirmations: self.config.required_board_confirmations,
+			required_board_confirmations: self.config.board_trust_confirmations,
 			max_user_invoice_cltv_delta: self.config.max_user_invoice_cltv_delta,
 			min_board_amount: self.config.min_board_amount,
 			max_board_amount: self.config.max_board_amount,
@@ -827,11 +827,11 @@ impl Server {
 		let confirmed_height = BlockHeight::new(confirmed_header.height as u32);
 
 		let confirmations = tx_info.confirmations.unwrap_or(0) as usize;
-		if confirmations < self.config.required_board_confirmations {
+		if confirmations < self.config.board_trust_confirmations {
 			slog!(UnconfirmedBoardRegisterAttempt, vtxo: vtxo.id(), confirmations);
 			bail!(
 				"funding tx has {confirmations} confirmations, requires {}: {}",
-				self.config.required_board_confirmations, vtxo.id(),
+				self.config.board_trust_confirmations, vtxo.id(),
 			);
 		}
 

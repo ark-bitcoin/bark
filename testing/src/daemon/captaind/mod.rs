@@ -542,6 +542,10 @@ fn release_config_pre_091(cfg: &Config) -> anyhow::Result<String> {
 			.insert("priority".into(), toml::Value::Integer(1));
 		table.insert("cln_array".into(), toml::Value::Array(vec![cln]));
 	}
+	// Releases before the board service read the trust depth from the old key.
+	if let Some(depth) = table.get("board_trust_confirmations").cloned() {
+		table.insert("required_board_confirmations".into(), depth);
+	}
 	Ok(toml::to_string_pretty(&value)?)
 }
 

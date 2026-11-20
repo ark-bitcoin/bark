@@ -275,8 +275,15 @@ pub struct Config {
 	pub max_vtxo_exit_depth: u16,
 	/// The maximum number of outputs per input of an arkoor tx
 	pub max_arkoor_fanout: usize,
-	/// Number of confirmations needed for board vtxos to be spend in rounds.
-	pub required_board_confirmations: usize,
+	/// Confirmations the board funding tx needs before the server accepts a
+	/// registration. 0 accepts it while the tx is in the mempool. Raise it when
+	/// people flood registrations.
+	#[serde(default)]
+	pub board_register_confirmations: usize,
+	/// Confirmations the board funding tx needs before the server creates the
+	/// board vtxo. This is the depth at which the server trusts the funding.
+	#[serde(alias = "required_board_confirmations")]
+	pub board_trust_confirmations: usize,
 	/// Minimum number of confirmations for a UTXO to be considered trusted.
 	pub min_trusted_confs: u32,
 	/// Whether server allows spending expired VTXOs in arkoor
@@ -592,6 +599,17 @@ impl Config {
 		self.bitcoind.validate()?;
 		self.fees.validate()?;
 
+		if self.board_trust_confirmations == 0 {
+			bail!("Invalid configuration: board_trust_confirmations must be at least 1");
+		}
+
+		if self.board_register_confirmations > self.board_trust_confirmations {
+			bail!("Invalid configuration: board_register_confirmations ({}) may not \
+				exceed board_trust_confirmations ({}).",
+				self.board_register_confirmations, self.board_trust_confirmations,
+			);
+		}
+
 		if self.offboard_check_interval > self.offboard_session_timeout {
 			bail!("Invalid configuration: offboard_check_interval ({:?}) may not \
 				exceed offboard_session_timeout ({:?}), otherwise sessions linger \
@@ -898,6 +916,36 @@ mod test {
 	}
 
 	#[test]
+	fn required_board_confirmations_still_sets_the_board_trust_depth() {
+		let dir = std::env::temp_dir().join("captaind-config-test");
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let default = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		let old_key = default.lines()
+			.filter(|l| !l.starts_with("board_register_confirmations"))
+			.map(|l| match l.starts_with("board_trust_confirmations") {
+				true => "required_board_confirmations = 5",
+				false => l,
+			})
+			.collect::<Vec<_>>().join("\n");
+		let path = dir.join("required-board-confirmations.toml");
+		std::fs::write(&path, old_key).unwrap();
+
+		let cfg = Config::load(&path).unwrap();
+		assert_eq!(cfg.board_trust_confirmations, 5);
+		assert_eq!(cfg.board_register_confirmations, 0);
+	}
+
+	#[test]
+	fn board_register_confirmations_may_not_exceed_the_trust_depth() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.bitcoind.cookie = Some(".cookie".into());
+		cfg.board_register_confirmations = cfg.board_trust_confirmations.saturating_add(1);
+
+		cfg.validate().expect_err("register depth above the trust depth");
+	}
+
+	#[test]
 	fn cln_xpay_max_retry_for_defaults_to_at_least_cln_xpay_timeout() {
 		let dir = std::env::temp_dir().join("captaind-config-test");
 		std::fs::create_dir_all(&dir).unwrap();
@@ -1050,6 +1098,19 @@ mod test {
 		assert!(err.to_string().contains("min_trusted_confs"), "{}", err);
 
 		cfg.min_trusted_confs = 1;
+		cfg.validate().expect("one confirmation is valid");
+	}
+
+	#[test]
+	fn validate_board_trust_confirmations() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.bitcoind.cookie = Some(".cookie".into());
+
+		cfg.board_trust_confirmations = 0;
+		let err = cfg.validate().expect_err("trusting an unconfirmed board is invalid");
+		assert!(err.to_string().contains("board_trust_confirmations"), "{}", err);
+
+		cfg.board_trust_confirmations = 1;
 		cfg.validate().expect("one confirmation is valid");
 	}
 

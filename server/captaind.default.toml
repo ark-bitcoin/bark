@@ -46,8 +46,14 @@ max_vtxo_exit_depth = 100
 # The maximum number of outputs per input of an arkoor tx
 max_arkoor_fanout = 4
 
-# Number of confirmation required for a board tx to be accepted as a VTXO
-required_board_confirmations = 3
+# Confirmations the board funding tx needs before the server accepts a
+# registration. 0 accepts it while the tx is in the mempool. Raise it when
+# people flood registrations.
+board_register_confirmations = 0
+
+# Confirmations the board funding tx needs before the server creates the
+# board vtxo. This is the depth at which the server trusts the funding.
+board_trust_confirmations = 3
 
 # Minimum number of confirmations for a UTXO to be considered trusted.
 min_trusted_confs = 2
