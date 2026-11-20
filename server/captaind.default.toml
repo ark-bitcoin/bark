@@ -59,6 +59,14 @@ board_register_confirmations = 0
 # board vtxo. This is the depth at which the server trusts the funding.
 board_trust_confirmations = 3
 
+# How long a board cosign session waits for its cosign request. The cosign
+# request must arrive within this time.
+board_cosign_session_timeout = "10m"
+
+# The most board cosign sessions the server holds at once. A full server
+# refuses new sessions.
+max_board_cosign_sessions = 10000
+
 # Minimum number of confirmations for a UTXO to be considered trusted.
 min_trusted_confs = 2
 

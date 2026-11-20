@@ -432,6 +432,8 @@ impl TestContext {
 			round_withheld_signatures_ban: BlockDelta::new(9),
 			board_trust_confirmations: constants::BOARD_CONFIRMATIONS as usize,
 			board_register_confirmations: 0,
+			board_cosign_session_timeout: Duration::from_secs(600),
+			max_board_cosign_sessions: 10_000,
 			min_trusted_confs: 1,
 			max_vtxo_amount: None,
 			max_board_amount: None,

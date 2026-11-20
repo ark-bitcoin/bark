@@ -184,6 +184,13 @@ pub struct Postgres {
 }
 
 mod defaults {
+	/// 10 minutes.
+	pub fn board_cosign_session_timeout() -> std::time::Duration {
+		std::time::Duration::from_secs(10 * 60)
+	}
+
+	pub fn max_board_cosign_sessions() -> usize { 10_000 }
+
 	/// 10 seconds — short enough to fail fast on zombie connections,
 	/// long enough for normal pool contention.
 	pub fn connection_timeout_secs() -> u64 { 10 }
@@ -289,6 +296,15 @@ pub struct Config {
 	/// board vtxo. This is the depth at which the server trusts the funding.
 	#[serde(alias = "required_board_confirmations")]
 	pub board_trust_confirmations: usize,
+	/// How long a board cosign session waits for its cosign request. The
+	/// funding address of a board stops working when its session is gone.
+	#[serde(default = "defaults::board_cosign_session_timeout", with = "utils::serde::duration")]
+	pub board_cosign_session_timeout: Duration,
+	/// The most board cosign sessions the server holds at once. A full server
+	/// refuses new sessions instead of dropping old ones, so a flood can't
+	/// break boards that are halfway through.
+	#[serde(default = "defaults::max_board_cosign_sessions")]
+	pub max_board_cosign_sessions: usize,
 	/// Minimum number of confirmations for a UTXO to be considered trusted.
 	pub min_trusted_confs: u32,
 	/// Whether server allows spending expired VTXOs in arkoor
@@ -933,6 +949,24 @@ mod test {
 		std::fs::write(&path, format!("watchman_min_balance = \"1 btc\"\n{}", default)).unwrap();
 		let err = Config::load(&path).expect_err("watchman_min_balance must be rejected");
 		assert!(format!("{}", err).contains("watchman_min_balance"), "unexpected error: {}", err);
+	}
+
+	#[test]
+	fn board_cosign_session_settings_have_defaults() {
+		let dir = std::env::temp_dir().join("captaind-config-test");
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let default = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		let without = default.lines()
+			.filter(|l| !l.starts_with("board_cosign_session_timeout"))
+			.filter(|l| !l.starts_with("max_board_cosign_sessions"))
+			.collect::<Vec<_>>().join("\n");
+		let path = dir.join("no-board-cosign-session-settings.toml");
+		std::fs::write(&path, without).unwrap();
+
+		let cfg = Config::load(&path).unwrap();
+		assert_eq!(cfg.board_cosign_session_timeout, Duration::from_secs(10 * 60));
+		assert_eq!(cfg.max_board_cosign_sessions, 10_000);
 	}
 
 	#[test]

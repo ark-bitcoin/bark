@@ -60,6 +60,10 @@ CPU-expensive methods:
   `RequestLeafVtxoCosign`, ...) perform signing operations and database
   writes.
 - `SubscribeRounds` holds a long-lived stream per subscriber.
+- `StartCosignSession` holds a board cosign session in memory until
+  `CosignBoard` uses it or `board_cosign_session_timeout` passes. A caller
+  that keeps `max_board_cosign_sessions` sessions open makes boarding
+  unavailable. Give this method a strict rate limit.
 
 Storage-growth methods. These methods let an unauthenticated caller create
 rows in the database (and state on the Lightning node) at no cost. Without
@@ -79,7 +83,7 @@ rate limits, a caller can fill the disk:
   VTXOs it cosigned itself and deduplicates repeated posts, so growth is
   bounded by the caller's real VTXOs, but a rate limit still applies.
 
-Methods that register data, such as `RegisterBoardVtxo` and
+Methods that register data, such as `RegisterBoard`, `RegisterBoardVtxo` and
 `RegisterVtxoTransactions`, require a server-cosigned VTXO or an on-chain
 funding transaction. They are not free to the caller, but they also deserve
 rate limits.
