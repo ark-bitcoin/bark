@@ -66,6 +66,9 @@ pub mod protos {
 	pub mod mailbox_server {
 		tonic::include_proto!("mailbox_server");
 	}
+	pub mod internal_server {
+		tonic::include_proto!("internal_server");
+	}
 	pub mod board_server {
 		tonic::include_proto!("board_server");
 	}
@@ -100,10 +103,15 @@ pub mod server {
 	pub use crate::protos::intman::integration_service_server::{IntegrationService, IntegrationServiceServer};
 	pub use crate::protos::mailbox_server::mailbox_service_server::{MailboxService, MailboxServiceServer};
 	pub use crate::protos::board_server::board_service_server::{BoardService, BoardServiceServer};
+	pub use crate::protos::internal_server::internal_service_server::{InternalService, InternalServiceServer};
 }
 
 pub mod mailbox {
 	pub use crate::protos::mailbox_server::mailbox_service_client::MailboxServiceClient;
+}
+
+pub mod internal {
+	pub use crate::protos::internal_server::internal_service_client::InternalServiceClient;
 }
 
 pub mod board {

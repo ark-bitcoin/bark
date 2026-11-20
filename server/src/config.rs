@@ -96,6 +96,12 @@ pub struct Rpc {
 	pub admin_address: Option<SocketAddr>,
 	/// The socket to bind to for the integrations gRPC.
 	pub integration_address: Option<SocketAddr>,
+	/// The socket to bind to for the gRPC that watchmand calls.
+	///
+	/// Unauthenticated. Bind it to a local address and never expose it to the
+	/// public internet.
+	#[serde(default)]
+	pub internal_address: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

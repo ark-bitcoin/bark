@@ -580,6 +580,15 @@ impl Server {
 			});
 		}
 
+		if cfg.rpc.internal_address.is_some() {
+			let srv2 = srv.clone();
+			tokio::spawn(async move {
+				let res = rpcserver::internal::run_rpc_server(srv2)
+					.await.context("error running internal gRPC server");
+				info!("Internal RPC server exited with {:?}", res);
+			});
+		}
+
 		// Detect tokio runtime starvation: if a 100ms sleep overshoots
 		// significantly, something is blocking the async runtime.
 		let rtmgr = srv.rtmgr.clone();

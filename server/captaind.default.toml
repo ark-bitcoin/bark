@@ -405,6 +405,10 @@ admin_address = "127.0.0.1:3536"
 # Listen address for the integration manager gRPC API.
 # Keep it reachable only on a trusted network.
 integration_address = "127.0.0.1:3537"
+# Listen address for the gRPC API that watchmand calls.
+# Unauthenticated. Bind it to a local address and never expose it to the
+# public internet.
+internal_address = "127.0.0.1:3539"
 
 
 #################

@@ -583,6 +583,7 @@ impl DaemonHelper for CaptaindHelper {
 		let public_port = pick_port();
 		let admin_port = pick_port();
 		let integration_port = pick_port();
+		let internal_port = pick_port();
 
 		let public_address = format!("0.0.0.0:{}", public_port);
 		let admin_address = format!("127.0.0.1:{}", admin_port);
@@ -596,6 +597,7 @@ impl DaemonHelper for CaptaindHelper {
 			max_pending_accept_reset_streams: None,
 			admin_address: Some(SocketAddr::from_str(admin_address.as_str())?),
 			integration_address: Some(SocketAddr::from_str(integration_address.as_str())?),
+			internal_address: Some(SocketAddr::from(([127, 0, 0, 1], internal_port))),
 		};
 
 		Ok(())

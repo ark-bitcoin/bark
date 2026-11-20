@@ -20,6 +20,7 @@ fn main() {
 			"./protos/intman.proto",
 			"./protos/mailbox_server.proto",
 			"./protos/board_server.proto",
+			"./protos/internal_server.proto",
 		], &["./protos"])
 		.expect("failed to compile bark server rpc protos");
 
@@ -30,6 +31,7 @@ fn main() {
 	println!("cargo:rerun-if-changed=protos/intman.proto");
 	println!("cargo:rerun-if-changed=protos/mailbox_server.proto");
 	println!("cargo:rerun-if-changed=protos/board_server.proto");
+	println!("cargo:rerun-if-changed=protos/internal_server.proto");
 }
 
 fn generate_method_lookup(descriptor_path: &Path, out_dir: &str) {
