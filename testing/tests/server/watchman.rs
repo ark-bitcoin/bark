@@ -271,12 +271,14 @@ async fn watchman_reindexes_frontier() {
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.vtxo_lifetime = 144.into();
 		cfg.vtxopool.vtxo_targets = vec![];
-	}).create().await;
+	}).no_watchmand().create().await;
 	let failures = WatchmanFailureCollector::default();
-	let wm = ctx.watchmand("watchman").cfg(|cfg| {
+	// A watchmand on its own bitcoind, so the test can reorg it alone.
+	srv.attach_watchmand(ctx.watchmand("watchman").cfg(|cfg| {
 		cfg.watchman.reaction_interval = Duration::from_secs(15 * 60);
 		cfg.watchman.sweep_interval = Duration::from_secs(15 * 60);
-	}).create(&srv).await;
+	}).create(&srv).await);
+	let wm = srv.watchmand();
 	wm.add_slog_handler(failures.clone());
 
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);

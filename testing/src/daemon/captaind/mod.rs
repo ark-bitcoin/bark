@@ -395,6 +395,11 @@ impl Captaind {
 			.expect("no watchmand attached to this captaind; enable it with CaptaindBuilder::watchmand")
 	}
 
+	/// The watchmand accompanying this captaind, if it has one.
+	pub fn try_watchmand(&self) -> Option<&Watchmand> {
+		self.inner.watchmand.get()
+	}
+
 	/// Attach the watchmand process accompanying this captaind.
 	pub fn attach_watchmand(&self, watchmand: Watchmand) {
 		if self.inner.watchmand.set(watchmand).is_err() {

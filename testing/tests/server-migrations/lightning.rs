@@ -141,6 +141,7 @@ async fn external_send_settles_after_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -209,6 +210,7 @@ async fn external_send_revokes_after_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -256,6 +258,7 @@ async fn external_receive_created_before_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -302,6 +305,7 @@ async fn external_receive_accepted_before_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -349,6 +353,7 @@ async fn intra_ark_created_before_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -397,6 +402,7 @@ async fn intra_ark_accepted_before_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)
@@ -448,6 +454,7 @@ async fn fresh_payments_after_upgrade() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server")
 		.exec(Captaind::old_exec())
+		.no_watchmand()
 		.lightningd(&lightning.internal)
 		.funded(btc(10))
 		.cfg(old_captaind_cfg)

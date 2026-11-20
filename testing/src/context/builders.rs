@@ -47,7 +47,7 @@ impl<'a> CaptaindBuilder<'a> {
 			lightningd: None,
 			mod_cfg: None,
 			no_vtxo_pool: false,
-			watchmand: false,
+			watchmand: true,
 			mod_watchmand_cfg: None,
 			exec: None,
 		}
@@ -90,11 +90,15 @@ impl<'a> CaptaindBuilder<'a> {
 	}
 
 	/// Also start a watchmand process next to this captaind, like in
-	/// production. Off by default: only tests that exercise watchman
-	/// duties (sweeping, exit reaction, on-chain preimage extraction)
-	/// need one.
+	/// production. On by default: watchmand creates board vtxos.
 	pub fn watchmand(mut self) -> Self {
 		self.watchmand = true;
+		self
+	}
+
+	/// Start this captaind without a watchmand.
+	pub fn no_watchmand(mut self) -> Self {
+		self.watchmand = false;
 		self
 	}
 

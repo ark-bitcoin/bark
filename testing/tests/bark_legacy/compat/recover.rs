@@ -394,6 +394,9 @@ async fn recovery_catchup_includes_exited_vtxos() {
 	let bark1 = ctx.bark("bark1", &proxy.address).funded(sat(90_000)).create().await;
 	let bark2 = ctx.bark("bark2", &proxy.address).funded(sat(1_000_000)).create().await;
 	bark1.board_and_confirm_and_register(&ctx, sat(80_000)).await;
+	// The server must not see the exit below, or it refuses to register the
+	// exited vtxo.
+	srv.watchmand().stop().await.unwrap();
 
 	let addr2 = bark2.address().await;
 	bark1.send_oor(&addr2, sat(20_000)).await;

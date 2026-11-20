@@ -864,7 +864,20 @@ impl TestContext {
 
 		let height = self.bitcoind().get_block_count().await;
 		info!("New chain tip: {}", height);
-		BlockHeight::new(height as u32)
+		let height = BlockHeight::new(u32::try_from(height).expect("block height fits in u32"));
+		self.await_watchmands_sync(height).await;
+		height
+	}
+
+	/// Waits until the watchmand of every test server reached `tip`. watchmand
+	/// creates board vtxos, so a wallet synced after this sees them.
+	pub async fn await_watchmands_sync(&self, tip: BlockHeight) {
+		let captainds = self.captainds.lock().unwrap().clone();
+		for srv in captainds {
+			if let Some(watchmand) = srv.try_watchmand() {
+				watchmand.wait_for_sync_height(tip).await;
+			}
+		}
 	}
 
 	/// Generated a block using the central bitcoind without waiting for propagation
@@ -900,6 +913,10 @@ impl TestContext {
 		}
 		self.bitcoind().generate(crate::constants::BOARD_CONFIRMATIONS).await;
 		self.await_block_count_sync().await;
+
+		// watchmand creates the board vtxos once the funding txs have the trust depth.
+		let tip = BlockHeight::new(u32::try_from(self.bitcoind().get_block_count().await)?);
+		self.await_watchmands_sync(tip).await;
 
 		wallet.sync().await;
 
