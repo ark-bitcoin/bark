@@ -769,7 +769,7 @@ impl Server {
 			fee,
 			utxo,
 			user_pub_nonce,
-		);
+		).badarg("invalid board user pubkey")?;
 
 		// Only an output paying the board script binds, or any public output
 		// would bind a new row per user key.

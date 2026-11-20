@@ -309,7 +309,7 @@ async fn board_validates_requests_and_replays_retries() {
 		let cosign = BoardBuilder::new_for_cosign(
 			key.public_key(), expiry, other_server.public_key(), info.vtxo_exit_delta,
 			sat(100_000), sat(200), utxo, *builder.user_pub_nonce(),
-		).server_cosign(&other_server);
+		).unwrap().server_cosign(&other_server);
 		let vtxo = builder.build_vtxo(&cosign, &key).unwrap();
 		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
 

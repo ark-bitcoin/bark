@@ -155,7 +155,7 @@ pub fn generate_vtxo_vectors() -> VtxoTestVectors {
 			fee,
 			anchor_point,
 			*builder.user_pub_nonce(),
-		).server_cosign(&server_key)
+		).unwrap().server_cosign(&server_key)
 	};
 
 	assert!(builder.verify_cosign_response(&board_cosign));
