@@ -1138,4 +1138,218 @@ mod tests {
 			assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)));
 		}
 	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_new_vtxo_joins_a_pending_participation_within_the_delta() {
+		let s = snapshot(vec![
+			vtxo(1, TIP + 1000),
+			vtxo(2, TIP + 1050),
+		], vec![pending(7, &[1], Some(TIP + 1000 - 144))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 1);
+		let p = &schedule.participations[0];
+		assert_eq!(p.inputs, ids(&[1, 2]));
+		assert_eq!(p.height, Some(h(TIP + 1000 - 144)), "the earlier schedule stands");
+		assert_eq!(p.matches, None);
+		assert_eq!(p.supersedes, vec![RoundStateId(7)]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_join_is_bounded_by_the_participation_anchor_not_its_latest_member() {
+		// The pending participation spans the whole delta from its anchor.
+		let s = snapshot(vec![
+			vtxo(1, TIP + 1000),
+			vtxo(2, TIP + 1000 + 144),
+			vtxo(3, TIP + 1000 + 145),
+		], vec![pending(7, &[1, 2], Some(TIP + 1000 - 144))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 2);
+		assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)),
+			"a VTXO past the anchor's delta would be refreshed too early");
+		assert_eq!(schedule.participations[1].inputs, ids(&[3]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_join_picks_the_smallest_participation_with_room() {
+		let mut s = snapshot(vec![
+			vtxo(1, TIP + 1000), vtxo(2, TIP + 1001),
+			vtxo(4, TIP + 1003),
+			vtxo(5, TIP + 1004),
+		], vec![
+			pending(7, &[1, 2], Some(TIP + 1000 - 144)),
+			pending(8, &[4], Some(TIP + 1003 - 144)),
+		]);
+		s.cfg.max_inputs = 3;
+		let schedule = plan_checked(&s, None);
+		let joined = schedule.participations.iter().find(|p| p.supersedes == vec![RoundStateId(8)])
+			.expect("the smaller participation is superseded");
+		assert_eq!(joined.inputs, ids(&[4, 5]));
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(7))),
+			"the larger participation, which has room too, is left alone");
+
+		// One with room in inputs but not in amount is passed over.
+		let mut s = snapshot(vec![
+			vtxo(1, TIP + 1000), vtxo(2, TIP + 1001),
+			worth(vtxo(4, TIP + 1003), 25_000),
+			vtxo(5, TIP + 1004),
+		], vec![
+			pending(7, &[1, 2], Some(TIP + 1000 - 144)),
+			pending(8, &[4], Some(TIP + 1003 - 144)),
+		]);
+		s.cfg.max_amount = Some(sat(30_000));
+		let schedule = plan_checked(&s, None);
+		let joined = new_participations(&schedule);
+		assert_eq!(joined.len(), 1);
+		assert_eq!(joined[0].inputs, ids(&[1, 2, 5]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn an_earlier_vtxo_does_not_stretch_a_participation_past_the_delta() {
+		// Joining would schedule the later member 200 blocks early.
+		let s = snapshot(vec![vtxo(1, TIP + 2000), vtxo(2, TIP + 2100), vtxo(3, TIP + 1900)],
+			vec![pending(7, &[1, 2], Some(TIP + 1856))]);
+		let schedule = plan_checked(&s, None);
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(7))));
+		let own = new_participations(&schedule);
+		assert_eq!(own.len(), 1);
+		assert_eq!(own[0].inputs, ids(&[3]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_frozen_participation_is_never_touched() {
+		let frozen_height = TIP + 12;
+		let s = snapshot(vec![
+			vtxo(1, TIP + 300),
+			vtxo(2, TIP + 301), // lost input 3 is not spendable anymore
+			vtxo(4, TIP + 302),
+		], vec![
+			pending(7, &[1, 3], Some(frozen_height)),
+			pending(8, &[2], None),
+		]);
+		let req = RefreshRequest::Scheduled { vtxos: ids(&[1, 2]), height: h(TIP + 1) };
+		let schedule = plan_checked(&s, Some(&req));
+		let matching = |id| schedule.participations.iter()
+			.filter(|p| p.matches == Some(RoundStateId(id))).count();
+		assert_eq!(matching(7), 1,
+			"a frozen participation matches even with a lost input and a request over it");
+		assert_eq!(matching(8), 1,
+			"a next-round participation is frozen from submission");
+		let fresh = new_participations(&schedule);
+		assert_eq!(fresh.len(), 1, "the free VTXO opens its own participation");
+		assert_eq!(fresh[0].inputs, ids(&[4]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_participation_one_block_past_the_freeze_is_still_open() {
+		let s = snapshot(vec![vtxo(1, TIP + 300), vtxo(2, TIP + 301)],
+			vec![pending(7, &[1], Some(TIP + 13))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].supersedes, vec![RoundStateId(7)]);
+		assert_eq!(schedule.participations[0].inputs, ids(&[1, 2]));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_vtxo_left_for_the_next_round_does_not_pull_a_scheduled_participation_along() {
+		let s = snapshot(vec![vtxo(1, TIP - 50), vtxo(5, TIP + 50)],
+			vec![pending(7, &[5], Some(TIP + 30))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 2, "{:?}", schedule);
+		assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)));
+		let new = new_participations(&schedule);
+		assert_eq!(new.len(), 1);
+		assert_eq!(new[0].inputs, ids(&[1]));
+		assert_eq!(new[0].height, None);
+		assert!(new[0].supersedes.is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_lost_input_resubmits_the_survivors() {
+		let s = snapshot(vec![vtxo(2, TIP + 1000)],
+			vec![pending(7, &[1, 2], Some(TIP + 500))]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].inputs, ids(&[2]));
+		assert_eq!(schedule.participations[0].height, Some(h(TIP + 500)));
+		assert_eq!(schedule.participations[0].supersedes, vec![RoundStateId(7)]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_participation_with_no_spendable_input_left_needs_nothing() {
+		let s = snapshot(vec![], vec![pending(7, &[1], Some(TIP + 500))]);
+		let schedule = plan_checked(&s, None);
+		assert!(schedule.participations.is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn two_live_participations_over_one_input_leave_it_with_the_later_one() {
+		let s = snapshot(vec![vtxo(1, TIP + 1000), vtxo(2, TIP + 1001)], vec![
+			pending(7, &[1, 2], Some(TIP + 500)),
+			pending(9, &[1], Some(TIP + 500)),
+		]);
+		let schedule = plan_checked(&s, None);
+		let later = schedule.participations.iter().find(|p| p.matches == Some(RoundStateId(9)))
+			.expect("the later submission is the one the server kept");
+		assert_eq!(later.inputs, ids(&[1]));
+		let survivor = schedule.participations.iter().find(|p| p.supersedes.contains(&RoundStateId(7)))
+			.expect("the earlier one is resubmitted without the shared input");
+		assert_eq!(survivor.inputs, ids(&[2]));
+		assert_eq!(survivor.supersedes, vec![RoundStateId(7)],
+			"the later participation does not hold the survivor, so it is not superseded");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_participation_a_later_one_took_every_input_of_is_overlapped() {
+		let vtxos = vec![vtxo(1, TIP + 1000), vtxo(2, TIP + 1001), vtxo(3, TIP + 1002)];
+		for (earlier, later) in [
+			(Some(TIP + 500), Some(TIP + 500)),
+			(Some(TIP + 500), Some(TIP + 5)),
+			(Some(TIP + 5), Some(TIP + 500)),
+		] {
+			let s = snapshot(vtxos.clone(), vec![
+				pending(7, &[1], earlier),
+				pending(9, &[1, 2], later),
+				pending(10, &[3], Some(TIP + 600)),
+			]);
+			let schedule = plan_checked(&s, None);
+			assert_eq!(schedule.overlapped, vec![RoundStateId(7)], "{:?} {:?}", earlier, later);
+			assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(9))));
+			assert!(new_participations(&schedule).is_empty(), "{:?}", schedule);
+		}
+
+		// A frozen one sharing only some inputs is gone on the server too, so
+		// the rest is resubmitted.
+		let s = snapshot(vtxos, vec![
+			pending(7, &[1, 3], Some(TIP + 5)),
+			pending(9, &[1, 2], Some(TIP + 500)),
+		]);
+		let schedule = plan_checked(&s, None);
+		assert!(schedule.overlapped.is_empty());
+		let rest = new_participations(&schedule);
+		assert_eq!(rest.len(), 1);
+		assert_eq!(rest[0].inputs, ids(&[3]));
+		assert_eq!(rest[0].height, Some(h(TIP + 5)));
+		assert_eq!(rest[0].supersedes, vec![RoundStateId(7)]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_participation_goes_stale_grace_blocks_past_its_height() {
+		let s = snapshot(vec![], vec![]);
+		assert!(!s.is_stale(None));
+		assert!(!s.is_stale(Some(h(TIP - 11))));
+		assert!(s.is_stale(Some(h(TIP - 12))));
+		assert!(s.is_frozen(Some(h(TIP - 12))), "a stale participation stays frozen");
+	}
 }
