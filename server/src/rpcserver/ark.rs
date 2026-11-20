@@ -380,7 +380,7 @@ impl rpc::server::ArkService for Server {
 		let pub_nonce = musig::PublicNonce::from_bytes(&req.pub_nonce)?;
 		let funding_tx = bitcoin::Transaction::from_bytes(&req.funding_tx)?;
 
-		let resp = self.cosign_board(
+		let resp = self.cosign_board_legacy(
 			amount, user_pubkey, expiry_height, utxo, &funding_tx, pub_nonce,
 		).await.to_status()?;
 
@@ -399,7 +399,7 @@ impl rpc::server::ArkService for Server {
 
 		let vtxo = <Vtxo<Full>>::deserialize(&req.board_vtxo[..])
 			.map_err(|e| tonic::Status::invalid_argument(format!("invalid vtxo: {}", e)))?;
-		self.register_board(vtxo).await.to_status()?;
+		self.register_board_legacy(vtxo).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
