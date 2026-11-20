@@ -277,6 +277,52 @@ pub async fn board_exists(tx: &Tx<'_>, funding_outpoint: OutPoint) -> anyhow::Re
 	Ok(row.is_some())
 }
 
+/// Whether the server trusts a board, and if not, when it expects to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardTrust {
+	/// The server created the board vtxo.
+	pub trusted: bool,
+	/// Set once the funding tx confirmed, while the board isn't trusted.
+	pub expected_trust_height: Option<BlockHeight>,
+}
+
+impl BoardTrust {
+	/// A board that isn't trusted yet, with its funding tx confirmed at
+	/// `funding_height` if that is set.
+	pub fn pending(funding_height: Option<BlockHeight>, trust_confirmations: u32) -> BoardTrust {
+		let expected_trust_height = funding_height
+			.and_then(|h| u32::from(h).checked_add(trust_confirmations)?.checked_sub(1))
+			.map(BlockHeight::new);
+		BoardTrust { trusted: false, expected_trust_height }
+	}
+}
+
+/// The trust of a registered board, `None` if it isn't registered.
+pub async fn get_board_trust(
+	tx: &Tx<'_>,
+	funding_outpoint: OutPoint,
+) -> anyhow::Result<Option<BoardTrust>> {
+	let stmt = tx.prepare_typed(
+		"SELECT vtxo_created_at IS NOT NULL AS trusted, funding_confirmed_height, trust_confirmations
+		FROM board WHERE funding_outpoint = $1",
+		&[Type::BYTEA],
+	).await?;
+	let Some(row) = tx.query_opt(&stmt, &[&serialize(&funding_outpoint)]).await
+		.context("failed to look up board")?
+	else {
+		return Ok(None);
+	};
+	if row.get::<_, bool>("trusted") {
+		return Ok(Some(BoardTrust { trusted: true, expected_trust_height: None }));
+	}
+	let funding_height = row.get::<_, Option<i32>>("funding_confirmed_height")
+		.map(u32::try_from).transpose().context("invalid funding_confirmed_height")?
+		.map(BlockHeight::new);
+	let trust_confirmations = u32::try_from(row.get::<_, i32>("trust_confirmations"))
+		.context("invalid trust_confirmations")?;
+	Ok(Some(BoardTrust::pending(funding_height, trust_confirmations)))
+}
+
 /// Forget the funding height of one pending board, because its funding tx
 /// is no longer confirmed.
 pub async fn clear_board_funding_height(tx: &Tx<'_>, id: i64) -> anyhow::Result<()> {

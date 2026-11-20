@@ -483,6 +483,7 @@ struct Metrics {
 	vtxo_pool_amount_sum_gauge: Gauge<u64>,
 	vtxo_pool_amount_sats_bucket_gauge: Gauge<u64>,
 	frontier_gauge: Gauge<u64>,
+	board_cosign_sessions_gauge: Gauge<u64>,
 	grpc_in_progress_counter: UpDownCounter<i64>,
 	grpc_latency_histogram: Histogram<u64>,
 	grpc_request_counter: Counter<u64>,
@@ -787,6 +788,9 @@ impl Metrics {
 		let frontier_gauge = meter.u64_gauge("frontier_gauge")
 			.with_description("Unswept frontier VTXO value in sats, labeled by watchman action")
 			.build();
+		let board_cosign_sessions_gauge = meter.u64_gauge("board_cosign_sessions")
+			.with_description("Open board cosign sessions, labeled open, and the configured maximum, labeled max")
+			.build();
 		// gRPC metrics
 		let grpc_in_progress_counter = meter.i64_up_down_counter("grpc_requests_in_progress").build();
 		let grpc_latency_histogram = meter.u64_histogram("grpc_request_duration_ms").build();
@@ -893,6 +897,7 @@ impl Metrics {
 			vtxo_pool_amount_sum_gauge,
 			vtxo_pool_amount_sats_bucket_gauge,
 			frontier_gauge,
+			board_cosign_sessions_gauge,
 			grpc_in_progress_counter,
 			grpc_latency_histogram,
 			grpc_request_counter,
@@ -1246,6 +1251,15 @@ pub fn add_unilateral_exit(amount_sats: u64) {
 		let global_labels = m.global_labels();
 		m.unilateral_exit_counter.add(1, global_labels);
 		m.unilateral_exit_volume.add(amount_sats, global_labels);
+	}
+}
+
+pub fn set_board_cosign_sessions(open: usize, max: usize) {
+	if let Some(m) = TELEMETRY.get() {
+		let open_attrs = m.with_global_labels([KeyValue::new(ATTRIBUTE_TYPE, "open")]);
+		m.board_cosign_sessions_gauge.record(u64::try_from(open).unwrap_or(u64::MAX), &open_attrs);
+		let max_attrs = m.with_global_labels([KeyValue::new(ATTRIBUTE_TYPE, "max")]);
+		m.board_cosign_sessions_gauge.record(u64::try_from(max).unwrap_or(u64::MAX), &max_attrs);
 	}
 }
 

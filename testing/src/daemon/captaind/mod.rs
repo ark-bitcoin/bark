@@ -59,6 +59,7 @@ pub type ArkClient = rpc::ArkServiceClient<
 	tonic::service::interceptor::InterceptedService<tonic::transport::Channel, PverInterceptor>,
 >;
 pub type MailboxClient = rpc::mailbox::MailboxServiceClient<tonic::transport::Channel>;
+pub type BoardClient = rpc::board::BoardServiceClient<tonic::transport::Channel>;
 pub type WalletAdminClient = rpc::admin::WalletAdminServiceClient<tonic::transport::Channel>;
 pub type RoundAdminClient = rpc::admin::RoundAdminServiceClient<tonic::transport::Channel>;
 pub type WatchmanAdminClient = rpc::admin::WatchmanAdminServiceClient<tonic::transport::Channel>;
@@ -250,6 +251,10 @@ impl Captaind {
 
 	pub async fn get_mailbox_public_rpc(&self) -> MailboxClient {
 		MailboxClient::connect(self.ark_url()).await.expect("can't connect server public rpc")
+	}
+
+	pub async fn get_board_public_rpc(&self) -> BoardClient {
+		BoardClient::connect(self.ark_url()).await.expect("can't connect server public rpc")
 	}
 
 	/// Wait until the server has seen the HTLCs of a lightning receive.

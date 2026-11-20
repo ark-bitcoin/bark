@@ -13,6 +13,7 @@ compile_error!("the server crate only supports 64-bit targets");
 mod error;
 
 pub mod arkoor;
+mod board;
 mod board_legacy;
 pub mod sync;
 pub mod config;
@@ -68,6 +69,7 @@ use tracing::{info, trace, warn};
 use ark::{ProtocolEncoding, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::Full;
 use ark::attestations::Challenge;
+use ark::board::ServerCosignSession;
 use ark::mailbox::{BlindedMailboxIdentifier, MailboxBlindingError, MailboxIdentifier};
 use ark::musig;
 use ark::rounds::{RoundEvent, RoundId};
@@ -236,6 +238,8 @@ pub struct Server {
 	htlc_settler: Arc<HtlcSettler>,
 	vtxopool: VtxoPool,
 	pending_offboards: parking_lot::Mutex<TimedEntryMap<Txid, offboards::OffboardSession>>,
+	/// Board cosign sessions by ephemeral server pubkey, until a cosign request uses them.
+	board_cosign_sessions: parking_lot::Mutex<TimedEntryMap<PublicKey, ServerCosignSession>>,
 	fee_estimator: Arc<FeeEstimator>,
 	/// scriptPubkeys in the bitcoin address blocklist
 	bitcoin_address_blocklist: Option<BitcoinAddressBlocklist>,
@@ -315,7 +319,7 @@ impl Server {
 			required_board_confirmations: self.config.board_trust_confirmations,
 			max_user_invoice_cltv_delta: self.config.max_user_invoice_cltv_delta,
 			min_board_amount: self.config.min_board_amount,
-			max_board_amount: self.config.max_board_amount,
+			max_board_amount: self.board_policy().max_amount,
 			offboard_feerate: self.offboard_feerate(),
 			max_offboard_inputs: 100,
 			max_round_participation_outputs: self.config.max_round_participation_outputs,
@@ -513,6 +517,7 @@ impl Server {
 			htlc_settler,
 			vtxopool,
 			pending_offboards: parking_lot::Mutex::new(TimedEntryMap::new()),
+			board_cosign_sessions: parking_lot::Mutex::new(TimedEntryMap::new()),
 			fee_estimator,
 			bitcoin_address_blocklist,
 		};
