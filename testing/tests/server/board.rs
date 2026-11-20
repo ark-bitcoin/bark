@@ -449,7 +449,7 @@ async fn board_validates_requests_and_replays_retries() {
 		// recreates that, and only one of the two exit txs registers.
 		let db = Db::connect(&srv.config().postgres).await.unwrap();
 		let unbind = async || {
-			db.write(async |t| Ok(t.execute("DELETE FROM board_exit", &[]).await?)).await.unwrap();
+			db.write(async |t| Ok(t.execute("DELETE FROM board_legacy", &[]).await?)).await.unwrap();
 		};
 		unbind().await;
 		let second = cosign(sat(1_100)).await.unwrap();

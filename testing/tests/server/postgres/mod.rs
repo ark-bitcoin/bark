@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+use bitcoin::secp256k1::{schnorr, PublicKey, Secp256k1, SecretKey};
 use bitcoin::{Transaction, Txid};
 use chrono::{Local, TimeDelta};
 
@@ -13,7 +13,8 @@ use ark::{ServerVtxo, VtxoPolicy, VtxoRequest};
 use ark::offboard::OffboardForfeitResult;
 use ark::integration::{TokenStatus, TokenType};
 use ark::lightning::{AsPaymentHash, Invoice, PaymentHash, Preimage};
-use ark::mailbox::{MailboxIdentifier, MailboxType};
+use ark::board::{BoardRegisterAttestation, UncheckedBoardParams};
+use ark::mailbox::{BlindedMailboxIdentifier, MailboxIdentifier, MailboxType};
 use ark::rounds::RoundId;
 use ark::test_util::VTXO_VECTORS;
 use ark::tree::signed::{UnlockHash, UnlockPreimage};
@@ -24,6 +25,7 @@ use bitcoin_ext::{BlockDelta, BlockHeight, BlockRef};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
 use server::database::{BlockTable, Db, MailboxPayload};
+use server::database::board::{self, BoardRegistration};
 use server::database::data_migrations::backfill_cln_hold;
 use server::database::hold::{self, ClnHoldStatus, NewClnHold};
 use server::database::htlc_vtxo::{self, HtlcDirection, HtlcResolution};
@@ -2873,4 +2875,166 @@ async fn htlc_vtxo_chain_resolution_kept_at_fork_height() {
 		.unwrap().expect("htlc vtxo present");
 	assert_eq!(stored.htlc.chain_resolution, Some(HtlcResolution::Revoked));
 	assert_eq!(stored.htlc.chain_resolution_height, Some(BlockHeight::new(120)));
+}
+
+/// A registered board is trusted once its funding tx reaches the trust depth,
+/// and stops being returned once its vtxo is created. A second registration of
+/// the same funding output changes nothing, and a reorg forgets the funding
+/// height.
+#[tokio::test]
+async fn board_is_trusted_at_its_trust_depth() {
+	let mut ctx = TestContext::new_minimal("postgresd/board_trusted_at_trust_depth").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let secp = Secp256k1::new();
+	let user_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[1; 32]).unwrap());
+	let server_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[2; 32]).unwrap());
+	let ephemeral_server_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[3; 32]).unwrap());
+	let expiry_height = BlockHeight::new(1_000);
+	let params = UncheckedBoardParams {
+		user_pubkey,
+		server_pubkey,
+		ephemeral_server_pubkey,
+		expiry_height,
+		exit_delta: BlockDelta::new(24),
+		vtxo_amount: sat(100_000),
+		unsigned_funding_tx: Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![bitcoin::TxOut {
+				value: sat(101_000),
+				script_pubkey: ark::board::funding_script_pubkey(
+					user_pubkey, server_pubkey, ephemeral_server_pubkey, expiry_height,
+				),
+			}],
+		},
+		funding_vout: 0,
+	}.check().unwrap();
+	let registration = BoardRegistration {
+		params: &params,
+		exit_sig: schnorr::Signature::from_slice(&[4; 64]).unwrap(),
+		cosign_attestation: vec![5; 64],
+		blinded_mailbox_id: BlindedMailboxIdentifier::from_pubkey(user_pubkey),
+		unblinded_mailbox_id: MailboxIdentifier::from_pubkey(ephemeral_server_pubkey),
+		register_attestation: BoardRegisterAttestation::from_signature(
+			schnorr::Signature::from_slice(&[6; 64]).unwrap(),
+		),
+		trust_confirmations: 3,
+	};
+	let funding_txid = params.utxo().txid;
+
+	assert!(db.write(async |t| board::insert_board(t, &registration).await).await.unwrap());
+	assert!(!db.write(async |t| board::insert_board(t, &registration).await).await.unwrap());
+	let without_height = db.read(async |t| board::get_boards_to_look_up(t).await)
+		.await.unwrap();
+	let [(id, outpoint)] = <[_; 1]>::try_from(without_height).unwrap();
+	assert_eq!(outpoint, params.utxo());
+
+	let updated = db.write(async |t| {
+		board::set_board_funding_heights(t, &[funding_txid], BlockHeight::new(100)).await
+	}).await.unwrap();
+	assert_eq!(updated, 1);
+
+	let to_trust = db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, BlockHeight::new(101)).await
+	}).await.unwrap();
+	assert!(to_trust.is_empty());
+	let to_trust = db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, BlockHeight::new(102)).await
+	}).await.unwrap();
+	let [stored] = <[_; 1]>::try_from(to_trust).unwrap();
+	assert_eq!(stored.id, id);
+	assert_eq!(stored.funding_confirmed_height, Some(BlockHeight::new(100)));
+	assert_eq!(stored.params.clone().check().unwrap().utxo(), params.utxo());
+	assert_eq!(stored.exit_sig, registration.exit_sig);
+	assert_eq!(stored.cosign_attestation, registration.cosign_attestation);
+	assert_eq!(stored.blinded_mailbox_id, registration.blinded_mailbox_id);
+	assert_eq!(stored.unblinded_mailbox_id, registration.unblinded_mailbox_id);
+	assert_eq!(stored.register_attestation, registration.register_attestation);
+
+	db.write(async |t| board::clear_board_funding_heights_above(t, BlockHeight::new(99)).await)
+		.await.unwrap();
+	let without_height = db.read(async |t| board::get_boards_to_look_up(t).await)
+		.await.unwrap();
+	assert_eq!(without_height.len(), 1);
+
+	db.write(async |t| board::record_board_funding_lookup(t, id, Some(BlockHeight::new(100))).await)
+		.await.unwrap();
+	assert!(db.write(async |t| board::mark_board_vtxo_created(t, id).await).await.unwrap());
+	let to_trust = db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, BlockHeight::new(102)).await
+	}).await.unwrap();
+	assert!(to_trust.is_empty());
+}
+
+/// A board isn't trusted once it expired, nor once its funding was spent.
+#[tokio::test]
+async fn expired_or_spent_board_is_not_trusted() {
+	let mut ctx = TestContext::new_minimal("postgresd/expired_or_spent_board").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let secp = Secp256k1::new();
+	let user_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[1; 32]).unwrap());
+	let server_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[2; 32]).unwrap());
+	let ephemeral_server_pubkey = PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[3; 32]).unwrap());
+	let expiry_height = BlockHeight::new(1_000);
+	let params = UncheckedBoardParams {
+		user_pubkey,
+		server_pubkey,
+		ephemeral_server_pubkey,
+		expiry_height,
+		exit_delta: BlockDelta::new(24),
+		vtxo_amount: sat(100_000),
+		unsigned_funding_tx: Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![bitcoin::TxOut {
+				value: sat(101_000),
+				script_pubkey: ark::board::funding_script_pubkey(
+					user_pubkey, server_pubkey, ephemeral_server_pubkey, expiry_height,
+				),
+			}],
+		},
+		funding_vout: 0,
+	}.check().unwrap();
+	let registration = BoardRegistration {
+		params: &params,
+		exit_sig: schnorr::Signature::from_slice(&[4; 64]).unwrap(),
+		cosign_attestation: vec![5; 64],
+		blinded_mailbox_id: BlindedMailboxIdentifier::from_pubkey(user_pubkey),
+		unblinded_mailbox_id: MailboxIdentifier::from_pubkey(ephemeral_server_pubkey),
+		register_attestation: BoardRegisterAttestation::from_signature(
+			schnorr::Signature::from_slice(&[6; 64]).unwrap(),
+		),
+		trust_confirmations: 3,
+	};
+	db.write(async |t| board::insert_board(t, &registration).await).await.unwrap();
+	db.write(async |t| {
+		board::set_board_funding_heights(t, &[params.utxo().txid], BlockHeight::new(100)).await
+	}).await.unwrap();
+
+	let to_trust = db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, expiry_height).await
+	}).await.unwrap();
+	assert!(to_trust.is_empty());
+
+	let [(id, _)] = <[_; 1]>::try_from(db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, BlockHeight::new(500)).await
+			.map(|b| b.into_iter().map(|b| (b.id, ())).collect::<Vec<_>>())
+	}).await.unwrap()).unwrap();
+	db.write(async |t| board::mark_board_funding_spent(t, id).await).await.unwrap();
+	let to_trust = db.read(async |t| {
+		board::get_boards_to_trust(t, server_pubkey, BlockHeight::new(500)).await
+	}).await.unwrap();
+	assert!(to_trust.is_empty());
 }

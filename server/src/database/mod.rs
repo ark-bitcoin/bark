@@ -9,6 +9,7 @@ mod embedded {
 }
 
 mod ban;
+pub mod board;
 pub mod block;
 pub mod data_migrations;
 pub mod hold;
@@ -1021,7 +1022,7 @@ impl<'t> Tx<'t> {
 		exit_txid: Txid,
 	) -> anyhow::Result<Txid> {
 		let insert = self.prepare_typed(
-			"INSERT INTO board_exit (funding_outpoint, funding_spk, exit_txid)
+			"INSERT INTO board_legacy (funding_outpoint, funding_spk, exit_txid)
 			VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;",
 			&[Type::TEXT, Type::BYTEA, Type::TEXT],
 		).await?;
@@ -1031,7 +1032,7 @@ impl<'t> Tx<'t> {
 
 		// a separate statement, so it sees a row a concurrent insert committed
 		let select = self.prepare_typed(
-			"SELECT exit_txid FROM board_exit WHERE funding_outpoint = $1 AND funding_spk = $2;",
+			"SELECT exit_txid FROM board_legacy WHERE funding_outpoint = $1 AND funding_spk = $2;",
 			&[Type::TEXT, Type::BYTEA],
 		).await?;
 		let row = self.query_one(&select, &[&outpoint, &spk]).await?;
