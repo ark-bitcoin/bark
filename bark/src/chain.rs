@@ -1,25 +1,26 @@
 
 
+mod cached;
+
+pub use self::cached::CachedChainSource;
+
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr as _;
-use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::Context;
-use bark_runtime::Instant;
 use bdk_core::{BlockId, CheckPoint};
 use bdk_esplora::esplora_client;
 use bitcoin::constants::genesis_block;
 use bitcoin::{
 	Amount, Block, BlockHash, FeeRate, Network, OutPoint, Transaction, Txid, Weight,
 };
-use log::{debug, info, warn};
-use tokio::sync::RwLock;
+use log::{debug, info};
 
 use bitcoin_ext::{BlockDelta, BlockHeight, BlockRef, FeeRateExt, TxStatus};
 use bitcoin_ext::rpc;
@@ -34,8 +35,6 @@ use bitcoind_async_client::Client as BitcoindClient;
 use bitcoind_async_client::error::ClientError as BitcoindClientError;
 #[cfg(feature = "bitcoind-rpc")]
 use bitcoind_async_client::traits::{Broadcaster, Reader};
-
-use crate::daemon::tip_watcher::{TipSource, TipWatcher};
 
 const FEE_RATE_TARGET_CONF_FAST: u16 = 1;
 const FEE_RATE_TARGET_CONF_REGULAR: u16 = 3;
@@ -87,16 +86,6 @@ impl Future for WasmSleep {
 		self.0.as_mut().poll(cx)
 	}
 }
-
-/// Coalesce bursts of `tip()` calls within the same `Wallet::sync()` cycle
-/// (parallel sub-syncs each fetch tip, and the exit progress state machine
-/// fetches it twice per iteration). Short enough to be invisible to tests
-/// and UI; long enough to dedupe within a single sync burst.
-const TIP_CACHE_TTL: Duration = Duration::from_secs(1);
-
-/// Fee estimates change on the scale of minutes, so refreshing more often
-/// than this buys nothing while costing one HTTP round trip per sync tick.
-const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 
 #[cfg(feature = "bitcoind-rpc")]
 const MIN_BITCOIND_VERSION: usize = 290000;
@@ -184,18 +173,16 @@ impl ChainSourceClient {
 /// - Chain queries (tip, block headers/blocks, transaction status and fetching)
 /// - Mempool-related utilities (ancestor fee/weight, spending lookups)
 /// - Broadcasting single transactions or packages (RBF/CPFP workflows)
-/// - Fee estimation and caching with optional fallback values
+/// - Fee estimation
 ///
-/// Behavior notes:
-/// - [ChainSource::update_fee_rates] refreshes internal fee estimates; if backend estimates
-///   fail and a fallback fee is provided, it will be used for all tiers.
-/// - [ChainSource::fee_rates] returns the last cached [FeeRates].
+/// Every call queries the backend. [CachedChainSource] wraps a [ChainSource] and keeps
+/// recent answers and the fee rates.
 ///
 /// Examples:
 ///
 /// ```rust
 /// # async fn func() {
-/// use bark::chain::{ChainSource, ChainSourceSpec};
+/// use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 /// use bdk_bitcoind_rpc::bitcoincore_rpc::Auth;
 /// use bitcoin::{FeeRate, Network};
 ///
@@ -205,11 +192,12 @@ impl ChainSourceClient {
 ///     zmq: None,
 /// };
 /// let network = Network::Bitcoin;
-/// let fallback_fee = FeeRate::from_sat_per_vb(5);
 /// #[cfg(feature = "socks5-proxy")]
 /// let socks5 = Some("socks5h://127.0.0.1:9050");
 ///
-/// let instance = ChainSource::new(spec, network, fallback_fee, socks5).await.unwrap();
+/// let instance = ChainSource::new(spec, network, socks5).await.unwrap();
+/// let fallback_fee = FeeRate::from_sat_per_vb(5);
+/// let cached = CachedChainSource::new(instance, fallback_fee);
 /// # }
 /// ```
 pub struct ChainSource {
@@ -217,13 +205,6 @@ pub struct ChainSource {
 	network: Network,
 	/// The ZMQ endpoint of the bitcoind backend, if one was configured.
 	zmq_endpoint: Option<String>,
-	fee_rates: RwLock<FeeRates>,
-	/// `None` until the first successful (or fallback) `update_fee_rates`.
-	/// `Some(t)` makes subsequent calls within `FEE_RATES_CACHE_TTL` a no-op.
-	fee_rates_fetched_at: RwLock<Option<Instant>>,
-	/// Last observed tip with the time it was fetched, used to short-circuit
-	/// repeat `tip_ref()` / `tip()` calls within `TIP_CACHE_TTL`.
-	tip_cache: RwLock<Option<(BlockRef, Instant)>>,
 }
 
 impl ChainSource {
@@ -259,20 +240,7 @@ impl ChainSource {
 				.build_async_with_sleeper::<BarkSleeper>()
 				.expect("esplora client builds without connecting"),
 		);
-		let fee = FeeRate::BROADCAST_MIN;
-		Self {
-			inner,
-			network,
-			zmq_endpoint: None,
-			fee_rates: RwLock::new(FeeRates { fast: fee, regular: fee, slow: fee }),
-			fee_rates_fetched_at: RwLock::new(None),
-			tip_cache: RwLock::new(None),
-		}
-	}
-
-	/// Gets a cached copy of the calculated network [FeeRates]
-	pub async fn fee_rates(&self) -> FeeRates {
-		self.fee_rates.read().await.clone()
+		Self { inner, network, zmq_endpoint: None }
 	}
 
 	/// Gets the network that the [ChainSource] was validated against.
@@ -280,8 +248,7 @@ impl ChainSource {
 		self.network
 	}
 
-	/// Creates a new instance of the object with the specified chain source, network, and optional
-	/// fallback fee rate.
+	/// Creates a new instance of the object with the specified chain source and network.
 	///
 	/// This function initializes the internal chain source client based on the provided `chain_source`:
 	/// - If `chain_source` is of type [ChainSourceSpec::Bitcoind], it creates a Bitcoin Core RPC client
@@ -296,16 +263,10 @@ impl ChainSource {
 	/// network (e.g., `mainnet` or `signet`) matches the network configuration of the initialized
 	/// chain source client.
 	///
-	/// The `fallback_fee` parameter is optional. If provided, it is used as the default fee rate
-	/// for transactions. If not specified, the `FeeRate::BROADCAST_MIN` is used as the default fee
-	/// rate.
-	///
 	/// # Arguments
 	///
 	/// * `chain_source` - Specifies the backend to use for blockchain data.
 	/// * `network` - The Bitcoin network to operate on (e.g., `mainnet`, `testnet`, `regtest`).
-	/// * `fallback_fee` - An optional fallback fee rate to use for transaction fee estimation. If
-	///   not provided, a default fee rate of [FeeRate::BROADCAST_MIN] will be used.
 	///
 	/// # Returns
 	///
@@ -315,7 +276,6 @@ impl ChainSource {
 	pub async fn new(
 		spec: ChainSourceSpec,
 		network: Network,
-		fallback_fee: Option<FeeRate>,
 		#[cfg(feature = "socks5-proxy")] proxy: Option<&str>,
 	) -> anyhow::Result<Self> {
 		let (inner, zmq_endpoint) = match spec {
@@ -368,20 +328,11 @@ impl ChainSource {
 
 		inner.check_network(network).await?;
 
-		let fee = fallback_fee.unwrap_or(FeeRate::BROADCAST_MIN);
-		let fee_rates = RwLock::new(FeeRates { fast: fee, regular: fee, slow: fee });
-
-		Ok(Self {
-			inner,
-			network,
-			zmq_endpoint,
-			fee_rates,
-			fee_rates_fetched_at: RwLock::new(None),
-			tip_cache: RwLock::new(None),
-		})
+		Ok(Self { inner, network, zmq_endpoint })
 	}
 
-	async fn fetch_fee_rates(&self) -> anyhow::Result<FeeRates> {
+	/// Fetches the fee rate estimates of the backend.
+	pub async fn fetch_fee_rates(&self) -> anyhow::Result<FeeRates> {
 		match self.inner() {
 			#[cfg(feature = "bitcoind-rpc")]
 			ChainSourceClient::Bitcoind { rpc, .. } => {
@@ -445,62 +396,14 @@ impl ChainSource {
 		}
 	}
 
+	/// The current tip.
 	pub async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		if let Some((block_ref, fetched_at)) = *self.tip_cache.read().await {
-			if fetched_at.elapsed() < TIP_CACHE_TTL {
-				return Ok(block_ref);
-			}
-		}
-		let block_ref = self.tip_ref_uncached().await?;
-		self.record_observed_tip(block_ref).await;
-		Ok(block_ref)
-	}
-
-	pub async fn tip(&self) -> anyhow::Result<BlockHeight> {
-		Ok(self.tip_ref().await?.height)
-	}
-
-	/// The tip the chain source saw last, however long ago. `None` if it
-	/// never reached the backend.
-	pub async fn last_observed_tip(&self) -> Option<BlockHeight> {
-		self.tip_cache.read().await.map(|(block_ref, _)| block_ref.height)
-	}
-
-	/// Store an observed tip as the current `tip_cache` entry.
-	async fn record_observed_tip(&self, block_ref: BlockRef) {
-		*self.tip_cache.write().await = Some((block_ref, Instant::now()));
-	}
-
-	/// Drop the cached tip and fee-rate values, forcing the next call to
-	/// `tip()` or `update_fee_rates()` to round-trip the backend. Useful
-	/// in tests that fabricate chain changes faster than the TTL so the
-	/// next observation is deterministic without sleeping.
-	pub async fn invalidate_caches(&self) {
-		*self.tip_cache.write().await = None;
-		*self.fee_rates_fetched_at.write().await = None;
-	}
-
-	/// The current tip, always round-tripping the backend instead of serving
-	/// the `TIP_CACHE_TTL` cache. Used by the tip watcher, which only fetches
-	/// when there is reason to believe the tip changed.
-	pub(crate) async fn tip_ref_uncached(&self) -> anyhow::Result<BlockRef> {
 		self.block_ref(self.fetch_tip().await?).await
 	}
 
-	/// Starts a [TipWatcher] tracking the chain tip of this source.
-	///
-	/// When this source has a ZMQ endpoint configured, block notifications
-	/// wake the watcher and `poll_interval` becomes the reconcile interval;
-	/// otherwise the tip is polled at `poll_interval`.
-	pub async fn tip_watcher(
-		self: &Arc<Self>,
-		poll_interval: Duration,
-	) -> anyhow::Result<TipWatcher> {
-		#[cfg(all(feature = "bitcoind-rpc", not(target_arch = "wasm32")))]
-		if let Some(zmq) = self.zmq_endpoint() {
-			return TipWatcher::start_zmq(self.clone(), zmq, poll_interval).await;
-		}
-		TipWatcher::start_poll(self.clone(), poll_interval).await
+	/// The current tip height.
+	pub async fn tip(&self) -> anyhow::Result<BlockHeight> {
+		self.fetch_tip().await
 	}
 
 	pub async fn block_ref(&self, height: BlockHeight) -> anyhow::Result<BlockRef> {
@@ -850,48 +753,6 @@ impl ChainSource {
 				}))
 			},
 		}
-	}
-
-	/// Gets the current fee rates from the chain source, falling back to user-specified values if
-	/// necessary.
-	///
-	/// No-ops if a previous successful call ran within `FEE_RATES_CACHE_TTL`.
-	/// The fallback path overwrites the cached rates but deliberately does
-	/// not advance the cache timestamp, so the next call retries the backend
-	/// instead of serving the fallback for another full TTL.
-	pub async fn update_fee_rates(&self, fallback_fee: Option<FeeRate>) -> anyhow::Result<()> {
-		if let Some(fetched_at) = *self.fee_rates_fetched_at.read().await {
-			if fetched_at.elapsed() < FEE_RATES_CACHE_TTL {
-				return Ok(());
-			}
-		}
-		let (fee_rates, used_fallback) = match (self.fetch_fee_rates().await, fallback_fee) {
-			(Ok(fee_rates), _) => (fee_rates, false),
-			(Err(e), None) => return Err(e),
-			(Err(e), Some(fallback)) => {
-				warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
-					fallback.to_btc_per_kvb(), e,
-				);
-				(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
-			}
-		};
-
-		*self.fee_rates.write().await = fee_rates;
-		if !used_fallback {
-			*self.fee_rates_fetched_at.write().await = Some(Instant::now());
-		}
-		Ok(())
-	}
-}
-
-impl TipSource for ChainSource {
-	async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		let block_ref = ChainSource::tip_ref_uncached(self).await?;
-		// The tip watcher observes new blocks before any subscriber
-		// reacts. Refresh `tip_cache` here so callers of `tip()` cannot
-		// serve a height older than what the watcher already knows.
-		self.record_observed_tip(block_ref).await;
-		Ok(block_ref)
 	}
 }
 

@@ -21,7 +21,7 @@ use bitcoin_ext::bdk::{CpfpInternalError, WalletExt, KEYCHAIN};
 use bitcoin_ext::cpfp::CpfpError;
 
 use crate::Wallet;
-use crate::chain::{ChainSource, ChainSourceClient};
+use crate::chain::{CachedChainSource, ChainSourceClient};
 use crate::exit::{ExitVtxo, ExitState};
 use crate::onchain::{
 	LocalUtxo, MakeCpfpFees, Utxo, OnchainWalletTrait,
@@ -345,7 +345,7 @@ impl OnchainWalletTrait for OnchainWallet {
 		Ok(ret)
 	}
 
-	async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+	async fn sync(&mut self, chain: &CachedChainSource) -> anyhow::Result<()> {
 		OnchainWallet::sync(self, chain).await
 	}
 
@@ -448,7 +448,7 @@ impl OnchainWalletTrait for OnchainWallet {
 }
 
 impl OnchainWallet {
-	pub async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+	pub async fn sync(&mut self, chain: &CachedChainSource) -> anyhow::Result<()> {
 		debug!("Starting wallet sync...");
 		debug!("Starting balance: {}", self.inner.balance());
 		trace!("Starting unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
@@ -597,7 +597,7 @@ impl OnchainWallet {
 		self.persist().await
 	}
 
-	pub async fn send(&mut self, chain: &ChainSource, dest: Address, amount: Amount, fee_rate: FeeRate
+	pub async fn send(&mut self, chain: &CachedChainSource, dest: Address, amount: Amount, fee_rate: FeeRate
 	)	-> anyhow::Result<Txid> {
 		let psbt = self.prepare_tx(&[(dest, amount)], fee_rate).await?;
 		let tx = self.sign_psbt(psbt).await?.extract_tx()?;
@@ -611,7 +611,7 @@ impl OnchainWallet {
 
 	pub async fn send_many(
 		&mut self,
-		chain: &ChainSource,
+		chain: &CachedChainSource,
 		destinations: &[(Address, Amount)],
 		fee_rate: FeeRate,
 	) -> anyhow::Result<Txid> {
@@ -628,7 +628,7 @@ impl OnchainWallet {
 
 	pub async fn drain(
 		&mut self,
-		chain: &ChainSource,
+		chain: &CachedChainSource,
 		destination: Address,
 		fee_rate: FeeRate,
 	) -> anyhow::Result<Txid> {
@@ -725,7 +725,7 @@ impl OnchainWallet {
 		Ok(())
 	}
 
-	async fn rebroadcast_txs(&mut self, chain: &ChainSource, sync_start: u64) -> anyhow::Result<Amount> {
+	async fn rebroadcast_txs(&mut self, chain: &CachedChainSource, sync_start: u64) -> anyhow::Result<Amount> {
 		let balance = self.inner.balance();
 
 		// Ultimately, let's try to rebroadcast all our unconfirmed txs.
@@ -751,7 +751,7 @@ impl OnchainWallet {
 
 	pub async fn initial_wallet_scan(
 		&mut self,
-		chain: &ChainSource,
+		chain: &CachedChainSource,
 		start_height: Option<BlockHeight>,
 	) -> anyhow::Result<Amount> {
 		info!("Starting initial wallet sync...");

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bark::onchain::{OnchainWalletTrait, OnchainWallet as BarkOnchainWallet};
 use bark::persist::BarkPersister;
 use bip39::Mnemonic;
@@ -22,7 +22,7 @@ use crate::Network;
 /// on top of the core inner `bark::Wallet`.
 pub struct OnchainWallet {
 	wallet: Arc<RwLock<BarkOnchainWallet>>,
-	chain: Arc<ChainSource>,
+	chain: Arc<CachedChainSource>,
 	/// For [`Self::send`]; neither the bdk wallet nor the trait exposes one.
 	network: bitcoin::Network,
 }
@@ -67,16 +67,14 @@ impl OnchainWallet {
 			.into());
 		};
 
-		let chain = Arc::new(
-			ChainSource::new(
-				chain_spec,
-				network,
-				None,
-				#[cfg(not(target_arch = "wasm32"))] None,
-			)
-				.await
-				.context("Failed to create chain source")?,
-		);
+		let chain = ChainSource::new(
+			chain_spec,
+			network,
+			#[cfg(not(target_arch = "wasm32"))] None,
+		)
+			.await
+			.context("Failed to create chain source")?;
+		let chain = Arc::new(CachedChainSource::new(chain, None));
 
 		Ok(Self {
 			wallet: Arc::new(RwLock::new(onchain)),

@@ -11,7 +11,7 @@ async fn chain_source_answering(status: u16) -> ChainSource {
 	let spec = ChainSourceSpec::Esplora {
 		url: format!("{}/esplora_status/{}", env!("ARK_CONTROL_URL"), status),
 	};
-	ChainSource::new(spec, bitcoin::Network::Regtest, None).await
+	ChainSource::new(spec, bitcoin::Network::Regtest).await
 		.expect("creating the chain source only needs the genesis lookup")
 }
 

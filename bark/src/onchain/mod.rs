@@ -41,7 +41,7 @@ use ark::Vtxo;
 use ark::vtxo::Full;
 use bitcoin_ext::{BlockHeight, BlockRef};
 
-use crate::chain::ChainSource;
+use crate::chain::CachedChainSource;
 
 
 /// Summary of a wallet transaction produced by [OnchainWallet::list_transaction_infos].
@@ -106,7 +106,7 @@ pub trait OnchainWalletTrait: std::any::Any + Send + Sync {
 	async fn address(&mut self) -> anyhow::Result<Address>;
 
 	/// Sync the wallet with the onchain network.
-	async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()>;
+	async fn sync(&mut self, chain: &CachedChainSource) -> anyhow::Result<()>;
 
 	/// Returns `true` if the given script pubkey belongs to the wallet's keychains.
 	async fn is_mine(&self, spk: &Script) -> anyhow::Result<bool>;

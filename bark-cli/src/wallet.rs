@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::str::FromStr;
 
 use anyhow::{Context, bail};
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bark::fs_perms;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bitcoin::Network;
@@ -537,8 +537,9 @@ async fn try_create_wallet(
 	let chain_url = config.esplora_address.as_ref().or(config.bitcoind_address.as_ref())
 		.context("no chain source configured")?;
 	let chain_proxy = bark::proxy::proxy_for_url(&config.socks5_proxy, chain_url)?;
-	let chain = ChainSource::new(chain_spec, net.as_bitcoin(), None, chain_proxy.as_deref()).await
+	let chain = ChainSource::new(chain_spec, net.as_bitcoin(), chain_proxy.as_deref()).await
 		.context("failed to create a chain source client with the config")?;
+	let chain = CachedChainSource::new(chain, None);
 	chain.require_version().await.context("chain source version check failed")?;
 
 	// generate seed

@@ -5,13 +5,13 @@ use bitcoin::{BlockHash, Network, OutPoint, ScriptBuf};
 use bitcoin::hashes::Hash;
 use bitcoin::hashes::sha256::HashEngine;
 
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bitcoin_ext::{BlockDelta, BlockHeight, TxStatus};
 
 use ark_testing::{sat, Bitcoind, BitcoindConfig, TestContext};
 use ark_testing::util::{get_bark_chain_source_from_env, TestContextChainSource};
 
-async fn setup_chain_source(name: impl AsRef<str>) -> (TestContext, ChainSource) {
+async fn setup_chain_source(name: impl AsRef<str>) -> (TestContext, CachedChainSource) {
 	let mut ctx = TestContext::new_minimal(name).await;
 	ctx.init_central_bitcoind().await;
 	ctx.init_central_electrs().await;
@@ -24,8 +24,9 @@ async fn setup_chain_source(name: impl AsRef<str>) -> (TestContext, ChainSource)
 			ctx.electrs.as_ref().expect("electrs is not started").chain_source()
 		}
 	};
-	(ctx, ChainSource::new(chain_source, Network::Regtest, None, None).await
-		.expect("failed to create chain source client"))
+	let chain_source = ChainSource::new(chain_source, Network::Regtest, None).await
+		.expect("failed to create chain source client");
+	(ctx, CachedChainSource::new(chain_source, None))
 }
 
 #[tokio::test]
@@ -35,7 +36,7 @@ async fn chain_source_requires_txindex() {
 	let cfg = BitcoindConfig { txindex: false, ..ctx.bitcoind_default_cfg("no_txindex") };
 	let bitcoind = ctx.new_bitcoind_with_cfg("no_txindex", cfg).await;
 
-	let err = ChainSource::new(bitcoind.chain_source(), Network::Regtest, None, None).await
+	let err = ChainSource::new(bitcoind.chain_source(), Network::Regtest, None).await
 		.err().expect("bitcoind without txindex should be rejected at startup");
 	assert!(format!("{:#}", err).contains("txindex"), "unexpected error: {:#}", err);
 }
@@ -46,7 +47,7 @@ async fn chain_source_without_explicit_protocol() {
 	assert!(!url.contains("://"), "url under test must have no scheme");
 
 	let spec = ChainSourceSpec::Esplora { url };
-	let result = ChainSource::new(spec, Network::Regtest, None, None).await;
+	let result = ChainSource::new(spec, Network::Regtest, None).await;
 	assert!(result.is_err(), "schemeless URL should fail gracefully, not panic");
 }
 
@@ -59,7 +60,7 @@ async fn test_bitcoind(ctx: &TestContext, id: usize) -> Bitcoind {
 
 #[tokio::test]
 async fn chain_source_tip() {
-	// `ChainSource::tip` caches the last-fetched height for a short TTL to
+	// `CachedChainSource::tip` caches the last-fetched height for a short TTL to
 	// coalesce sync bursts. Invalidate the cache whenever this test wants
 	// to observe a fresh fetch (new height, or backend errors); the cache
 	// behaviour itself is exercised by the unchanged loop below.
