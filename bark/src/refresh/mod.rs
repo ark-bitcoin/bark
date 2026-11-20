@@ -10,6 +10,6 @@
 pub mod planner;
 
 pub use planner::{
-	PlannedParticipation, PendingParticipation, PlanVtxo, PlannerConfig,
+	PlannedParticipation, PendingParticipation, PlanVtxo, PlannerConfig, RefreshRequest,
 	RefreshSchedule, WalletSnapshot, plan,
 };

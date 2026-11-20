@@ -1,16 +1,17 @@
 //! The planner of scheduled delegated refreshes.
 //!
 //! [plan] maps a [WalletSnapshot] to a [RefreshSchedule]: the delegated
-//! participations the server must hold. It is pure, with no I/O and no clock,
-//! so the wallet runs it on every sync and acts only on what differs from the
-//! pending state.
+//! participations the server must hold, and the VTXOs a caller refreshes right
+//! away. It is pure, with no I/O and no clock, so the wallet runs it on every
+//! sync and acts only on what differs from the pending state.
 //!
-//! A pending participation changes only for a lost input, a VTXO joining it,
-//! a rider leaving it for an earlier one, or an earlier height. It is never
-//! dropped. A changed one gets a [PlannedParticipation] that `supersedes` it,
-//! and an unchanged one a participation that `matches` it. One a later
-//! participation took every input of is `overlapped`. Every pending
-//! participation with a spendable input gets one of these three outcomes.
+//! A pending participation changes only for a request naming its inputs, a
+//! lost input, a VTXO joining it, a rider leaving it for an earlier one, or an
+//! earlier height. It is never dropped. A changed one gets a
+//! [PlannedParticipation] that `supersedes` it, and an unchanged one a
+//! participation that `matches` it. One a later participation took every
+//! input of is `overlapped`. Every pending participation with a spendable
+//! input gets one of these three outcomes.
 //!
 //! Each planned participation has a single output, so its inputs stay under
 //! the server's input cap and their sum under the most one output may hold.
@@ -88,6 +89,39 @@ pub struct WalletSnapshot {
 	pub cfg: PlannerConfig,
 }
 
+/// What a caller asks for: these VTXOs, refreshed this way.
+///
+/// The named VTXOs are taken whatever their state, even out of a
+/// participation a round holds. The server then refuses the submission.
+#[derive(Debug, Clone)]
+pub enum RefreshRequest {
+	/// The caller joins the next round itself. [RefreshSchedule::immediate]
+	/// gets the VTXOs and the must-refresh ones, plus the should-refresh ones
+	/// if that set is not empty, even out of a pending participation, up to
+	/// the caps of one participation. The requested VTXOs are always taken.
+	Interactive { vtxos: Vec<VtxoId> },
+	/// Next-round delegated participations, submitted by the flush. They get
+	/// the VTXOs and the must-refresh ones, plus the should-refresh ones if
+	/// that set is not empty, even out of a pending participation that is not
+	/// frozen.
+	Delegated { vtxos: Vec<VtxoId> },
+	/// A delegated participation scheduled at `height`. A VTXO already
+	/// scheduled earlier keeps its schedule; a height at or below the tip
+	/// means the next round.
+	Scheduled { vtxos: Vec<VtxoId>, height: BlockHeight },
+}
+
+impl RefreshRequest {
+	/// The VTXOs the request names.
+	pub fn vtxos(&self) -> &[VtxoId] {
+		match self {
+			Self::Interactive { vtxos }
+			| Self::Delegated { vtxos }
+			| Self::Scheduled { vtxos, .. } => vtxos,
+		}
+	}
+}
+
 /// A delegated participation the server must hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedParticipation {
@@ -123,10 +157,13 @@ impl PlannedParticipation {
 	}
 }
 
-/// The outcome of planning: the participations the server must hold.
+/// The outcome of planning: the participations the server must hold and
+/// the VTXOs the caller refreshes right away.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefreshSchedule {
 	pub participations: Vec<PlannedParticipation>,
+	/// The VTXOs an interactive request refreshes right away; empty otherwise.
+	pub immediate: Vec<VtxoId>,
 	/// The pending participations a later one took every spendable input
 	/// of. The server already dropped them.
 	pub overlapped: Vec<RoundStateId>,
@@ -145,7 +182,11 @@ impl RefreshSchedule {
 	/// Always empty for a schedule from [plan]; it guards the code that acts
 	/// on one.
 	pub fn uncovered(&self, snapshot: &WalletSnapshot) -> Vec<RoundStateId> {
-		let spendable = snapshot.vtxos.iter().map(|v| v.id).collect::<HashSet<_>>();
+		// The caller refreshes the immediate VTXOs, so the server drops the
+		// participation holding them.
+		let spendable = snapshot.vtxos.iter().map(|v| v.id)
+			.filter(|id| !self.immediate.contains(id))
+			.collect::<HashSet<_>>();
 		let covered = self.participations.iter()
 			.flat_map(|p| p.matches.iter().chain(p.supersedes.iter()))
 			.chain(self.overlapped.iter())
@@ -209,6 +250,27 @@ fn within_amount(cfg: &PlannerConfig, total: Amount) -> bool {
 /// The sum of `amounts`, saturating rather than overflowing.
 fn sum_amounts(amounts: impl IntoIterator<Item = Amount>) -> Amount {
 	amounts.into_iter().fold(Amount::ZERO, |acc, a| acc.checked_add(a).unwrap_or(Amount::MAX))
+}
+
+/// The `candidates`, in order, that fit in a participation already holding
+/// `count` inputs worth `total`. A candidate over either cap is skipped.
+pub(crate) fn fill_within_caps(
+	cfg: &PlannerConfig,
+	mut count: usize,
+	mut total: Amount,
+	candidates: impl IntoIterator<Item = (VtxoId, Amount)>,
+) -> Vec<VtxoId> {
+	let mut taken = Vec::new();
+	for (id, amount) in candidates {
+		let with = sum_amounts([total, amount]);
+		if count >= cfg.max_inputs || !within_amount(cfg, with) {
+			continue;
+		}
+		taken.push(id);
+		count += 1;
+		total = with;
+	}
+	taken
 }
 
 /// The sooner of two schedules, where the next round comes before any height.
@@ -290,24 +352,33 @@ struct Draft {
 	open: Vec<OpenParticipation>,
 	/// The pending participations a later one took every input of.
 	overlapped: Vec<RoundStateId>,
+	/// The VTXOs an interactive or delegated request refreshes in the next
+	/// round.
+	immediate: HashSet<VtxoId>,
 	/// The new participations to submit.
 	fresh: Vec<PlannedParticipation>,
 }
 
-/// What [plan] reads: the snapshot, its VTXOs by id and the frozen pending
-/// participations. No step changes it.
+/// What [plan] reads: the snapshot, its VTXOs by id, the request and the frozen
+/// pending participations. No step changes it.
 struct Planner<'a> {
 	snapshot: &'a WalletSnapshot,
 	cfg: &'a PlannerConfig,
 	vtxos: HashMap<VtxoId, &'a PlanVtxo>,
 	/// The latest pending participation holding each input.
 	owner: HashMap<VtxoId, RoundStateId>,
+	/// The spendable VTXOs the request names.
+	requested: HashSet<VtxoId>,
+	/// The height a scheduled request asks for, if above the tip.
+	requested_height: Option<BlockHeight>,
+	/// The request if it is for the next round: interactive or delegated.
+	immediate_request: Option<&'a RefreshRequest>,
 	/// The frozen pending participations, which stand as they are.
 	frozen: Vec<PlannedParticipation>,
 }
 
 impl<'a> Planner<'a> {
-	fn new(snapshot: &'a WalletSnapshot) -> Planner<'a> {
+	fn new(snapshot: &'a WalletSnapshot, request: Option<&'a RefreshRequest>) -> Planner<'a> {
 		let vtxos = snapshot.vtxos.iter().map(|v| (v.id, v)).collect::<HashMap<_, _>>();
 		// The server drops every participation sharing an input with one it
 		// accepts, so an input belongs to the latest pending participation
@@ -321,7 +392,25 @@ impl<'a> Planner<'a> {
 				}
 				m
 			});
-		let planner = Planner { snapshot, cfg: &snapshot.cfg, vtxos, owner, frozen: Vec::new() };
+		let requested = request.map(|r| {
+			r.vtxos().iter().copied().filter(|id| vtxos.contains_key(id)).collect::<HashSet<_>>()
+		}).unwrap_or_default();
+		// A height at or below the tip is due now: the next round.
+		let requested_height = match request {
+			Some(RefreshRequest::Scheduled { height, .. }) if *height > snapshot.tip => Some(*height),
+			_ => None,
+		};
+		let immediate_request = request.filter(|r| !matches!(r, RefreshRequest::Scheduled { .. }));
+		let planner = Planner {
+			snapshot,
+			cfg: &snapshot.cfg,
+			vtxos,
+			owner,
+			requested,
+			requested_height,
+			immediate_request,
+			frozen: Vec::new(),
+		};
 		let frozen = snapshot.pending.iter()
 			.filter(|p| planner.is_frozen(p))
 			.map(|p| PlannedParticipation::matching(p.inputs.clone(), p.height, p.state_id))
@@ -334,15 +423,15 @@ impl<'a> Planner<'a> {
 	}
 
 	/// Whether a VTXO is a rider: a must- or should-refresh VTXO, placed
-	/// last.
+	/// last. A requested VTXO is never a rider.
 	fn is_rider(&self, v: &PlanVtxo) -> bool {
-		v.must_refresh || v.should_refresh
+		(v.must_refresh || v.should_refresh) && !self.requested.contains(&v.id)
 	}
 
 	/// Whether a VTXO is scheduled at all. A VTXO over the amount cap is
-	/// left out.
+	/// left out unless requested, so the caller sees its submission fail.
 	fn plannable(&self, v: &PlanVtxo) -> bool {
-		within_amount(self.cfg, v.amount)
+		within_amount(self.cfg, v.amount) || self.requested.contains(&v.id)
 	}
 
 	/// The [Span] of `inputs`, riders left out unless there are only riders.
@@ -364,9 +453,26 @@ impl<'a> Planner<'a> {
 
 	/// Whether a pending participation is frozen: close enough to its height
 	/// that a round may hold it, so it keeps all its inputs. A displaced one is
-	/// gone on the server, so it is never frozen.
+	/// gone on the server, so it is never frozen. An interactive or delegated
+	/// request naming one of its inputs opens it up: the server drops it on
+	/// accepting the request, so its other inputs are resubmitted.
 	fn is_frozen(&self, p: &PendingParticipation) -> bool {
-		self.snapshot.is_frozen(p.height) && !self.displaced(p)
+		self.snapshot.is_frozen(p.height) && !self.displaced(p) && !(
+			self.immediate_request.is_some()
+				&& p.inputs.iter().any(|id| self.requested.contains(id))
+		)
+	}
+
+	/// Whether an open participation keeps the inputs the request names. A
+	/// scheduled request leaves them when it asks for a height no sooner than
+	/// the participation's own, so the earlier schedule wins. Any other request
+	/// takes them out. A pending next-round participation is frozen, unless a
+	/// next-round request opened it.
+	fn keeps_requested(&self, pending: &PendingParticipation) -> bool {
+		match (self.immediate_request, self.requested_height, pending.height) {
+			(None, Some(h), Some(current)) => h >= current,
+			_ => false,
+		}
 	}
 
 	/// The inputs of the frozen participations.
@@ -412,7 +518,11 @@ impl<'a> Planner<'a> {
 		let mut due_now = Vec::new();
 		let mut riders = Vec::new();
 		for (expiry, id) in unassigned {
-			let Some(due) = self.snapshot.due_height(expiry) else {
+			let mut height = self.snapshot.due_height(expiry);
+			if self.requested.contains(&id) {
+				height = sooner(height, self.requested_height);
+			}
+			let Some(due) = height else {
 				due_now.push(id);
 				continue;
 			};
@@ -439,17 +549,18 @@ impl<'a> Planner<'a> {
 }
 
 impl Draft {
-	/// The VTXOs the draft's participations hold.
+	/// The VTXOs the draft's participations and immediate set hold.
 	fn placed(&self) -> HashSet<VtxoId> {
 		self.open.iter().flat_map(|p| p.inputs.iter().copied())
+			.chain(self.immediate.iter().copied())
 			.chain(self.fresh.iter().flat_map(|p| p.inputs.iter().copied()))
 			.collect()
 	}
 
 	/// Add the pending participations that are not frozen to `open`, with their
-	/// spendable inputs. Latest first, so an input two of them share goes to
-	/// the later one, which the server kept. A displaced one left with no input
-	/// is overlapped.
+	/// spendable inputs the request does not take. Latest first, so an input
+	/// two of them share goes to the later one, which the server kept. A
+	/// displaced one left with no input is overlapped.
 	fn keep_open(&mut self, planner: &Planner) {
 		let frozen_inputs = planner.frozen_inputs();
 		let mut assigned = HashSet::new();
@@ -458,9 +569,15 @@ impl Draft {
 			.collect::<Vec<_>>();
 		pending_sorted.sort_by_key(|p| std::cmp::Reverse(p.state_id.0));
 		for pending in pending_sorted {
-			let survivors = pending.inputs.iter().copied()
+			let held = pending.inputs.iter().copied()
 				.filter(|id| planner.vtxos.contains_key(id))
 				.filter(|id| !frozen_inputs.contains(id) && !assigned.contains(id))
+				.collect::<Vec<_>>();
+			// An input the request takes from its latest holder is not handed
+			// to an earlier one, which the server no longer holds it in.
+			assigned.extend(held.iter().copied());
+			let survivors = held.into_iter()
+				.filter(|id| !planner.requested.contains(id) || planner.keeps_requested(pending))
 				.collect::<Vec<_>>();
 			if survivors.is_empty() {
 				if planner.displaced(pending) {
@@ -468,7 +585,6 @@ impl Draft {
 				}
 				continue;
 			}
-			assigned.extend(survivors.iter().copied());
 			let span = planner.span_of(&survivors).expect("not empty");
 			self.open.push(OpenParticipation {
 				state_id: pending.state_id,
@@ -483,6 +599,72 @@ impl Draft {
 		self.overlapped.sort_by_key(|id| id.0);
 	}
 
+	/// For an interactive or delegated request, pick the VTXOs to refresh in
+	/// the next round and take them out of the open participations.
+	///
+	/// They are the requested VTXOs, the must-refresh ones, and, once that set
+	/// is not empty, the should-refresh ones. Inputs of frozen participations
+	/// stay where they are. An interactive request ends up as a single
+	/// participation, so the extra VTXOs are added soonest expiry first, only
+	/// while the input and amount caps allow. An open participation left with
+	/// no input leaves the schedule: the server drops it once the refresh
+	/// spends its inputs.
+	fn take_immediate(&mut self, planner: &Planner) {
+		let Some(req) = planner.immediate_request else {
+			return;
+		};
+		let frozen_inputs = planner.frozen_inputs();
+		let mut immediate = planner.requested.clone();
+		let interactive = matches!(req, RefreshRequest::Interactive { .. });
+		let eligible = |v: &&PlanVtxo| {
+			!frozen_inputs.contains(&v.id) && !immediate.contains(&v.id) && planner.plannable(v)
+		};
+		fn by_expiry(mut v: Vec<&PlanVtxo>) -> Vec<&PlanVtxo> {
+			v.sort_by_key(|v| (v.expiry, v.id));
+			v
+		}
+		let vtxos = &planner.snapshot.vtxos;
+		let mut along = by_expiry(vtxos.iter().filter(|v| v.must_refresh).filter(eligible)
+			.collect());
+		if !immediate.is_empty() || !along.is_empty() {
+			along.extend(by_expiry(vtxos.iter()
+				.filter(|v| v.should_refresh && !v.must_refresh)
+				.filter(eligible)
+				.collect()));
+		}
+		let along = along.into_iter().map(|v| (v.id, v.amount));
+		if interactive {
+			let total = planner.amount_of(&immediate.iter().copied().collect::<Vec<_>>());
+			let taken = fill_within_caps(planner.cfg, immediate.len(), total, along);
+			immediate.extend(taken);
+		} else {
+			immediate.extend(along.map(|(id, _)| id));
+		}
+		for planned in self.open.iter_mut() {
+			let before = planned.inputs.len();
+			planned.inputs.retain(|id| !immediate.contains(id));
+			if planned.inputs.len() != before {
+				planned.changed = true;
+				planned.span = planner.span_of(&planned.inputs).unwrap_or(planned.span);
+			}
+		}
+		self.open.retain(|p| !p.inputs.is_empty());
+		self.immediate = immediate;
+	}
+
+	/// For a delegated request, turn the immediate VTXOs into next-round
+	/// participations, split at the caps. They supersede the pending
+	/// participations that held their inputs. Nothing joins them later: a
+	/// next-round participation is frozen from submission.
+	fn delegate_next_round(&mut self, planner: &Planner) {
+		if !planner.immediate_request.is_some_and(|r| matches!(r, RefreshRequest::Delegated { .. })) {
+			return;
+		}
+		let mut next_round = self.immediate.drain().collect::<Vec<_>>();
+		next_round.sort();
+		self.fresh.extend(planner.next_round(&next_round));
+	}
+
 	/// Place each cluster in the smallest open participation it fits, by expiry
 	/// spread and caps, and move that participation to the cluster's height if
 	/// sooner. A cluster that fits none becomes a new participation. Nothing
@@ -490,7 +672,8 @@ impl Draft {
 	fn join_clusters(&mut self, planner: &Planner, clusters: Vec<Cluster>) {
 		let cfg = planner.cfg;
 		for cluster in clusters {
-			// A next-round participation is frozen from submission.
+			// A next-round participation is frozen from submission, even one a
+			// request opened.
 			let target = self.open.iter_mut()
 				.filter(|p| p.height.is_some())
 				.filter(|p| p.inputs.len() + cluster.inputs.len() <= cfg.max_inputs)
@@ -580,7 +763,7 @@ impl Draft {
 	/// changed, then the new ones. A changed or new participation supersedes
 	/// every pending participation holding one of its inputs.
 	fn finish(self, planner: &Planner) -> RefreshSchedule {
-		let Draft { open, overlapped, fresh } = self;
+		let Draft { open, overlapped, immediate, fresh } = self;
 		let holders = planner.snapshot.pending.iter()
 			.flat_map(|p| p.inputs.iter().map(move |id| (*id, p.state_id)))
 			.fold(HashMap::<VtxoId, Vec<RoundStateId>>::new(), |mut m, (id, s)| {
@@ -623,11 +806,12 @@ impl Draft {
 			participations[planner.frozen.len()..].iter().all(|p| {
 				p.inputs.iter().all(|id| !frozen_inputs.contains(id))
 					&& p.supersedes.iter().all(|id| !frozen_ids.contains(id))
-			})
+			}) && immediate.iter().all(|id| !frozen_inputs.contains(id))
 		}, "a frozen participation shares an input with the schedule");
 
 		let placed = participations.iter()
 			.flat_map(|p| p.inputs.iter().copied())
+			.chain(immediate.iter().copied())
 			.collect::<HashSet<_>>();
 		let mut unrefreshable = planner.snapshot.vtxos.iter()
 			.filter(|v| !planner.plannable(v) && !placed.contains(&v.id))
@@ -635,21 +819,25 @@ impl Draft {
 			.collect::<Vec<_>>();
 		unrefreshable.sort();
 
-		RefreshSchedule { participations, overlapped, unrefreshable, rounds_disabled: false }
+		let mut immediate = immediate.into_iter().collect::<Vec<_>>();
+		immediate.sort();
+		RefreshSchedule { participations, immediate, overlapped, unrefreshable, rounds_disabled: false }
 	}
 }
 
-/// Compute the [RefreshSchedule] for a snapshot.
-pub fn plan(snapshot: &WalletSnapshot) -> RefreshSchedule {
+/// Compute the [RefreshSchedule] for a snapshot and an optional request.
+pub fn plan(snapshot: &WalletSnapshot, request: Option<&RefreshRequest>) -> RefreshSchedule {
 	if snapshot.cfg.rounds_disabled() {
 		let participations = snapshot.pending.iter()
 			.map(|p| PlannedParticipation::matching(p.inputs.clone(), p.height, p.state_id))
 			.collect();
 		return RefreshSchedule { participations, rounds_disabled: true, ..Default::default() };
 	}
-	let planner = Planner::new(snapshot);
+	let planner = Planner::new(snapshot, request);
 	let mut draft = Draft::default();
 	draft.keep_open(&planner);
+	draft.take_immediate(&planner);
+	draft.delegate_next_round(&planner);
 	let Unassigned { clusters, due_now, riders } = planner.unassigned(&draft);
 	draft.join_clusters(&planner, clusters);
 	draft.fresh.extend(planner.next_round(&due_now));
