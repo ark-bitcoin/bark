@@ -317,6 +317,7 @@ impl Server {
 			required_board_confirmations: self.config.required_board_confirmations,
 			max_user_invoice_cltv_delta: self.config.max_user_invoice_cltv_delta,
 			min_board_amount: self.config.min_board_amount,
+			max_board_amount: self.config.max_board_amount,
 			offboard_feerate: self.offboard_feerate(),
 			max_offboard_inputs: 100,
 			max_round_participation_outputs: self.config.max_round_participation_outputs,

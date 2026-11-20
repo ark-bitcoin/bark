@@ -168,6 +168,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			required_board_confirmations: v.required_board_confirmations as u32,
 			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.into(),
 			min_board_amount: v.min_board_amount.to_sat(),
+			max_board_amount: v.max_board_amount.map(|v| v.to_sat()),
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			max_offboard_inputs: v.max_offboard_inputs as u32,
 			max_round_participation_outputs: v.max_round_participation_outputs as u32,
@@ -213,6 +214,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			max_user_invoice_cltv_delta: check_block_delta(v.max_user_invoice_cltv_delta)
 				.map_err(|_| "invalid max_user_invoice_cltv_delta")?,
 			min_board_amount: Amount::from_sat(v.min_board_amount),
+			max_board_amount: v.max_board_amount.map(Amount::from_sat),
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			max_offboard_inputs: v.max_offboard_inputs as usize,
 			// Servers from before this field allowed a whole round.
@@ -850,6 +852,7 @@ mod test {
 			required_board_confirmations: 1,
 			max_user_invoice_cltv_delta: 50,
 			min_board_amount: 0,
+			max_board_amount: None,
 			ln_receive_anti_dos_required: false,
 			#[allow(deprecated)]
 			offboard_feerate_sat_vkb: 1000,

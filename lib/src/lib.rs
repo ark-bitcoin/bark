@@ -79,6 +79,12 @@ pub struct ArkInfo {
 	pub max_user_invoice_cltv_delta: BlockDelta,
 	/// Minimum amount for a board the server will cosign
 	pub min_board_amount: Amount,
+	/// The largest board vtxo amount the server cosigns. Zero means boards are
+	/// disabled.
+	///
+	/// It tells users what the server refuses. Clients don't need to enforce
+	/// it, the server does.
+	pub max_board_amount: Option<Amount>,
 
 	/// The number of blocks a VTXO lives before it expires.
 	///

@@ -3134,6 +3134,7 @@ mod test {
 			required_board_confirmations: 1,
 			max_user_invoice_cltv_delta: BlockDelta::new(100),
 			min_board_amount: Amount::from_sat(1000),
+			max_board_amount: None,
 			vtxo_expiry_delta: BlockDelta::new(1000),
 			offboard_feerate: bitcoin::FeeRate::ZERO,
 			max_offboard_inputs: 1,

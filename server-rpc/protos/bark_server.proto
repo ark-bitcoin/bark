@@ -144,7 +144,12 @@ message ArkInfo {
 	// disabled.
 	optional uint64 max_round_amount = 25;
 
-	// last index: 25
+	// The largest board vtxo amount the server cosigns. Zero means boards are
+	// disabled. It tells users what the server refuses; the server enforces
+	// it at cosign time.
+	optional uint64 max_board_amount = 26;
+
+	// last index: 26
 }
 
 message OffboardFeeRateResponse {
