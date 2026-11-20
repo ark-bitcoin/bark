@@ -377,6 +377,10 @@ impl Wallet {
 				trace!("Received recovery VTXO IDs, ignoring");
 				true
 			}
+			Some(Message::BoardVtxoCreated(_)) => {
+				trace!("Received board vtxo created message, ignoring");
+				true
+			}
 			Some(Message::LightningSendFinished(msg)) => {
 				if let Err(e) = self.handle_lightning_send_finished(msg).await {
 					error!("Error handling lightning send finished notification: {:#}", e);
