@@ -157,6 +157,7 @@ impl crate::Server {
 		cosign_attestation: Vec<u8>,
 		blinded_mailbox_id: BlindedMailboxIdentifier,
 		register_attestation: BoardRegisterAttestation,
+		signed_funding_tx: Transaction,
 	) -> anyhow::Result<BoardTrust> {
 		// Disabled boards also refuse the boards cosigned before.
 		if self.board_policy().max_amount == Some(Amount::ZERO) {
@@ -165,6 +166,9 @@ impl crate::Server {
 
 		let params = params.check().badarg("invalid board")?;
 		let utxo = params.utxo();
+		if signed_funding_tx.input.iter().any(|i| i.witness.is_empty() && i.script_sig.is_empty()) {
+			return badarg!("funding tx is not signed");
+		}
 
 		CosignAttestation::verify(&cosign_attestation, utxo, self.server_pubkey)?;
 		params.build_server_vtxos(exit_sig, blinded_mailbox_id, &register_attestation)
@@ -175,8 +179,17 @@ impl crate::Server {
 			return Ok(trust);
 		}
 
-		let tx_info = bcd::custom_get_raw_transaction_info(&self.bitcoind, utxo.txid, None).await
+		let mut tx_info = bcd::custom_get_raw_transaction_info(&self.bitcoind, utxo.txid, None).await
 			.with_context(|| format!("failed to fetch funding tx {}", utxo.txid))?;
+		if tx_info.is_none() {
+			self.check_board_blocklist(&signed_funding_tx, utxo).await?;
+			// A failed submit is not an error: the lookup below decides.
+			if let Err(e) = bcd::broadcast_tx(&self.bitcoind, &signed_funding_tx).await {
+				info!("Failed to submit board funding tx {}: {}", utxo.txid, e);
+			}
+			tx_info = bcd::custom_get_raw_transaction_info(&self.bitcoind, utxo.txid, None).await
+				.with_context(|| format!("failed to fetch funding tx {}", utxo.txid))?;
+		}
 		let tx_info = tx_info.badarg("board funding tx not found")?;
 
 		// Short of confirmations is retryable: the client tries again later.

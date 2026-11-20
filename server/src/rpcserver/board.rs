@@ -61,6 +61,7 @@ impl rpc::server::BoardService for crate::Server {
 
 		let trust = self.register_board(
 			params, exit_sig, req.cosign_attestation, blinded_mailbox_id, register_attestation,
+			signed_funding_tx,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::board_server::RegisterBoardResponse {

@@ -256,12 +256,9 @@ async fn board_service_validates_requests_and_creates_vtxos() {
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("no board cosign session"), "{err}");
 
-		// Registering before the funding tx is out is refused
 		let mailbox_key = Keypair::new(&SECP, &mut thread_rng());
 		let mailbox_id = MailboxIdentifier::from_pubkey(mailbox_key.public_key());
 		let register = register_request(&unchecked, &user, &resp, mailbox_id);
-		let err = rpc.register_board(register.clone()).await.unwrap_err();
-		assert!(err.message().contains("funding tx not found"), "{err}");
 		send_funding_tx(&unchecked).await;
 
 		// A register attestation for another mailbox is refused
@@ -281,6 +278,14 @@ async fn board_service_validates_requests_and_creates_vtxos() {
 		}).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("invalid cosign attestation"), "{err}");
+
+		// An unsigned funding tx is refused
+		let err = rpc.register_board(protos::board_server::RegisterBoardRequest {
+			signed_funding_tx: bitcoin::consensus::serialize(&unchecked.unsigned_funding_tx),
+			..register.clone()
+		}).await.unwrap_err();
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+		assert!(err.message().contains("funding tx is not signed"), "{err}");
 
 		// The board registers while its funding tx is in the mempool. A client
 		// that lost the first response registers again.
@@ -316,6 +321,15 @@ async fn board_service_validates_requests_and_creates_vtxos() {
 
 		// Registering a trusted board says so
 		assert!(rpc.register_board(register).await.unwrap().into_inner().trusted);
+	}).await;
+
+	// Register a board whose funding tx isn't on the network: the server submits it
+	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (unchecked, resp) = cosign(&user).await;
+		rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id)).await.unwrap();
+		let txid = unchecked.unsigned_funding_tx.compute_txid();
+		assert!(client.get_raw_mempool().unwrap().contains(&txid));
 	}).await;
 
 	// Register a board after its funding tx confirmed
