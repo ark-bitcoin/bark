@@ -529,6 +529,7 @@ pub struct BarkSdkBuilder<'a> {
 	srv: &'a dyn super::ToArkUrl,
 	fund_amount: Option<Amount>,
 	board_amounts: Vec<Amount>,
+	legacy_boards: bool,
 	mod_cfg: Option<Box<dyn FnOnce(&mut bark::Config)>>,
 	mnemonic: Option<bip39::Mnemonic>,
 }
@@ -545,6 +546,7 @@ impl<'a> BarkSdkBuilder<'a> {
 			srv,
 			fund_amount: None,
 			board_amounts: Vec::new(),
+			legacy_boards: false,
 			mod_cfg: None,
 			mnemonic: None,
 		}
@@ -579,6 +581,13 @@ impl<'a> BarkSdkBuilder<'a> {
 	/// each call appends a separate board.
 	pub fn boarded(mut self, amount: Amount) -> Self {
 		self.board_amounts.push(amount);
+		self
+	}
+
+	/// Board the [Self::boarded] amounts through the legacy board endpoints,
+	/// like a bark from before the board service.
+	pub fn legacy_boards(mut self) -> Self {
+		self.legacy_boards = true;
 		self
 	}
 
@@ -647,7 +656,27 @@ impl<'a> BarkSdkBuilder<'a> {
 			onchain.sync(wallet.chain()).await.context("onchain sync after funding")?;
 		}
 
-		if !self.board_amounts.is_empty() {
+		if self.legacy_boards && !self.board_amounts.is_empty() {
+			let ark_info = wallet.ark_info().await?.context("no ark info")?;
+			for amount in &self.board_amounts {
+				let (keypair, _) = wallet.derive_store_next_keypair().await?;
+				let expiry_height = wallet.chain().tip().await? + ark_info.vtxo_lifetime;
+				#[allow(deprecated)]
+				let funding = wallet.legacy_board_funding_address(keypair.public_key(), expiry_height)
+					.await?;
+				let psbt = {
+					let mut onchain = onchain.write().await;
+					let fee_rate = wallet.chain().fee_rates().await.regular;
+					let psbt = onchain.prepare_tx(&[(funding.address().clone(), *amount)], fee_rate)
+						.await?;
+					onchain.finish_psbt(psbt).await?
+				};
+				let board = wallet.board_psbt(psbt, &funding).await.context("legacy board")?;
+				self.ctx.await_transaction(board.funding_tx.compute_txid()).await;
+			}
+			self.ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+			wallet.sync_pending_boards().await?;
+		} else if !self.board_amounts.is_empty() {
 			self.ctx.try_board(&wallet, &self.board_amounts).await?;
 		}
 

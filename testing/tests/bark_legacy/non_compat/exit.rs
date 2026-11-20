@@ -28,7 +28,7 @@ use ark_testing::{
 	sat, signed_sat,
 };
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
-use ark_testing::daemon::captaind::{self, ArkClient};
+use ark_testing::daemon::captaind::{self, ArkClient, BoardClient};
 use ark_testing::exit::{complete_exit, progress_exit_until_awaiting_delta};
 use ark_testing::util::BarkVersion;
 
@@ -679,18 +679,18 @@ async fn bark_should_exit_a_pending_board() {
 	struct InvalidSigProxy;
 
 	#[async_trait::async_trait]
-	impl captaind::proxy::ArkRpcProxy for InvalidSigProxy {
-		async fn register_board_vtxo(
+	impl captaind::proxy::BoardRpcProxy for InvalidSigProxy {
+		async fn register_board(
 			&self,
-			_upstream: &mut ArkClient,
-			_req: protos::BoardVtxoRequest,
-		) -> Result<protos::Empty, tonic::Status> {
+			_upstream: &mut BoardClient,
+			_req: protos::board_server::RegisterBoardRequest,
+		) -> Result<protos::board_server::RegisterBoardResponse, tonic::Status> {
 			Err(tonic::Status::invalid_argument("Invalid signature"))
 		}
 	}
 
 	let srv = ctx.captaind("server").create().await;
-	let proxy = srv.start_proxy_no_mailbox(InvalidSigProxy).await;
+	let proxy = srv.proxy().await.board(InvalidSigProxy).start().await;
 	let bark = ctx.bark("bark1", &proxy.address).funded(sat(1_000_000)).create().await;
 	let board_amount = sat(500_000);
 	let res = bark.try_board(board_amount).await;

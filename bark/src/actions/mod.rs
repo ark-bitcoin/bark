@@ -9,6 +9,7 @@
 
 pub mod arkoor_receive;
 pub mod arkoor_send;
+pub mod board;
 pub mod board_legacy;
 pub mod lightning;
 pub mod offboard;
@@ -27,6 +28,7 @@ use crate::movement::error::MovementError;
 use crate::{Wallet, WalletVtxo};
 use crate::actions::arkoor_receive::ArkoorReceive;
 use crate::actions::arkoor_send::ArkoorSend;
+use crate::actions::board::Board;
 use crate::actions::board_legacy::BoardLegacy;
 use crate::actions::lightning::pay::LightningSend;
 use crate::actions::lightning::receive::LightningReceive;
@@ -50,6 +52,8 @@ pub enum WalletActionCheckpoint {
 	ArkoorReceive(ArkoorReceive),
 	#[serde(rename = "Board")]
 	BoardLegacy(BoardLegacy),
+	#[serde(rename = "BoardV2")]
+	Board(Board),
 	Offboard(Offboard),
 	Recovery(Recovery),
 }
@@ -62,6 +66,7 @@ impl WalletActionCheckpoint {
 			WalletActionCheckpoint::ArkoorSend(s) => s.id(),
 			WalletActionCheckpoint::ArkoorReceive(r) => r.id(),
 			WalletActionCheckpoint::BoardLegacy(s) => s.id(),
+			WalletActionCheckpoint::Board(s) => s.id(),
 			WalletActionCheckpoint::Offboard(o) => o.id(),
 			WalletActionCheckpoint::Recovery(r) => r.id(),
 		}
@@ -119,6 +124,20 @@ impl WalletActionCheckpoint {
 	pub fn into_arkoor_receive(self) -> Option<ArkoorReceive> {
 		match self {
 			WalletActionCheckpoint::ArkoorReceive(r) => Some(r),
+			_ => None,
+		}
+	}
+
+	pub fn as_board(&self) -> Option<&Board> {
+		match self {
+			WalletActionCheckpoint::Board(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	pub fn into_board(self) -> Option<Board> {
+		match self {
+			WalletActionCheckpoint::Board(s) => Some(s),
 			_ => None,
 		}
 	}
@@ -187,6 +206,12 @@ impl From<ArkoorSend> for WalletActionCheckpoint {
 impl From<ArkoorReceive> for WalletActionCheckpoint {
 	fn from(r: ArkoorReceive) -> Self {
 		WalletActionCheckpoint::ArkoorReceive(r)
+	}
+}
+
+impl From<Board> for WalletActionCheckpoint {
+	fn from(s: Board) -> Self {
+		WalletActionCheckpoint::Board(s)
 	}
 }
 

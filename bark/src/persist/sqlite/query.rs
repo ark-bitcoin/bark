@@ -3,12 +3,13 @@ use std::iter;
 use std::str::FromStr;
 
 use anyhow::{Context, ensure};
-use bitcoin::{Amount, Network, SignedAmount, Txid};
+use bitcoin::{Amount, Network, Psbt, SignedAmount, Txid};
 use bitcoin::consensus;
 use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::hex::DisplayHex;
-use bitcoin::secp256k1::PublicKey;
+use bitcoin::secp256k1::{schnorr, PublicKey};
 use chrono::DateTime;
+use bitcoin_ext::{BlockDelta, BlockHeight};
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql, Transaction};
 
@@ -22,7 +23,7 @@ use crate::exit::{ExitState, ExitStateKind, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::persist::{RoundStateId, StoredRoundState};
 use crate::persist::models::{
-	PaidInvoice, SerdeRoundState, SettledLightningReceive, StoredExit, Unlocked,
+	PaidInvoice, SerdeRoundState, SettledLightningReceive, StoredBoard, StoredExit, Unlocked,
 };
 use crate::persist::sqlite::convert::{row_to_movement, row_to_wallet_vtxo, rows_to_wallet_vtxos};
 use crate::round::RoundState;
@@ -1064,6 +1065,66 @@ pub fn remove_wallet_action_checkpoint(
 	Ok(())
 }
 
+
+pub fn store_board(conn: &Connection, board: &StoredBoard) -> anyhow::Result<()> {
+	let query = "
+		INSERT INTO bark_board (
+			action_id, funding_psbt, movement_id, user_pubkey, server_pubkey,
+			ephemeral_server_pubkey, expiry_height, exit_delta, vtxo_amount_sat, funding_vout,
+			exit_sig, cosign_attestation
+		) VALUES (
+			:action_id, :funding_psbt, :movement_id, :user_pubkey, :server_pubkey,
+			:ephemeral_server_pubkey, :expiry_height, :exit_delta, :vtxo_amount_sat, :funding_vout,
+			:exit_sig, :cosign_attestation
+		) ON CONFLICT(action_id) DO NOTHING";
+	let mut statement = conn.prepare(query)?;
+	statement.execute(named_params! {
+		":action_id": board.action_id,
+		":funding_psbt": board.funding_psbt.serialize(),
+		":movement_id": board.movement_id.0,
+		":user_pubkey": board.user_pubkey.serialize().to_vec(),
+		":server_pubkey": board.server_pubkey.serialize().to_vec(),
+		":ephemeral_server_pubkey": board.ephemeral_server_pubkey.serialize().to_vec(),
+		":expiry_height": u32::from(board.expiry_height),
+		":exit_delta": u16::from(board.exit_delta),
+		":vtxo_amount_sat": i64::try_from(board.vtxo_amount.to_sat())?,
+		":funding_vout": board.funding_vout,
+		":exit_sig": board.exit_sig.serialize().to_vec(),
+		":cosign_attestation": board.cosign_attestation,
+	})?;
+	Ok(())
+}
+
+pub fn get_board(conn: &Connection, action_id: &WalletActionId) -> anyhow::Result<Option<StoredBoard>> {
+	let query = "SELECT * FROM bark_board WHERE action_id = :action_id";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query(named_params! { ":action_id": action_id })?;
+	let Some(row) = rows.next()? else {
+		return Ok(None);
+	};
+
+	let funding_psbt: Vec<u8> = row.get("funding_psbt")?;
+	let user_pubkey: Vec<u8> = row.get("user_pubkey")?;
+	let server_pubkey: Vec<u8> = row.get("server_pubkey")?;
+	let ephemeral_server_pubkey: Vec<u8> = row.get("ephemeral_server_pubkey")?;
+	let vtxo_amount_sat: i64 = row.get("vtxo_amount_sat")?;
+	let exit_sig: Vec<u8> = row.get("exit_sig")?;
+	Ok(Some(StoredBoard {
+		action_id: row.get("action_id")?,
+		funding_psbt: Psbt::deserialize(&funding_psbt).context("invalid board funding psbt")?,
+		movement_id: MovementId::new(row.get("movement_id")?),
+		user_pubkey: PublicKey::from_slice(&user_pubkey).context("invalid board user pubkey")?,
+		server_pubkey: PublicKey::from_slice(&server_pubkey).context("invalid board server pubkey")?,
+		ephemeral_server_pubkey: PublicKey::from_slice(&ephemeral_server_pubkey)
+			.context("invalid board ephemeral server pubkey")?,
+		expiry_height: BlockHeight::new(row.get("expiry_height")?),
+		exit_delta: BlockDelta::new(row.get("exit_delta")?),
+		vtxo_amount: Amount::from_sat(u64::try_from(vtxo_amount_sat)?),
+		funding_vout: row.get("funding_vout")?,
+		exit_sig: schnorr::Signature::from_slice(&exit_sig).context("invalid board exit sig")?,
+		cosign_attestation: row.get("cosign_attestation")?,
+	}))
+}
 
 pub fn record_paid_invoice(
 	conn: &Connection,

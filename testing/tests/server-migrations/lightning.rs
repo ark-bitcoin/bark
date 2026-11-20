@@ -151,7 +151,7 @@ async fn external_send_settles_after_upgrade() {
 	let proxy = srv.start_proxy_no_mailbox(()).await;
 
 	let board_amount = btc(2);
-	let wallet = ctx.bark_sdk("bark", &proxy).boarded(board_amount).create().await;
+	let wallet = ctx.bark_sdk("bark", &proxy).legacy_boards().boarded(board_amount).create().await;
 	lightning.sync().await;
 
 	let invoice_amount = btc(0.5);
@@ -218,7 +218,7 @@ async fn external_send_revokes_after_upgrade() {
 	let proxy = srv.start_proxy_no_mailbox(()).await;
 
 	let board_amount = btc(2);
-	let wallet = ctx.bark_sdk("bark", &proxy).boarded(board_amount).create().await;
+	let wallet = ctx.bark_sdk("bark", &proxy).legacy_boards().boarded(board_amount).create().await;
 	lightning.sync().await;
 
 	let (bolt11, _preimage, payment_hash) =
@@ -364,7 +364,7 @@ async fn intra_ark_created_before_upgrade() {
 	let receiver = ctx.bark_sdk("receiver", &proxy)
 		.cfg(|cfg| cfg.daemon_manual_sync = true)
 		.create().await;
-	let sender = ctx.bark_sdk("sender", &proxy).boarded(btc(2)).create().await;
+	let sender = ctx.bark_sdk("sender", &proxy).legacy_boards().boarded(btc(2)).create().await;
 
 	let invoice_amount = btc(0.5);
 	let invoice = receiver.bolt11_invoice(invoice_amount, None, None).await
@@ -413,7 +413,7 @@ async fn intra_ark_accepted_before_upgrade() {
 	let receiver = ctx.bark_sdk("receiver", &proxy)
 		.cfg(|cfg| cfg.daemon_manual_sync = true)
 		.create().await;
-	let sender = ctx.bark_sdk("sender", &proxy).boarded(btc(2)).create().await;
+	let sender = ctx.bark_sdk("sender", &proxy).legacy_boards().boarded(btc(2)).create().await;
 
 	let invoice_amount = btc(0.5);
 	let invoice = receiver.bolt11_invoice(invoice_amount, None, None).await
@@ -465,6 +465,7 @@ async fn fresh_payments_after_upgrade() {
 	let board_amount = btc(2);
 	let wallet = ctx.bark_sdk("bark", &proxy)
 		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.legacy_boards()
 		.boarded(board_amount)
 		.create().await;
 	lightning.sync().await;

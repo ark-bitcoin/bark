@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
 use bark::{BarkNetwork, Config, OpenWalletArgs, WalletSeed};
-use bark::actions::{WalletActionCheckpoint as Cp, arkoor_receive, arkoor_send, board_legacy, offboard, recovery};
+use bark::actions::{WalletActionCheckpoint as Cp, arkoor_receive, arkoor_send, board, board_legacy, offboard, recovery};
 use bark::actions::lightning::{pay, receive};
 use bark::lock_manager::memory::MemoryLockManager;
 use bark::onchain::OnchainWallet;
@@ -302,6 +302,10 @@ impl Bark {
 			.expect("failed to read wallet action checkpoints");
 
 		let mut steps = checkpoints.into_iter().map(|cp| match cp {
+			Cp::Board(b) => format!("board.{}", match b.progress {
+				board::Progress::Broadcasting { .. } => "Broadcasting",
+				board::Progress::Registering { .. } => "Registering",
+			}),
 			Cp::BoardLegacy(b) => format!("board.{}", match b.progress {
 				board_legacy::Progress::Broadcasting { .. } => "Broadcasting",
 				board_legacy::Progress::Confirming { .. } => "Confirming",

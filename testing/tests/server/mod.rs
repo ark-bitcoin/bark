@@ -656,7 +656,7 @@ async fn max_vtxo_amount() {
 	// for having an input tx the server doesn't know, not for the amount.
 	let err = bark1.try_board(Amount::from_sat(600_000)).await.unwrap_err().to_alt_string();
 	assert!(err.contains(
-		&format!("bad user input: board amount exceeds maximum vtxo amount of {}", cfg_max_amount)
+		&format!("is above the maximum {}", cfg_max_amount)
 	), "err: {err}");
 
 	// then try send in a round

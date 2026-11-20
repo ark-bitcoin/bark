@@ -33,7 +33,7 @@ use crate::exit::{ExitStateKind, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::movement::update::MovementUpdate;
 use crate::persist::{BarkPersister, RoundStateId, StoredRoundState, Unlocked};
-use crate::persist::models::{PaidInvoice, SettledLightningReceive, StoredExit};
+use crate::persist::models::{PaidInvoice, SettledLightningReceive, StoredBoard, StoredExit};
 use crate::round::RoundState;
 use crate::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind, WalletVtxo};
 
@@ -343,6 +343,16 @@ impl BarkPersister for SqliteClient {
 	) -> anyhow::Result<()> {
 		let conn = self.connect()?;
 		query::remove_wallet_action_checkpoint(&conn, id)
+	}
+
+	async fn store_board(&self, board: &StoredBoard) -> anyhow::Result<()> {
+		let conn = self.connect()?;
+		query::store_board(&conn, board)
+	}
+
+	async fn get_board(&self, action_id: &WalletActionId) -> anyhow::Result<Option<StoredBoard>> {
+		let conn = self.connect()?;
+		query::get_board(&conn, action_id)
 	}
 
 	async fn record_paid_invoice(

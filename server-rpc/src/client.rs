@@ -42,7 +42,7 @@ use tonic::service::interceptor::{InterceptedService, Interceptor};
 use ark::ArkInfo;
 
 use crate::{
-	mailbox, protos, ArkServiceClient, ConvertError, RequestExt,
+	board, mailbox, protos, ArkServiceClient, ConvertError, RequestExt,
 	MAX_PROTOCOL_VERSION, MIN_PROTOCOL_VERSION,
 };
 
@@ -421,6 +421,8 @@ pub struct ServerConnection {
 	pub client: ArkServiceClient<InterceptedService<transport::Transport, ArkServiceInterceptor>>,
 	/// The mailbox gRPC client to call mailbox RPCs.
 	pub mailbox_client: mailbox::MailboxServiceClient<InterceptedService<transport::Transport, ArkServiceInterceptor>>,
+	/// The board gRPC client to call board RPCs.
+	pub board_client: board::BoardServiceClient<InterceptedService<transport::Transport, ArkServiceInterceptor>>,
 }
 
 impl ServerConnection {
@@ -492,14 +494,17 @@ impl ServerConnection {
 
 		let info = client.ark_info(network).await?;
 
-		let mailbox_client = mailbox::MailboxServiceClient::with_interceptor(transport, interceptor)
+		let mailbox_client = mailbox::MailboxServiceClient::with_interceptor(transport.clone(), interceptor.clone())
 			.max_decoding_message_size(64 * 1024 * 1024); // 64MB limit
+
+		let board_client = board::BoardServiceClient::with_interceptor(transport, interceptor);
 
 		let info = Arc::new(RwLock::new(ServerInfo::new(pver, info)));
 		Ok(ServerConnection {
 			info,
 			client,
 			mailbox_client,
+			board_client,
 		})
 	}
 

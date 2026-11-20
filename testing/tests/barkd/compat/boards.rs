@@ -9,7 +9,7 @@ use server_rpc::protos;
 use ark::fees::{BoardFees, PpmFeeRate};
 use ark_testing::{sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
-use ark_testing::daemon::captaind::{self, ArkClient};
+use ark_testing::daemon::captaind::{self, ArkClient, BoardClient};
 
 use ark_testing::barkd_helpers::{wait_for_boards_synced, wait_for_onchain_balance};
 
@@ -59,9 +59,18 @@ async fn board_barkd() {
 
 	// Board registration is robust against a server refusing it
 	Box::pin(async {
-		/// Refuses the first `n` register_board_vtxo calls.
+		/// Refuses the first `n` board registrations, through the legacy or the
+		/// board service endpoint.
 		#[derive(Clone)]
 		struct Proxy(Arc<AtomicUsize>);
+
+		impl Proxy {
+			fn refuse(&self) -> bool {
+				self.0.fetch_update(
+					atomic::Ordering::Relaxed, atomic::Ordering::Relaxed, |n| n.checked_sub(1),
+				).is_ok()
+			}
+		}
 
 		#[async_trait::async_trait]
 		impl captaind::proxy::ArkRpcProxy for Proxy {
@@ -69,10 +78,7 @@ async fn board_barkd() {
 			async fn register_board_vtxo(
 				&self, upstream: &mut ArkClient, req: protos::BoardVtxoRequest,
 			) -> Result<protos::Empty, tonic::Status> {
-				let refuse = self.0.fetch_update(
-					atomic::Ordering::Relaxed, atomic::Ordering::Relaxed, |n| n.checked_sub(1),
-				).is_ok();
-				if refuse {
+				if self.refuse() {
 					Err(tonic::Status::unavailable("refused by the test proxy"))
 				} else {
 					Ok(upstream.register_board_vtxo(req).await?.into_inner())
@@ -80,8 +86,22 @@ async fn board_barkd() {
 			}
 		}
 
+		#[async_trait::async_trait]
+		impl captaind::proxy::BoardRpcProxy for Proxy {
+			async fn register_board(
+				&self, upstream: &mut BoardClient, req: protos::board_server::RegisterBoardRequest,
+			) -> Result<protos::board_server::RegisterBoardResponse, tonic::Status> {
+				if self.refuse() {
+					Err(tonic::Status::unavailable("refused by the test proxy"))
+				} else {
+					Ok(upstream.register_board(req).await?.into_inner())
+				}
+			}
+		}
+
 		let refusals = Arc::new(AtomicUsize::new(2));
-		let proxy = srv.start_proxy_no_mailbox(Proxy(refusals.clone())).await;
+		let proxy = Proxy(refusals.clone());
+		let proxy = srv.proxy().await.ark(proxy.clone()).board(proxy).start().await;
 		let barkd = ctx.barkd("refused", &srv)
 			.cfg({
 				let addr = proxy.address.clone();
@@ -125,7 +145,10 @@ async fn board_barkd_fees() {
 		assert_eq!(estimate.fee, sat(50_100));
 		assert_eq!(estimate.net_amount, sat(4_949_900));
 
+		// Captaind records the fee of a legacy board, watchmand the fee of a
+		// board through the board service.
 		let mut fee_logs = srv.subscribe_log::<ArkFeeRecorded>();
+		let mut watchmand_fee_logs = srv.watchmand().subscribe_log::<ArkFeeRecorded>();
 		let board = barkd.board_amount(sat(5_000_000)).await;
 		assert_eq!(board.amount, estimate.net_amount, "board amount should match fee estimate");
 
@@ -133,10 +156,13 @@ async fn board_barkd_fees() {
 		wait_for_boards_synced(&barkd).await;
 		assert_eq!(barkd.bark_balance().await.spendable, estimate.net_amount);
 
-		// The server records the fee when it registers the board.
+		// The server records the fee when it creates the board vtxo.
 		let fee_log = tokio::time::timeout(Duration::from_secs(15), async {
 			loop {
-				let log = fee_logs.recv().await.expect("fee log channel closed");
+				let log = tokio::select! {
+					log = fee_logs.recv() => log,
+					log = watchmand_fee_logs.recv() => log,
+				}.expect("fee log channel closed");
 				if log.op_type == "board" {
 					return log;
 				}
