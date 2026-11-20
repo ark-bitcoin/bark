@@ -11,17 +11,17 @@ use bitcoin_ext::{BlockHeight, BlockRef, FeeRateExt, TxStatus};
 
 use crate::daemon::tip_watcher::{TipSource, TipWatcher};
 
+use super::cache::ChainQueryCache;
 #[cfg(feature = "onchain-bdk")]
 use super::ChainSourceClient;
 use super::{
 	BroadcastError, ChainSource, FeeRates, MempoolAncestorInfo, TxsSpendingInputsResult,
 };
 
-/// Coalesce bursts of `tip()` calls within the same `Wallet::sync()` cycle
-/// (parallel sub-syncs each fetch tip, and the exit progress state machine
-/// fetches it twice per iteration). Short enough to be invisible to tests
-/// and UI; long enough to dedupe within a single sync burst.
-const TIP_CACHE_TTL: Duration = Duration::from_secs(1);
+/// How long the chain source serves a tip from its cache.
+///
+/// The cache removes duplicate queries within one sync pass. The tip can be up to this old.
+const CHAIN_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// Fee estimates change on the scale of minutes, so refreshing more often
 /// than this buys nothing while costing one HTTP round trip per sync tick.
@@ -36,15 +36,17 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 /// - [CachedChainSource::update_fee_rates] refreshes internal fee estimates; if backend
 ///   estimates fail and a fallback fee is provided, it will be used for all tiers.
 /// - [CachedChainSource::fee_rates] returns the last cached [FeeRates].
+/// - The tip is cached for up to 10 seconds. [CachedChainSource::invalidate_caches] clears
+///   it. Concurrent calls share a single backend query.
 pub struct CachedChainSource {
 	source: ChainSource,
 	fee_rates: RwLock<FeeRates>,
 	/// `None` until the first successful (or fallback) `update_fee_rates`.
 	/// `Some(t)` makes subsequent calls within `FEE_RATES_CACHE_TTL` a no-op.
 	fee_rates_fetched_at: RwLock<Option<Instant>>,
-	/// Last observed tip with the time it was fetched, used to short-circuit
-	/// repeat `tip_ref()` / `tip()` calls within `TIP_CACHE_TTL`.
-	tip_cache: RwLock<Option<(BlockRef, Instant)>>,
+	/// The last tip the chain source saw, however long ago.
+	last_tip: parking_lot::Mutex<Option<BlockRef>>,
+	tip_cache: ChainQueryCache<(), BlockRef>,
 }
 
 impl CachedChainSource {
@@ -58,7 +60,8 @@ impl CachedChainSource {
 			source,
 			fee_rates: RwLock::new(FeeRates { fast: fee, regular: fee, slow: fee }),
 			fee_rates_fetched_at: RwLock::new(None),
-			tip_cache: RwLock::new(None),
+			last_tip: parking_lot::Mutex::new(None),
+			tip_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 		}
 	}
 
@@ -126,17 +129,16 @@ impl CachedChainSource {
 		Ok(())
 	}
 
+	/// The current tip. It can be up to 10 seconds old.
 	pub async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		if let Some((block_ref, fetched_at)) = *self.tip_cache.read().await {
-			if fetched_at.elapsed() < TIP_CACHE_TTL {
-				return Ok(block_ref);
-			}
-		}
-		let block_ref = self.source.tip_ref().await?;
-		self.record_observed_tip(block_ref).await;
-		Ok(block_ref)
+		self.tip_cache.get_or_fetch((), || async {
+			let block_ref = self.source.tip_ref().await?;
+			self.record_observed_tip(block_ref);
+			Ok(block_ref)
+		}).await
 	}
 
+	/// The current tip height. It can be up to 10 seconds old.
 	pub async fn tip(&self) -> anyhow::Result<BlockHeight> {
 		Ok(self.tip_ref().await?.height)
 	}
@@ -144,12 +146,12 @@ impl CachedChainSource {
 	/// The tip the chain source saw last, however long ago. `None` if it
 	/// never reached the backend.
 	pub async fn last_observed_tip(&self) -> Option<BlockHeight> {
-		self.tip_cache.read().await.map(|(block_ref, _)| block_ref.height)
+		self.last_tip.lock().map(|block_ref| block_ref.height)
 	}
 
-	/// Store an observed tip as the current `tip_cache` entry.
-	async fn record_observed_tip(&self, block_ref: BlockRef) {
-		*self.tip_cache.write().await = Some((block_ref, Instant::now()));
+	/// Records an observed tip.
+	fn record_observed_tip(&self, block_ref: BlockRef) {
+		*self.last_tip.lock() = Some(block_ref);
 	}
 
 	/// Drop the cached tip and fee-rate values, forcing the next call to
@@ -157,7 +159,7 @@ impl CachedChainSource {
 	/// in tests that fabricate chain changes faster than the TTL so the
 	/// next observation is deterministic without sleeping.
 	pub async fn invalidate_caches(&self) {
-		*self.tip_cache.write().await = None;
+		self.tip_cache.clear();
 		*self.fee_rates_fetched_at.write().await = None;
 	}
 
@@ -245,7 +247,8 @@ impl TipSource for CachedChainSource {
 		// The tip watcher observes new blocks before any subscriber
 		// reacts. Refresh `tip_cache` here so callers of `tip()` cannot
 		// serve a height older than what the watcher already knows.
-		self.record_observed_tip(block_ref).await;
+		self.record_observed_tip(block_ref);
+		self.tip_cache.insert((), block_ref).await;
 		Ok(block_ref)
 	}
 }

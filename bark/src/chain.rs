@@ -1,5 +1,6 @@
 
 
+mod cache;
 mod cached;
 
 pub use self::cached::CachedChainSource;
