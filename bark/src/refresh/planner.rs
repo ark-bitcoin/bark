@@ -6,11 +6,11 @@
 //! pending state.
 //!
 //! A pending participation changes only for a lost input, a VTXO joining it,
-//! or an earlier height. It is never dropped. A changed one gets a
-//! [PlannedParticipation] that `supersedes` it, and an unchanged one a
-//! participation that `matches` it. One a later participation took every
-//! input of is `overlapped`. Every pending participation with a spendable
-//! input gets one of these three outcomes.
+//! a rider leaving it for an earlier one, or an earlier height. It is never
+//! dropped. A changed one gets a [PlannedParticipation] that `supersedes` it,
+//! and an unchanged one a participation that `matches` it. One a later
+//! participation took every input of is `overlapped`. Every pending
+//! participation with a spendable input gets one of these three outcomes.
 //!
 //! Each planned participation has a single output, so its inputs stay under
 //! the server's input cap and their sum under the most one output may hold.
@@ -61,6 +61,12 @@ pub struct PlanVtxo {
 	pub id: VtxoId,
 	pub expiry: BlockHeight,
 	pub amount: Amount,
+	/// It meets the must-refresh criteria of
+	/// [crate::vtxo::RefreshStrategy::must_refresh].
+	pub must_refresh: bool,
+	/// It meets the should-refresh criteria of
+	/// [crate::vtxo::RefreshStrategy::should_refresh_exclusive].
+	pub should_refresh: bool,
 }
 
 /// A delegated participation the server holds, as recorded by a pending
@@ -213,9 +219,9 @@ fn sooner(a: Option<BlockHeight>, b: Option<BlockHeight>) -> Option<BlockHeight>
 	}
 }
 
-/// The earliest and latest expiry of the VTXOs scheduled together. All
-/// refresh at the height the earliest needs, so the spread is how early the
-/// latest refreshes.
+/// The earliest and latest expiry of the VTXOs scheduled together, riders
+/// left out. All refresh at the height the earliest needs, so the spread is
+/// how early the latest refreshes.
 #[derive(Debug, Clone, Copy)]
 struct Span {
 	earliest: BlockHeight,
@@ -256,12 +262,23 @@ struct Cluster {
 	amount: Amount,
 }
 
+/// A VTXO that must or should be refreshed, placed after the others.
+struct Rider {
+	id: VtxoId,
+	/// The height it would be scheduled at on its own.
+	due: BlockHeight,
+	/// The open participation holding it, by index.
+	holder: Option<usize>,
+}
+
 /// The VTXOs no participation holds yet, sorted by how they get scheduled.
 struct Unassigned {
 	/// VTXOs close in expiry, scheduled together.
 	clusters: Vec<Cluster>,
 	/// VTXOs with no room left before their expiry, for the next round.
 	due_now: Vec<VtxoId>,
+	/// The must- and should-refresh VTXOs, placed after the others.
+	riders: Vec<Rider>,
 }
 
 /// The schedule as [plan] builds it. The frozen participations are not in it:
@@ -316,14 +333,26 @@ impl<'a> Planner<'a> {
 		sum_amounts(inputs.iter().map(|id| self.vtxos[id].amount))
 	}
 
+	/// Whether a VTXO is a rider: a must- or should-refresh VTXO, placed
+	/// last.
+	fn is_rider(&self, v: &PlanVtxo) -> bool {
+		v.must_refresh || v.should_refresh
+	}
+
 	/// Whether a VTXO is scheduled at all. A VTXO over the amount cap is
 	/// left out.
 	fn plannable(&self, v: &PlanVtxo) -> bool {
 		within_amount(self.cfg, v.amount)
 	}
 
+	/// The [Span] of `inputs`, riders left out unless there are only riders.
 	fn span_of(&self, inputs: &[VtxoId]) -> Option<Span> {
-		inputs.iter().map(|id| Span::at(self.vtxos[id].expiry)).reduce(Span::union)
+		let spans = |riders: bool| inputs.iter()
+			.map(|id| self.vtxos[id])
+			.filter(move |v| riders || !self.is_rider(v))
+			.map(|v| Span::at(v.expiry))
+			.reduce(Span::union);
+		spans(false).or_else(|| spans(true))
 	}
 
 	/// Whether a later pending participation shares an input with this one. The
@@ -366,9 +395,9 @@ impl<'a> Planner<'a> {
 	}
 
 	/// Sort the VTXOs no participation holds yet, soonest expiry first. One
-	/// with no room left goes in the next round. The others form clusters: a
-	/// VTXO joins the last cluster while its expiry spread stays within the
-	/// participation delta and the caps allow.
+	/// with no room left goes in the next round, and riders are set aside. The
+	/// others form clusters: a VTXO joins the last cluster while its expiry
+	/// spread stays within the participation delta and the caps allow.
 	fn unassigned(&self, draft: &Draft) -> Unassigned {
 		let placed = draft.placed();
 		let frozen_inputs = self.frozen_inputs();
@@ -381,11 +410,16 @@ impl<'a> Planner<'a> {
 		let cfg = self.cfg;
 		let mut clusters = Vec::<Cluster>::new();
 		let mut due_now = Vec::new();
+		let mut riders = Vec::new();
 		for (expiry, id) in unassigned {
 			let Some(due) = self.snapshot.due_height(expiry) else {
 				due_now.push(id);
 				continue;
 			};
+			if self.is_rider(self.vtxos[&id]) {
+				riders.push(Rider { id, due, holder: None });
+				continue;
+			}
 			let amount = self.vtxos[&id].amount;
 			if let Some(cluster) = clusters.last_mut()
 				&& cluster.span.union(Span::at(expiry)).fits(cfg.participation_delta)
@@ -400,7 +434,7 @@ impl<'a> Planner<'a> {
 				clusters.push(Cluster { inputs: vec![id], height: due, span: Span::at(expiry), amount });
 			}
 		}
-		Unassigned { clusters, due_now }
+		Unassigned { clusters, due_now, riders }
 	}
 }
 
@@ -475,6 +509,70 @@ impl Draft {
 				},
 			}
 		}
+	}
+
+	/// Place each rider in the soonest scheduled participation with room,
+	/// whatever its expiry spread. A rider with none due by its own height
+	/// opens one there, which later riders can join. A rider already in an open
+	/// participation only moves to an earlier one.
+	fn place_riders(&mut self, planner: &Planner, mut riders: Vec<Rider>) {
+		let cfg = planner.cfg;
+		for (idx, held) in self.open.iter().enumerate() {
+			for id in held.inputs.iter() {
+				let v = planner.vtxos[id];
+				if !planner.is_rider(v) {
+					continue;
+				}
+				if let Some(due) = planner.snapshot.due_height(v.expiry) {
+					riders.push(Rider { id: *id, due, holder: Some(idx) });
+				}
+			}
+		}
+		riders.sort_by_key(|r| (r.due, r.id));
+		for rider in riders {
+			let current = rider.holder.map(|i| self.open[i].height);
+			let amount = planner.vtxos[&rider.id].amount;
+			let fits = |height: Option<BlockHeight>, inputs: &[VtxoId]| match (height, current) {
+				_ if inputs.len() >= cfg.max_inputs => false,
+				_ if !within_amount(cfg, sum_amounts([planner.amount_of(inputs), amount])) => false,
+				// A next-round participation is frozen from submission.
+				(None, _) => false,
+				(Some(h), Some(Some(current))) => h < current,
+				(Some(_), Some(None)) => false,
+				(Some(h), None) => h <= rider.due,
+			};
+			// On equal heights an open participation wins over a new one.
+			#[derive(PartialEq, Eq, PartialOrd, Ord)]
+			enum Slot { Open(usize), Fresh(usize) }
+			let in_open = self.open.iter().enumerate()
+				.filter(|(i, _)| Some(*i) != rider.holder)
+				.filter(|(_, p)| fits(p.height, &p.inputs))
+				.map(|(i, p)| (p.height, Slot::Open(i)));
+			let in_fresh = self.fresh.iter().enumerate()
+				.filter(|(_, p)| fits(p.height, &p.inputs))
+				.map(|(i, p)| (p.height, Slot::Fresh(i)));
+			let target = in_open.chain(in_fresh).min();
+			match target {
+				Some((_, Slot::Open(i))) => {
+					self.open[i].inputs.push(rider.id);
+					self.open[i].changed = true;
+				},
+				Some((_, Slot::Fresh(i))) => self.fresh[i].inputs.push(rider.id),
+				None if rider.holder.is_none() => {
+					self.fresh.push(PlannedParticipation::new(vec![rider.id], Some(rider.due)));
+				},
+				None => continue,
+			}
+			if let Some(holder) = rider.holder {
+				let held = &mut self.open[holder];
+				held.inputs.retain(|id| *id != rider.id);
+				held.changed = true;
+				held.span = planner.span_of(&held.inputs).unwrap_or(held.span);
+			}
+		}
+		// A participation all its riders left is superseded by the ones they
+		// joined.
+		self.open.retain(|p| !p.inputs.is_empty());
 	}
 
 	/// The schedule: the frozen participations as they are, then each open one,
@@ -552,8 +650,9 @@ pub fn plan(snapshot: &WalletSnapshot) -> RefreshSchedule {
 	let planner = Planner::new(snapshot);
 	let mut draft = Draft::default();
 	draft.keep_open(&planner);
-	let Unassigned { clusters, due_now } = planner.unassigned(&draft);
+	let Unassigned { clusters, due_now, riders } = planner.unassigned(&draft);
 	draft.join_clusters(&planner, clusters);
 	draft.fresh.extend(planner.next_round(&due_now));
+	draft.place_riders(&planner, riders);
 	draft.finish(&planner)
 }
