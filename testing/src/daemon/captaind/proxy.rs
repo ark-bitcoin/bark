@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use tokio_stream::Stream;
 use server_rpc::{self as rpc, protos};
 
-use crate::daemon::captaind::{ArkClient, MailboxClient};
+use crate::daemon::captaind::{ArkClient, BoardClient, MailboxClient};
 use crate::ports::pick_port;
 use crate::util::{poll_interval, FutureExt};
 
@@ -185,6 +185,7 @@ pub struct ArkRpcProxyServer {
 	pub address: String,
 	ark_upstream: Arc<RwLock<ArkClient>>,
 	mailbox_upstream: Arc<RwLock<MailboxClient>>,
+	board_upstream: Arc<RwLock<BoardClient>>,
 }
 
 impl ArkRpcProxyServer {
@@ -199,13 +200,51 @@ impl ArkRpcProxyServer {
 	pub fn set_mailbox_upstream(&self, client: MailboxClient) {
 		*self.mailbox_upstream.write().unwrap() = client;
 	}
+
+	/// Point the board proxy at a new upstream client, e.g. after the
+	/// server restarted on fresh ports.
+	pub fn set_board_upstream(&self, client: BoardClient) {
+		*self.board_upstream.write().unwrap() = client;
+	}
 }
 
-impl ArkRpcProxyServer {
-	/// Run an ark proxy server.
-	pub async fn start(ark: (impl ArkRpcProxy, ArkClient), mailbox: (impl MailboxRpcProxy, MailboxClient)) -> ArkRpcProxyServer {
+/// Builds an [ArkRpcProxyServer]. Every service passes its calls through to
+/// the server, unless the test sets its own proxy for it.
+pub struct ArkRpcProxyServerBuilder<A = (), M = (), B = ()> {
+	ark: (A, ArkClient),
+	mailbox: (M, MailboxClient),
+	board: (B, BoardClient),
+}
+
+impl ArkRpcProxyServerBuilder {
+	pub fn new(ark: ArkClient, mailbox: MailboxClient, board: BoardClient) -> Self {
+		ArkRpcProxyServerBuilder {
+			ark: ((), ark),
+			mailbox: ((), mailbox),
+			board: ((), board),
+		}
+	}
+}
+
+impl<A: ArkRpcProxy, M: MailboxRpcProxy, B: BoardRpcProxy> ArkRpcProxyServerBuilder<A, M, B> {
+	pub fn ark<T: ArkRpcProxy>(self, proxy: T) -> ArkRpcProxyServerBuilder<T, M, B> {
+		ArkRpcProxyServerBuilder { ark: (proxy, self.ark.1), mailbox: self.mailbox, board: self.board }
+	}
+
+	pub fn mailbox<T: MailboxRpcProxy>(self, proxy: T) -> ArkRpcProxyServerBuilder<A, T, B> {
+		ArkRpcProxyServerBuilder { ark: self.ark, mailbox: (proxy, self.mailbox.1), board: self.board }
+	}
+
+	pub fn board<T: BoardRpcProxy>(self, proxy: T) -> ArkRpcProxyServerBuilder<A, M, T> {
+		ArkRpcProxyServerBuilder { ark: self.ark, mailbox: self.mailbox, board: (proxy, self.board.1) }
+	}
+
+	/// Run the proxy server.
+	pub async fn start(self) -> ArkRpcProxyServer {
+		let (ark, mailbox, board) = (self.ark, self.mailbox, self.board);
 		let ark_upstream = Arc::new(RwLock::new(ark.1));
 		let mailbox_upstream = Arc::new(RwLock::new(mailbox.1));
+		let board_upstream = Arc::new(RwLock::new(board.1));
 		loop {
 			let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
 			let stop_rx = futures::FutureExt::map(stop_rx, |_| ());
@@ -222,6 +261,11 @@ impl ArkRpcProxyServer {
 				upstream: mailbox_upstream.clone(),
 			});
 
+			let board_server = rpc::server::BoardServiceServer::new(BoardRpcProxyWrapper {
+				proxy: board.0.clone(),
+				upstream: board_upstream.clone(),
+			});
+
 			// The serve_with_shutdown call stays running if the port number
 			// is accepted, but returns immediatelly if it's not.
 			// So we have to ignore the port usage error and then check if
@@ -234,6 +278,7 @@ impl ArkRpcProxyServer {
 					.http2_max_pending_accept_reset_streams(Some(1000))
 					.add_service(ark_server)
 					.add_service(mailbox_server)
+					.add_service(board_server)
 					.serve_with_shutdown(addr, stop_rx).await;
 				if let Err(ref e) = ret {
 					if let Some(e) = std::error::Error::source(&e) {
@@ -264,6 +309,7 @@ impl ArkRpcProxyServer {
 				address: addr,
 				ark_upstream,
 				mailbox_upstream,
+				board_upstream,
 			};
 		}
 	}
@@ -621,3 +667,63 @@ impl<T: MailboxRpcProxy> rpc::server::MailboxService for MailboxRpcProxyWrapper<
 }
 
 impl MailboxRpcProxy for () {}
+
+/// Trait used to easily implement board proxy interfaces.
+#[async_trait]
+pub trait BoardRpcProxy: Send + Sync + Clone + 'static {
+	/// Called for every incoming request before forwarding to the handler.
+	/// Override to inspect request metadata (e.g. HTTP headers like `authorization`).
+	async fn on_request(&self, _metadata: &tonic::metadata::MetadataMap) -> Result<(), tonic::Status> {
+		Ok(())
+	}
+
+	async fn start_cosign_session(&self, upstream: &mut BoardClient, req: protos::Empty) -> Result<protos::board_server::StartCosignSessionResponse, tonic::Status> {
+		Ok(upstream.start_cosign_session(req).await?.into_inner())
+	}
+
+	async fn cosign_board(&self, upstream: &mut BoardClient, req: protos::board_server::CosignBoardRequest) -> Result<protos::board_server::CosignBoardResponse, tonic::Status> {
+		Ok(upstream.cosign_board(req).await?.into_inner())
+	}
+
+	async fn register_board(&self, upstream: &mut BoardClient, req: protos::board_server::RegisterBoardRequest) -> Result<protos::board_server::RegisterBoardResponse, tonic::Status> {
+		Ok(upstream.register_board(req).await?.into_inner())
+	}
+}
+
+/// A wrapper struct around a proxy implementation to run a tonic server.
+struct BoardRpcProxyWrapper<T: BoardRpcProxy> {
+	proxy: T,
+	upstream: Arc<RwLock<BoardClient>>,
+}
+
+impl<T: BoardRpcProxy> BoardRpcProxyWrapper<T> {
+	fn upstream_client(&self) -> BoardClient {
+		self.upstream.read().unwrap().clone()
+	}
+}
+
+#[async_trait]
+impl<T: BoardRpcProxy> rpc::server::BoardService for BoardRpcProxyWrapper<T> {
+	async fn start_cosign_session(
+		&self, req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::board_server::StartCosignSessionResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(BoardRpcProxy::start_cosign_session(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
+	async fn cosign_board(
+		&self, req: tonic::Request<protos::board_server::CosignBoardRequest>,
+	) -> Result<tonic::Response<protos::board_server::CosignBoardResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(BoardRpcProxy::cosign_board(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
+	async fn register_board(
+		&self, req: tonic::Request<protos::board_server::RegisterBoardRequest>,
+	) -> Result<tonic::Response<protos::board_server::RegisterBoardResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(BoardRpcProxy::register_board(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+}
+
+impl BoardRpcProxy for () {}

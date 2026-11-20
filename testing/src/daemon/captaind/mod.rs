@@ -23,7 +23,9 @@ pub use server::config::{self, Config};
 use server::database::Db;
 use server::database::htlc_vtxo::{self, HtlcVtxo};
 
-use crate::daemon::captaind::proxy::{ArkRpcProxy, ArkRpcProxyServer, MailboxRpcProxy};
+use crate::daemon::captaind::proxy::{
+	ArkRpcProxy, ArkRpcProxyServer, ArkRpcProxyServerBuilder, MailboxRpcProxy,
+};
 use crate::daemon::watchmand::Watchmand;
 use crate::{Bitcoind, Daemon, DaemonHelper, TestContext};
 use crate::daemon::{DaemonState, LogHandler, STDOUT_LOGFILE};
@@ -272,16 +274,21 @@ impl Captaind {
 		), "unexpected lightning receive status: {status:?}");
 	}
 
+	/// A proxy in front of this server that passes every call through.
+	pub async fn proxy(&self) -> ArkRpcProxyServerBuilder {
+		ArkRpcProxyServerBuilder::new(
+			self.get_public_rpc().await,
+			self.get_mailbox_public_rpc().await,
+			self.get_board_public_rpc().await,
+		)
+	}
+
 	pub async fn start_proxy_no_mailbox(&self, proxy: impl ArkRpcProxy) -> ArkRpcProxyServer {
-		let ark = (proxy, self.get_public_rpc().await);
-		let mailbox = ((), self.get_mailbox_public_rpc().await);
-		ArkRpcProxyServer::start(ark, mailbox).await
+		self.proxy().await.ark(proxy).start().await
 	}
 
 	pub async fn start_proxy_with_mailbox(&self, ark: impl ArkRpcProxy, mailbox: impl MailboxRpcProxy) -> ArkRpcProxyServer {
-		let ark = (ark, self.get_public_rpc().await);
-		let mailbox = (mailbox, self.get_mailbox_public_rpc().await);
-		ArkRpcProxyServer::start(ark, mailbox).await
+		self.proxy().await.ark(ark).mailbox(mailbox).start().await
 	}
 
 	pub async fn get_wallet_rpc(&self) -> WalletAdminClient {
