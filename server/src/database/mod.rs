@@ -108,6 +108,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => MailboxType::LnRecvPendingPayment,
 			MailboxPayload::RecoveryVtxoIds { .. } => MailboxType::RecoveryVtxoId,
 			MailboxPayload::LightningSendFinished { .. } => MailboxType::LnSendFinished,
+			MailboxPayload::BoardVtxoCreated { .. } => MailboxType::BoardVtxoCreated,
 		}
 	}
 
@@ -119,6 +120,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => 1,
 			MailboxPayload::RecoveryVtxoIds { vtxo_ids } => vtxo_ids.len(),
 			MailboxPayload::LightningSendFinished { .. } => 1,
+			MailboxPayload::BoardVtxoCreated { .. } => 1,
 		}
 	}
 }
@@ -144,6 +146,10 @@ pub enum MailboxPayload {
 		preimage: Option<Secret<Preimage>>,
 		/// Why it failed. `None` on success and on pre-V69 rows.
 		failure: Option<LightningFailureKind>,
+	},
+	/// watchmand created the board vtxo.
+	BoardVtxoCreated {
+		vtxo_id: VtxoId,
 	},
 }
 
@@ -668,6 +674,19 @@ impl<'t> Tx<'t> {
 					telemetry::set_mailbox_get_metric(mailbox_type, 1);
 					continue;
 				},
+				MailboxType::BoardVtxoCreated => {
+					ensure!(res.last().map(|e| e.checkpoint) != Some(cp),
+						"corrupt db: incorrect checkpoint {}", cp,
+					);
+					let vtxo_id = VtxoId::from_str(row.get("vtxo_id"))
+						.context("invalid vtxo id in board vtxo created notification")?;
+					res.push(MailboxEntry {
+						checkpoint: cp,
+						payload: MailboxPayload::BoardVtxoCreated { vtxo_id },
+					});
+					telemetry::set_mailbox_get_metric(mailbox_type, 1);
+					continue;
+				},
 				MailboxType::ArkoorReceive |
 					MailboxType::RecoveryVtxoId => {},
 			}
@@ -682,6 +701,7 @@ impl<'t> Tx<'t> {
 						MailboxPayload::RecoveryVtxoIds { vtxo_ids: vec![] }
 					},
 					MailboxType::RoundParticipationCompleted
+						| MailboxType::BoardVtxoCreated
 						| MailboxType::LnRecvPendingPayment
 						| MailboxType::LnSendFinished =>
 					{
@@ -709,7 +729,8 @@ impl<'t> Tx<'t> {
 				}
 				MailboxPayload::RoundParticipationCompleted { .. }
 					| MailboxPayload::LightningReceive { .. }
-					| MailboxPayload::LightningSendFinished { .. } =>
+					| MailboxPayload::LightningSendFinished { .. }
+					| MailboxPayload::BoardVtxoCreated { .. } =>
 				{
 					unreachable!("continued in match above");
 				}

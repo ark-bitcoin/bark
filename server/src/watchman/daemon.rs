@@ -30,7 +30,9 @@ use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{PersistedWallet, WalletKind, MNEMONIC_FILE};
 use crate::ln::settler::HtlcSettler;
-use crate::watchman::{FrontierChainListener, Watchman, WatchmanHandle, WatchmanSigner};
+use crate::watchman::{
+	BoardChainListener, FrontierChainListener, Watchman, WatchmanHandle, WatchmanSigner,
+};
 
 
 /// The HD keypath to use for the server key.
@@ -179,10 +181,19 @@ impl Daemon {
 		));
 
 		let frontier = FrontierChainListener::new(db.clone(), htlc_settler.clone());
+		let boards = BoardChainListener::new(
+			db.clone(),
+			bitcoind.clone(),
+			server_key.public_key(),
+			cfg.captaind_internal_url.clone(),
+			frontier.clone(),
+		)?;
+		boards.clone().start_ticking(rtmgr.clone(), cfg.board_tick_interval);
 
 		let listeners: Vec<Box<dyn ChainEventListener>> = vec![
 			Box::new(watchman_wallet.clone()),
 			Box::new(frontier.clone()),
+			Box::new(boards),
 		];
 
 		let sync_manager = SyncManager::start(

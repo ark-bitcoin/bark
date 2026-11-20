@@ -77,6 +77,16 @@ fn new_mailbox_msg(entry: MailboxEntry) -> protos::mailbox_server::MailboxMessag
 				checkpoint: entry.checkpoint.into(),
 			}
 		},
+		MailboxPayload::BoardVtxoCreated { vtxo_id } => {
+			protos::mailbox_server::MailboxMessage {
+				message: Some(protos::mailbox_server::mailbox_message::Message::BoardVtxoCreated(
+					protos::mailbox_server::BoardVtxoCreatedMessage {
+						vtxo_id: vtxo_id.to_bytes().to_vec(),
+					}
+				)),
+				checkpoint: entry.checkpoint.into(),
+			}
+		},
 		MailboxPayload::LightningSendFinished { payment_hash, preimage, failure } => {
 			protos::mailbox_server::MailboxMessage {
 				message: Some(protos::mailbox_server::mailbox_message::Message::LightningSendFinished(

@@ -6,12 +6,14 @@
 //! for user functionality.
 //!
 
+mod board;
 mod config;
 mod daemon;
 mod frontier;
 mod policy;
 mod signer;
 
+pub use self::board::BoardChainListener;
 pub use self::config::Config;
 pub use self::daemon::Daemon;
 pub use self::frontier::{Frontier, FrontierChainListener};

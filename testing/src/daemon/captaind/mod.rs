@@ -600,6 +600,12 @@ impl DaemonHelper for CaptaindHelper {
 			internal_address: Some(SocketAddr::from(([127, 0, 0, 1], internal_port))),
 		};
 
+		// A restart moves the internal rpc, so point the watchmand at the new port.
+		if let Some(watchmand) = self.watchmand.get() {
+			watchmand.config_mut().captaind_internal_url =
+				Some(format!("http://127.0.0.1:{internal_port}"));
+		}
+
 		Ok(())
 	}
 

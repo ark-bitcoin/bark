@@ -190,6 +190,8 @@ pub struct Postgres {
 }
 
 mod defaults {
+	pub fn board_tick_interval() -> std::time::Duration { std::time::Duration::from_secs(10) }
+
 	/// 10 minutes.
 	pub fn board_cosign_session_timeout() -> std::time::Duration {
 		std::time::Duration::from_secs(10 * 60)
@@ -759,6 +761,11 @@ pub mod watchmand {
 		#[serde(with = "utils::serde::duration")]
 		pub sync_manager_block_poll_interval: Duration,
 
+		/// The interval at which watchmand creates the vtxos of boards registered
+		/// after their trust depth.
+		#[serde(default = "defaults::board_tick_interval", with = "utils::serde::duration")]
+		pub board_tick_interval: Duration,
+
 		pub otel_collector_endpoint: Option<String>,
 		/// <=0 -> Tracing always disabled,
 		/// 0.5 -> Tracing enabled 50% of the time, and
@@ -783,6 +790,13 @@ pub mod watchmand {
 		///
 		/// Unauthenticated by design, see [crate::rpcserver::admin]. Keep it on loopback.
 		pub admin_address: Option<std::net::SocketAddr>,
+
+		/// The URL of captaind's internal gRPC, see
+		/// [super::Rpc::internal_address]. watchmand tells captaind there about
+		/// new mailbox messages, so captaind can push them to its clients.
+		/// If absent, clients only see the messages on their next read.
+		#[serde(default)]
+		pub captaind_internal_url: Option<String>,
 
 		pub postgres: Postgres,
 

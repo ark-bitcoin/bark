@@ -555,6 +555,7 @@ impl TestContext {
 		srv: &Captaind,
 	) -> server::config::watchmand::Config {
 		let sweep_address = srv.wallet_status().await.rounds.address.assume_checked();
+		let captaind_internal_url = srv.config().rpc.internal_address.map(|a| format!("http://{a}"));
 
 		let name = name.as_ref();
 		let data_dir = self.datadir.join(name);
@@ -576,6 +577,7 @@ impl TestContext {
 			network: Network::Regtest,
 			min_trusted_confs: 1,
 			sync_manager_block_poll_interval: Duration::from_millis(100),
+			board_tick_interval: Duration::from_secs(1),
 			otel_collector_endpoint: None,
 			otel_tracing_sampler: Some(1f64),
 			otel_deployment_name: format!("{}/{}", self.test_name, name),
@@ -595,6 +597,7 @@ impl TestContext {
 			},
 			htlc_settlement_poll_interval: Duration::from_secs(5),
 			admin_address: None,
+			captaind_internal_url,
 			bitcoin_address_blocklist: None,
 			bitcoin_address_blocklist_refresh_interval: None,
 		}
