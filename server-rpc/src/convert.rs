@@ -14,7 +14,7 @@ use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignRespon
 use ark::attestations::{
 	ArkoorCosignAttestation, DelegatedRoundParticipationAttestation, ForfeitNoncesAttestation, LightningReceiveAttestation, OffboardRequestAttestation, RoundAttemptAttestation, RoundParticipationStatusAttestation, VtxoStatusAttestation
 };
-use ark::board::BoardCosignResponse;
+use ark::board::legacy::BoardCosignResponse;
 use ark::fees::PpmFeeRate;
 use ark::forfeit::HashLockedForfeitBundle;
 use ark::lightning::{PaymentHash, Preimage};

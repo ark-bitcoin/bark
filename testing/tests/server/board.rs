@@ -21,7 +21,7 @@ use server_rpc::protos;
 
 use ark::{ProtocolEncoding, SECP};
 use ark::attestations::VtxoStatusAttestation;
-use ark::board::{state, BoardBuilder, BoardCosignResponse};
+use ark::board::legacy::{state, BoardBuilder, BoardCosignResponse};
 use ark::fees::{BoardFees, PpmFeeRate};
 use ark::musig;
 

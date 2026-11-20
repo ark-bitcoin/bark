@@ -3,7 +3,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use rusqlite::{params, Transaction};
 use serde_json::json;
 
-use ark::board::BOARD_FUNDING_TX_VTXO_VOUT;
+use ark::board::legacy::BOARD_FUNDING_TX_VTXO_VOUT;
 
 use super::Migration;
 

@@ -6,7 +6,7 @@ use bitcoin::{Address, OutPoint, Psbt};
 use log::{info, warn};
 
 use ark::ArkInfo;
-use ark::board;
+use ark::board::legacy as board;
 use ark::fees::validate_and_subtract_fee;
 use bitcoin_ext::BlockHeight;
 use server_rpc::{protos, MAX_NB_BOARD_FUNDING_INPUTS};

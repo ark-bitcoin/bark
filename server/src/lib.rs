@@ -68,7 +68,7 @@ use tracing::{info, trace, warn};
 use ark::{ProtocolEncoding, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::Full;
 use ark::attestations::Challenge;
-use ark::board::BoardBuilder;
+use ark::board::legacy::BoardBuilder;
 use ark::fees::validate_and_subtract_fee;
 use ark::mailbox::{BlindedMailboxIdentifier, MailboxBlindingError, MailboxIdentifier};
 use ark::musig::{self, PublicNonce};
@@ -662,7 +662,7 @@ impl Server {
 		utxo: OutPoint,
 		funding_tx: &Transaction,
 		user_pub_nonce: PublicNonce,
-	) -> anyhow::Result<ark::board::BoardCosignResponse> {
+	) -> anyhow::Result<ark::board::legacy::BoardCosignResponse> {
 		check_max_amount("board", amount, self.config.max_board_amount)?;
 
 		let min_amount = self.config.min_board_amount.max(P2TR_DUST);
