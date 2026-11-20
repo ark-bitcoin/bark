@@ -51,10 +51,12 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.recover_vtxos_by_xpub(req).await?.into_inner())
 	}
 
+	#[allow(deprecated)]
 	async fn request_board_cosign(&self, upstream: &mut ArkClient, req: protos::BoardCosignRequest) -> Result<protos::BoardCosignResponse, tonic::Status> {
 		Ok(upstream.request_board_cosign(req).await?.into_inner())
 	}
 
+	#[allow(deprecated)]
 	async fn register_board_vtxo(&self, upstream: &mut ArkClient, req: protos::BoardVtxoRequest) -> Result<protos::Empty, tonic::Status> {
 		Ok(upstream.register_board_vtxo(req).await?.into_inner())
 	}

@@ -65,6 +65,7 @@ async fn board_barkd() {
 
 		#[async_trait::async_trait]
 		impl captaind::proxy::ArkRpcProxy for Proxy {
+			#[allow(deprecated)]
 			async fn register_board_vtxo(
 				&self, upstream: &mut ArkClient, req: protos::BoardVtxoRequest,
 			) -> Result<protos::Empty, tonic::Status> {

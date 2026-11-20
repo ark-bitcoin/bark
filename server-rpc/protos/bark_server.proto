@@ -26,8 +26,14 @@ service ArkService {
 
 	// * BOARDING *
 
-	rpc RequestBoardCosign(BoardCosignRequest) returns (BoardCosignResponse) {}
-	rpc RegisterBoardVtxo(BoardVtxoRequest) returns (core.Empty) {}
+	// Deprecated: use board_server.BoardService.CosignBoard.
+	rpc RequestBoardCosign(BoardCosignRequest) returns (BoardCosignResponse) {
+		option deprecated = true;
+	}
+	// Deprecated: use board_server.BoardService.RegisterBoard.
+	rpc RegisterBoardVtxo(BoardVtxoRequest) returns (core.Empty) {
+		option deprecated = true;
+	}
 
 	// Register the signed transaction chains for VTXOs that already exist server-side
 	rpc RegisterVtxoTransactions(RegisterVtxoTransactionsRequest) returns (core.Empty) {}

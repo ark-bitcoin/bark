@@ -407,6 +407,7 @@ impl Wallet {
 			.context("error setting funding details for board")?
 			.generate_user_nonces();
 
+		#[allow(deprecated)]
 		let cosign_resp = srv.client.request_board_cosign(protos::BoardCosignRequest {
 			amount: amount.to_sat(),
 			utxo: bitcoin::consensus::serialize(&utxo), //TODO(stevenroose) change to own

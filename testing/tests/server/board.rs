@@ -7,6 +7,9 @@
 //!   client sends the signed vtxo. From then on the server knows the vtxo and it
 //!   can be spent.
 
+// These tests cover the legacy board endpoints.
+#![allow(deprecated)]
+
 use std::collections::HashMap;
 use std::str::FromStr;
 

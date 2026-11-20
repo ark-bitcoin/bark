@@ -408,6 +408,7 @@ async fn run_register(wallet: &Wallet, board: &Board) -> anyhow::Result<()> {
 	let vtxo = wallet.get_full_vtxo(board.vtxo_id).await
 		.with_context(|| format!("board vtxo doesn't exist: {}", board.vtxo_id))?;
 
+	#[allow(deprecated)]
 	srv.client.register_board_vtxo(protos::BoardVtxoRequest {
 		board_vtxo: vtxo.serialize(),
 	}).await.context("error registering board with the Ark server")?;
