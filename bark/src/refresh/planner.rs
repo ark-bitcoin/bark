@@ -844,3 +844,298 @@ pub fn plan(snapshot: &WalletSnapshot, request: Option<&RefreshRequest>) -> Refr
 	draft.place_riders(&planner, riders);
 	draft.finish(&planner)
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	use bitcoin::OutPoint;
+	use bitcoin::hashes::Hash;
+
+	const TIP: u32 = 100_000;
+
+	fn cfg() -> PlannerConfig {
+		PlannerConfig {
+			expiry_threshold: BlockDelta::new(216),
+			schedule_margin: BlockDelta::new(72),
+			freeze: BlockDelta::new(12),
+			grace: BlockDelta::new(12),
+			participation_delta: BlockDelta::new(144),
+			max_inputs: 100,
+			max_amount: None,
+			exit_margin: BlockDelta::new(12),
+		}
+	}
+
+	fn vid(n: u32) -> VtxoId {
+		VtxoId::from(OutPoint::new(bitcoin::Txid::all_zeros(), n))
+	}
+
+	fn h(n: u32) -> BlockHeight {
+		BlockHeight::new(n)
+	}
+
+	fn sat(n: u64) -> Amount {
+		Amount::from_sat(n)
+	}
+
+	fn vtxo(n: u32, expiry: u32) -> PlanVtxo {
+		PlanVtxo {
+			id: vid(n),
+			expiry: h(expiry),
+			amount: sat(10_000),
+			must_refresh: false,
+			should_refresh: false,
+		}
+	}
+
+	fn worth(mut v: PlanVtxo, amount: u64) -> PlanVtxo {
+		v.amount = sat(amount);
+		v
+	}
+
+	fn pending(id: u32, inputs: &[u32], height: Option<u32>) -> PendingParticipation {
+		PendingParticipation {
+			state_id: RoundStateId(id),
+			inputs: inputs.iter().map(|n| vid(*n)).collect(),
+			height: height.map(h),
+		}
+	}
+
+	fn snapshot(vtxos: Vec<PlanVtxo>, pending: Vec<PendingParticipation>) -> WalletSnapshot {
+		WalletSnapshot { vtxos, pending, tip: h(TIP), cfg: cfg() }
+	}
+
+	/// Plan, and check the schedule invariants.
+	fn plan_checked(snapshot: &WalletSnapshot, request: Option<&RefreshRequest>) -> RefreshSchedule {
+		let schedule = plan(snapshot, request);
+		assert!(schedule.uncovered(snapshot).is_empty(),
+			"pending participations left unaccounted for: {:?}", schedule.uncovered(snapshot));
+		let matched = schedule.participations.iter()
+			.filter_map(|p| p.matches)
+			.collect::<Vec<_>>();
+		let superseded = schedule.participations.iter()
+			.flat_map(|p| p.supersedes.iter().copied())
+			.chain(schedule.overlapped.iter().copied())
+			.collect::<HashSet<_>>();
+		for id in matched.iter() {
+			assert_eq!(matched.iter().filter(|m| *m == id).count(), 1, "state {} matched twice", id);
+			assert!(!superseded.contains(id), "state {} both matched and replaced", id);
+		}
+		let requested = request.map(|r| r.vtxos()).unwrap_or_default();
+		let vtxos = snapshot.vtxos.iter().map(|v| (v.id, v)).collect::<HashMap<_, _>>();
+		for planned in schedule.participations.iter() {
+			if let Some(id) = planned.matches {
+				let p = snapshot.pending.iter().find(|p| p.state_id == id).unwrap();
+				assert_eq!(planned.inputs, p.inputs, "a matching participation is the pending one");
+				assert_eq!(planned.height, p.height);
+			} else if !planned.inputs.iter().any(|id| requested.contains(id)) {
+				let total = sum_amounts(planned.inputs.iter().map(|id| vtxos[id].amount));
+				assert!(within_amount(&snapshot.cfg, total), "{:?} is over the amount cap", planned);
+			}
+			assert!(planned.inputs.len() <= snapshot.cfg.max_inputs);
+			let mut inputs = planned.inputs.clone();
+			inputs.sort();
+			inputs.dedup();
+			assert_eq!(inputs.len(), planned.inputs.len(), "no duplicate inputs");
+		}
+		let mut all = schedule.participations.iter().flat_map(|p| p.inputs.iter()).collect::<Vec<_>>();
+		all.sort();
+		all.dedup();
+		let n = schedule.participations.iter().map(|p| p.inputs.len()).sum::<usize>();
+		assert_eq!(all.len(), n, "a VTXO is in one participation at most");
+		// Every spendable VTXO has a place, unless rounds are disabled.
+		if !schedule.rounds_disabled {
+			let placed = all.iter().map(|id| **id)
+				.chain(schedule.immediate.iter().copied())
+				.chain(schedule.unrefreshable.iter().copied())
+				.collect::<HashSet<_>>();
+			for v in snapshot.vtxos.iter() {
+				assert!(placed.contains(&v.id), "VTXO {} is left out of the schedule", v.id);
+			}
+		}
+		schedule
+	}
+
+	fn ids(v: &[u32]) -> Vec<VtxoId> {
+		v.iter().map(|n| vid(*n)).collect()
+	}
+
+	fn new_participations(s: &RefreshSchedule) -> Vec<&PlannedParticipation> {
+		s.participations.iter().filter(|p| p.is_new()).collect()
+	}
+
+	/// The only participation of `s`, which holds exactly `inputs`.
+	fn only_participation<'a>(s: &'a RefreshSchedule, inputs: &[u32]) -> &'a PlannedParticipation {
+		assert_eq!(s.participations.len(), 1, "{:?}", s);
+		let p = &s.participations[0];
+		assert_eq!(p.inputs, ids(inputs));
+		p
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_fresh_vtxo_is_scheduled_margin_blocks_into_its_must_window() {
+		let s = snapshot(vec![vtxo(1, TIP + 1000)], vec![]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 1);
+		let p = &schedule.participations[0];
+		assert_eq!(p.inputs, ids(&[1]));
+		assert_eq!(p.height, Some(h(TIP + 1000 - 144)));
+		assert!(p.is_new());
+		assert!(p.supersedes.is_empty());
+		assert!(schedule.immediate.is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn vtxos_within_delta_of_the_soonest_expiry_share_a_participation() {
+		let s = snapshot(vec![
+			vtxo(1, TIP + 1000),
+			vtxo(2, TIP + 1000 + 144),
+			vtxo(3, TIP + 1000 + 145),
+		], vec![]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 2);
+		assert_eq!(schedule.participations[0].inputs, ids(&[1, 2]));
+		assert_eq!(schedule.participations[0].height, Some(h(TIP + 1000 - 144)),
+			"the participation takes the soonest height of its members");
+		assert_eq!(schedule.participations[1].inputs, ids(&[3]));
+		assert_eq!(schedule.participations[1].height, Some(h(TIP + 1000 + 145 - 144)),
+			"a VTXO past the delta keeps its own height");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_cluster_is_capped_at_max_inputs() {
+		let mut s = snapshot((0..7).map(|n| vtxo(n, TIP + 1000 + n)).collect(), vec![]);
+		s.cfg.max_inputs = 3;
+		let schedule = plan_checked(&s, None);
+		let sizes = schedule.participations.iter().map(|p| p.inputs.len()).collect::<Vec<_>>();
+		assert_eq!(sizes, vec![3, 3, 1]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_vtxo_past_its_auto_height_gets_the_margin_as_runway() {
+		// Each case plans one VTXO, which gets exactly one new participation.
+		// Its auto height, expiry - (216 - 72) = TIP - 10, is in the past, so
+		// it is scheduled the whole margin (72) past the tip.
+		let s = snapshot(vec![vtxo(1, TIP + 134)], vec![]);
+		let schedule = plan_checked(&s, None);
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.height, Some(h(TIP + 72)));
+		assert!(p.is_new());
+		assert!(schedule.immediate.is_empty(), "a plan without request executes nothing");
+
+		// Too close to expiry for the whole margin: the latest height that
+		// still leaves the grace (12) and the exit margin (12).
+		let s = snapshot(vec![vtxo(1, TIP + 50)], vec![]);
+		let schedule = plan_checked(&s, None);
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.height, Some(h(TIP + 50 - 12 - 12)));
+
+		// No room left at all: the next round.
+		let s = snapshot(vec![vtxo(1, TIP + 24)], vec![]);
+		let schedule = plan_checked(&s, None);
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.height, None);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn vtxos_left_for_the_next_round_share_a_participation_whatever_their_expiry() {
+		let mut vtxos = vec![vtxo(1, TIP - 300), vtxo(2, TIP - 100), vtxo(3, TIP + 5)];
+		vtxos.iter_mut().for_each(|v| v.must_refresh = true);
+		// Within the delta of the soonest, but not due before its runway.
+		vtxos.push(vtxo(4, TIP + 100));
+		let s = snapshot(vtxos, vec![]);
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.participations.len(), 2, "{:?}", schedule);
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none()).unwrap();
+		assert_eq!(next_round.inputs, ids(&[1, 2, 3]));
+		let scheduled = schedule.participations.iter().find(|p| p.height.is_some()).unwrap();
+		assert_eq!(scheduled.inputs, ids(&[4]), "a VTXO not due yet keeps its own schedule");
+		assert_eq!(scheduled.height, Some(h(TIP + 72)));
+
+		// Split by the input cap only.
+		let mut s = snapshot(vec![vtxo(1, TIP - 300), vtxo(2, TIP - 100), vtxo(3, TIP + 5)], vec![]);
+		s.cfg.max_inputs = 2;
+		let schedule = plan_checked(&s, None);
+		let inputs = schedule.participations.iter()
+			.inspect(|p| assert_eq!(p.height, None))
+			.map(|p| p.inputs.clone())
+			.collect::<Vec<_>>();
+		assert_eq!(inputs, vec![ids(&[1, 2]), ids(&[3])]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn participations_are_split_at_the_amount_cap() {
+		let mut s = snapshot(vec![
+			worth(vtxo(1, TIP + 1000), 20_000),
+			worth(vtxo(2, TIP + 1001), 20_000),
+			worth(vtxo(3, TIP + 1002), 5_000),
+		], vec![]);
+		s.cfg.max_amount = Some(sat(30_000));
+		let schedule = plan_checked(&s, None);
+		let inputs = schedule.participations.iter().map(|p| p.inputs.clone()).collect::<Vec<_>>();
+		assert_eq!(inputs, vec![ids(&[1]), ids(&[2, 3])]);
+
+		// The VTXOs left for the next round too.
+		let mut s = snapshot(vec![
+			worth(vtxo(1, TIP - 300), 20_000),
+			worth(vtxo(2, TIP - 200), 20_000),
+			worth(vtxo(3, TIP - 100), 5_000),
+		], vec![]);
+		s.cfg.max_amount = Some(sat(30_000));
+		let schedule = plan_checked(&s, None);
+		let inputs = schedule.participations.iter()
+			.inspect(|p| assert_eq!(p.height, None))
+			.map(|p| p.inputs.clone())
+			.collect::<Vec<_>>();
+		assert_eq!(inputs, vec![ids(&[1]), ids(&[2, 3])]);
+
+		// And a delegated request for the next round.
+		let req = RefreshRequest::Delegated { vtxos: ids(&[1, 2, 3]) };
+		let schedule = plan_checked(&s, Some(&req));
+		let inputs = schedule.participations.iter().map(|p| p.inputs.clone()).collect::<Vec<_>>();
+		assert_eq!(inputs, vec![ids(&[1]), ids(&[2, 3])]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_vtxo_over_the_amount_cap_is_left_out() {
+		let mut s = snapshot(vec![worth(vtxo(1, TIP + 1000), 50_000), vtxo(2, TIP + 1001)], vec![]);
+		s.cfg.max_amount = Some(sat(30_000));
+		let schedule = plan_checked(&s, None);
+		assert_eq!(schedule.unrefreshable, ids(&[1]));
+		assert_eq!(schedule.participations.len(), 1);
+		assert_eq!(schedule.participations[0].inputs, ids(&[2]));
+
+		// A request naming it still takes it, so the caller hears why it fails.
+		let req = RefreshRequest::Interactive { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[1]));
+		assert!(schedule.unrefreshable.is_empty());
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn nothing_is_planned_while_the_server_disabled_rounds() {
+		let mut must = vtxo(2, TIP + 100);
+		must.must_refresh = true;
+		let mut s = snapshot(vec![vtxo(1, TIP + 1000), must, vtxo(3, TIP + 1001)],
+			vec![pending(7, &[1], Some(TIP + 856))]);
+		s.cfg.max_amount = Some(Amount::ZERO);
+		for req in [None, Some(RefreshRequest::Interactive { vtxos: ids(&[3]) })] {
+			let schedule = plan_checked(&s, req.as_ref());
+			assert!(schedule.rounds_disabled);
+			assert!(schedule.unrefreshable.is_empty(), "nothing to exit, rounds may come back");
+			assert!(schedule.immediate.is_empty());
+			assert!(new_participations(&schedule).is_empty());
+			assert_eq!(schedule.participations.len(), 1);
+			assert_eq!(schedule.participations[0].matches, Some(RoundStateId(7)));
+		}
+	}
+}
