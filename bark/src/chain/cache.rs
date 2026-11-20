@@ -143,3 +143,54 @@ impl<K: Eq + Hash + Clone, V: Clone> ChainQueryCache<K, V> {
 		});
 	}
 }
+
+/// Holds the last value fetched from the chain source.
+///
+/// Reads never query the backend. [InfallibleChainQueryCache::refresh] queries it when the
+/// last fetched value is older than the TTL.
+pub struct InfallibleChainQueryCache<V> {
+	value: parking_lot::RwLock<V>,
+	cache: ChainQueryCache<(), V>,
+}
+
+impl<V: Clone> InfallibleChainQueryCache<V> {
+	/// [InfallibleChainQueryCache::get] returns `initial` until the first refresh succeeds.
+	pub fn new(ttl: Duration, initial: V) -> Self {
+		InfallibleChainQueryCache {
+			value: parking_lot::RwLock::new(initial),
+			cache: ChainQueryCache::new(ttl),
+		}
+	}
+
+	/// The last fetched value, or the fallback of the last failed refresh.
+	pub fn get(&self) -> V {
+		self.value.read().clone()
+	}
+
+	/// Runs `fetch` unless the last fetched value is still valid. Concurrent calls share a
+	/// single query.
+	///
+	/// If `fetch` fails, [InfallibleChainQueryCache::get] returns `fallback` if it is `Some`,
+	/// or keeps its value otherwise. The next refresh runs its query again.
+	pub async fn refresh<F, Fut, E>(&self, fallback: Option<V>, fetch: F) -> Result<V, E>
+	where
+		F: FnOnce() -> Fut,
+		Fut: Future<Output = Result<V, E>>,
+	{
+		self.cache.get_or_fetch((), |_| true, || async move {
+			let result = fetch().await;
+			match &result {
+				Ok(value) => *self.value.write() = value.clone(),
+				Err(_) => if let Some(fallback) = fallback {
+					*self.value.write() = fallback;
+				},
+			}
+			result
+		}).await
+	}
+
+	/// Makes the next refresh run its query. [InfallibleChainQueryCache::get] keeps its value.
+	pub fn clear(&self) {
+		self.cache.clear();
+	}
+}

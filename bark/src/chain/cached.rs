@@ -2,16 +2,14 @@ use std::borrow::Borrow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bark_runtime::Instant;
 use bitcoin::{Amount, Block, BlockHash, FeeRate, Network, OutPoint, Transaction, Txid};
 use log::warn;
-use tokio::sync::RwLock;
 
 use bitcoin_ext::{BlockHeight, BlockRef, FeeRateExt, TxStatus};
 
 use crate::daemon::tip_watcher::{TipSource, TipWatcher};
 
-use super::cache::ChainQueryCache;
+use super::cache::{ChainQueryCache, InfallibleChainQueryCache};
 #[cfg(feature = "onchain-bdk")]
 use super::ChainSourceClient;
 use super::{
@@ -49,10 +47,7 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 ///   a single backend query.
 pub struct CachedChainSource {
 	source: ChainSource,
-	fee_rates: RwLock<FeeRates>,
-	/// `None` until the first successful (or fallback) `update_fee_rates`.
-	/// `Some(t)` makes subsequent calls within `FEE_RATES_CACHE_TTL` a no-op.
-	fee_rates_fetched_at: RwLock<Option<Instant>>,
+	fee_rates: InfallibleChainQueryCache<FeeRates>,
 	/// The last tip the chain source saw, however long ago.
 	last_tip: parking_lot::Mutex<Option<BlockRef>>,
 	tip_cache: ChainQueryCache<(), BlockRef>,
@@ -72,8 +67,10 @@ impl CachedChainSource {
 		let fee = fallback_fee.unwrap_or(FeeRate::BROADCAST_MIN);
 		Self {
 			source,
-			fee_rates: RwLock::new(FeeRates { fast: fee, regular: fee, slow: fee }),
-			fee_rates_fetched_at: RwLock::new(None),
+			fee_rates: InfallibleChainQueryCache::new(
+				FEE_RATES_CACHE_TTL,
+				FeeRates { fast: fee, regular: fee, slow: fee },
+			),
 			last_tip: parking_lot::Mutex::new(None),
 			tip_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 			block_ref_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
@@ -114,38 +111,28 @@ impl CachedChainSource {
 
 	/// Gets a cached copy of the calculated network [FeeRates]
 	pub async fn fee_rates(&self) -> FeeRates {
-		self.fee_rates.read().await.clone()
+		self.fee_rates.get()
 	}
 
 	/// Gets the current fee rates from the chain source, falling back to user-specified values if
 	/// necessary.
 	///
-	/// No-ops if a previous successful call ran within `FEE_RATES_CACHE_TTL`.
-	/// The fallback path overwrites the cached rates but deliberately does
-	/// not advance the cache timestamp, so the next call retries the backend
-	/// instead of serving the fallback for another full TTL.
+	/// Queries the backend at most once per `FEE_RATES_CACHE_TTL`. After a failed query, the
+	/// next call queries the backend again, also when it fell back to `fallback_fee`.
 	pub async fn update_fee_rates(&self, fallback_fee: Option<FeeRate>) -> anyhow::Result<()> {
-		if let Some(fetched_at) = *self.fee_rates_fetched_at.read().await {
-			if fetched_at.elapsed() < FEE_RATES_CACHE_TTL {
-				return Ok(());
-			}
+		let fallback = fallback_fee.map(|fee| FeeRates { fast: fee, regular: fee, slow: fee });
+		match self.fee_rates.refresh(fallback, || self.source.fetch_fee_rates()).await {
+			Ok(_) => Ok(()),
+			Err(e) => match fallback_fee {
+				Some(fallback) => {
+					warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
+						fallback.to_btc_per_kvb(), e,
+					);
+					Ok(())
+				},
+				None => Err(e),
+			},
 		}
-		let (fee_rates, used_fallback) = match (self.source.fetch_fee_rates().await, fallback_fee) {
-			(Ok(fee_rates), _) => (fee_rates, false),
-			(Err(e), None) => return Err(e),
-			(Err(e), Some(fallback)) => {
-				warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
-					fallback.to_btc_per_kvb(), e,
-				);
-				(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
-			}
-		};
-
-		*self.fee_rates.write().await = fee_rates;
-		if !used_fallback {
-			*self.fee_rates_fetched_at.write().await = Some(Instant::now());
-		}
-		Ok(())
 	}
 
 	/// The current tip. It can be up to 10 seconds old.
@@ -196,7 +183,7 @@ impl CachedChainSource {
 	pub async fn invalidate_caches(&self) {
 		self.clear_statuses();
 		self.tip_cache.clear();
-		*self.fee_rates_fetched_at.write().await = None;
+		self.fee_rates.clear();
 	}
 
 	/// Starts a [TipWatcher] tracking the chain tip of this source.
