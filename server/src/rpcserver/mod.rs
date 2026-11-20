@@ -222,6 +222,19 @@ impl ReceiverExt for oneshot::Receiver<anyhow::Error> {
 	}
 }
 
+impl crate::Server {
+	/// Refuse a client pubkey that is the server pubkey.
+	///
+	/// No flow needs it, and a client using the server's key could make the
+	/// server sign or verify under key sets it never expects.
+	fn refuse_server_pubkey(&self, pubkey: bitcoin::secp256k1::PublicKey) -> Result<(), tonic::Status> {
+		if pubkey == self.server_pubkey {
+			macros::badarg!("the server pubkey can't be used as a client pubkey");
+		}
+		Ok(())
+	}
+}
+
 /// Get the protocol version sent by the user and check if it's supported.
 #[allow(unused)]
 fn validate_pver<T>(req: &tonic::Request<T>) -> Result<u64, tonic::Status> {
