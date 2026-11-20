@@ -5,13 +5,17 @@
 //! so the wallet runs it on every sync and acts only on what differs from the
 //! pending state.
 //!
-//! Every pending participation stands as it is, as a [PlannedParticipation]
-//! that `matches` it. The VTXOs none of them holds get scheduled.
+//! A pending participation changes only for a lost input, a VTXO joining it,
+//! or an earlier height. It is never dropped. A changed one gets a
+//! [PlannedParticipation] that `supersedes` it, and an unchanged one a
+//! participation that `matches` it. One a later participation took every
+//! input of is `overlapped`. Every pending participation with a spendable
+//! input gets one of these three outcomes.
 //!
 //! Each planned participation has a single output, so its inputs stay under
 //! the server's input cap and their sum under the most one output may hold.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bitcoin::Amount;
 
@@ -86,12 +90,16 @@ pub struct PlannedParticipation {
 	pub height: Option<BlockHeight>,
 	/// The pending participation this one already is: nothing to submit.
 	pub matches: Option<RoundStateId>,
+	/// The pending participations sharing an input with this one. The server
+	/// drops them when it accepts this one. Two planned participations can
+	/// name the same one.
+	pub supersedes: Vec<RoundStateId>,
 }
 
 impl PlannedParticipation {
-	/// A participation to submit.
+	/// A participation to submit, replacing nothing yet.
 	fn new(inputs: Vec<VtxoId>, height: Option<BlockHeight>) -> PlannedParticipation {
-		PlannedParticipation { inputs, height, matches: None }
+		PlannedParticipation { inputs, height, matches: None, supersedes: Vec::new() }
 	}
 
 	/// The participation the pending state `id` already is.
@@ -100,7 +108,7 @@ impl PlannedParticipation {
 		height: Option<BlockHeight>,
 		id: RoundStateId,
 	) -> PlannedParticipation {
-		PlannedParticipation { inputs, height, matches: Some(id) }
+		PlannedParticipation { inputs, height, matches: Some(id), supersedes: Vec::new() }
 	}
 
 	/// Whether this participation must be submitted to the server.
@@ -113,6 +121,9 @@ impl PlannedParticipation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefreshSchedule {
 	pub participations: Vec<PlannedParticipation>,
+	/// The pending participations a later one took every spendable input
+	/// of. The server already dropped them.
+	pub overlapped: Vec<RoundStateId>,
 	/// The VTXOs worth more than [PlannerConfig::max_amount] on their own,
 	/// left out of the schedule.
 	pub unrefreshable: Vec<VtxoId>,
@@ -121,7 +132,44 @@ pub struct RefreshSchedule {
 	pub rounds_disabled: bool,
 }
 
+impl RefreshSchedule {
+	/// The pending participations with a spendable input that the schedule
+	/// does not account for.
+	///
+	/// Always empty for a schedule from [plan]; it guards the code that acts
+	/// on one.
+	pub fn uncovered(&self, snapshot: &WalletSnapshot) -> Vec<RoundStateId> {
+		let spendable = snapshot.vtxos.iter().map(|v| v.id).collect::<HashSet<_>>();
+		let covered = self.participations.iter()
+			.flat_map(|p| p.matches.iter().chain(p.supersedes.iter()))
+			.chain(self.overlapped.iter())
+			.copied()
+			.collect::<HashSet<_>>();
+		snapshot.pending.iter()
+			.filter(|p| p.inputs.iter().any(|id| spendable.contains(id)))
+			.filter(|p| !covered.contains(&p.state_id))
+			.map(|p| p.state_id)
+			.collect()
+	}
+}
+
 impl WalletSnapshot {
+	/// Whether a participation at `height` is too close to the tip to change:
+	/// a round may soon hold it, and the server refuses a resubmission over
+	/// it. A next-round participation is frozen from submission.
+	pub fn is_frozen(&self, height: Option<BlockHeight>) -> bool {
+		match height {
+			None => true,
+			Some(h) => h <= self.tip + self.cfg.freeze,
+		}
+	}
+
+	/// Whether a participation is stale: still pending `grace` blocks past its
+	/// height. It stays frozen, and you exit its VTXOs.
+	pub fn is_stale(&self, height: Option<BlockHeight>) -> bool {
+		height.is_some_and(|h| h + self.cfg.grace <= self.tip)
+	}
+
 	/// The height a VTXO is scheduled at when nothing else decides it:
 	/// `schedule_margin` blocks into its must-refresh window.
 	fn auto_height(&self, expiry: BlockHeight) -> BlockHeight {
@@ -157,6 +205,14 @@ fn sum_amounts(amounts: impl IntoIterator<Item = Amount>) -> Amount {
 	amounts.into_iter().fold(Amount::ZERO, |acc, a| acc.checked_add(a).unwrap_or(Amount::MAX))
 }
 
+/// The sooner of two schedules, where the next round comes before any height.
+fn sooner(a: Option<BlockHeight>, b: Option<BlockHeight>) -> Option<BlockHeight> {
+	match (a, b) {
+		(Some(a), Some(b)) => Some(a.min(b)),
+		_ => None,
+	}
+}
+
 /// The earliest and latest expiry of the VTXOs scheduled together. All
 /// refresh at the height the earliest needs, so the spread is how early the
 /// latest refreshes.
@@ -183,6 +239,15 @@ impl Span {
 	}
 }
 
+/// A pending participation the planner may still change.
+struct OpenParticipation {
+	state_id: RoundStateId,
+	inputs: Vec<VtxoId>,
+	height: Option<BlockHeight>,
+	span: Span,
+	changed: bool,
+}
+
 /// Unassigned VTXOs close in expiry, scheduled together.
 struct Cluster {
 	inputs: Vec<VtxoId>,
@@ -199,37 +264,80 @@ struct Unassigned {
 	due_now: Vec<VtxoId>,
 }
 
-/// The schedule as [plan] builds it. The pending participations are not in it:
+/// The schedule as [plan] builds it. The frozen participations are not in it:
 /// they stay on the [Planner], unchanged.
 #[derive(Default)]
 struct Draft {
+	/// The pending participations that are not frozen, with the inputs they
+	/// still hold.
+	open: Vec<OpenParticipation>,
+	/// The pending participations a later one took every input of.
+	overlapped: Vec<RoundStateId>,
 	/// The new participations to submit.
 	fresh: Vec<PlannedParticipation>,
 }
 
-/// What [plan] reads: the snapshot, its VTXOs by id and the pending
+/// What [plan] reads: the snapshot, its VTXOs by id and the frozen pending
 /// participations. No step changes it.
 struct Planner<'a> {
 	snapshot: &'a WalletSnapshot,
 	cfg: &'a PlannerConfig,
 	vtxos: HashMap<VtxoId, &'a PlanVtxo>,
-	/// The pending participations, which all stand as they are.
+	/// The latest pending participation holding each input.
+	owner: HashMap<VtxoId, RoundStateId>,
+	/// The frozen pending participations, which stand as they are.
 	frozen: Vec<PlannedParticipation>,
 }
 
 impl<'a> Planner<'a> {
 	fn new(snapshot: &'a WalletSnapshot) -> Planner<'a> {
 		let vtxos = snapshot.vtxos.iter().map(|v| (v.id, v)).collect::<HashMap<_, _>>();
+		// The server drops every participation sharing an input with one it
+		// accepts, so an input belongs to the latest pending participation
+		// holding it.
+		let owner = snapshot.pending.iter()
+			.flat_map(|p| p.inputs.iter().map(move |id| (*id, p.state_id)))
+			.fold(HashMap::<VtxoId, RoundStateId>::new(), |mut m, (id, s)| {
+				let latest = m.entry(id).or_insert(s);
+				if s.0 > latest.0 {
+					*latest = s;
+				}
+				m
+			});
+		let planner = Planner { snapshot, cfg: &snapshot.cfg, vtxos, owner, frozen: Vec::new() };
 		let frozen = snapshot.pending.iter()
+			.filter(|p| planner.is_frozen(p))
 			.map(|p| PlannedParticipation::matching(p.inputs.clone(), p.height, p.state_id))
 			.collect();
-		Planner { snapshot, cfg: &snapshot.cfg, vtxos, frozen }
+		Planner { frozen, ..planner }
+	}
+
+	fn amount_of(&self, inputs: &[VtxoId]) -> Amount {
+		sum_amounts(inputs.iter().map(|id| self.vtxos[id].amount))
 	}
 
 	/// Whether a VTXO is scheduled at all. A VTXO over the amount cap is
 	/// left out.
 	fn plannable(&self, v: &PlanVtxo) -> bool {
 		within_amount(self.cfg, v.amount)
+	}
+
+	fn span_of(&self, inputs: &[VtxoId]) -> Option<Span> {
+		inputs.iter().map(|id| Span::at(self.vtxos[id].expiry)).reduce(Span::union)
+	}
+
+	/// Whether a later pending participation shares an input with this one. The
+	/// server keeps only the later one, so this one is displaced: gone on the
+	/// server.
+	fn displaced(&self, p: &PendingParticipation) -> bool {
+		p.inputs.iter().any(|id| self.owner[id] != p.state_id)
+	}
+
+	/// Whether a pending participation is frozen: close enough to its height
+	/// that a round may hold it, so it keeps all its inputs. A displaced one is
+	/// gone on the server, so it is never frozen.
+	fn is_frozen(&self, p: &PendingParticipation) -> bool {
+		self.snapshot.is_frozen(p.height) && !self.displaced(p)
 	}
 
 	/// The inputs of the frozen participations.
@@ -299,22 +407,125 @@ impl<'a> Planner<'a> {
 impl Draft {
 	/// The VTXOs the draft's participations hold.
 	fn placed(&self) -> HashSet<VtxoId> {
-		self.fresh.iter().flat_map(|p| p.inputs.iter().copied())
+		self.open.iter().flat_map(|p| p.inputs.iter().copied())
+			.chain(self.fresh.iter().flat_map(|p| p.inputs.iter().copied()))
 			.collect()
 	}
 
-	/// The schedule: the pending participations as they are, then the new ones.
+	/// Add the pending participations that are not frozen to `open`, with their
+	/// spendable inputs. Latest first, so an input two of them share goes to
+	/// the later one, which the server kept. A displaced one left with no input
+	/// is overlapped.
+	fn keep_open(&mut self, planner: &Planner) {
+		let frozen_inputs = planner.frozen_inputs();
+		let mut assigned = HashSet::new();
+		let mut pending_sorted = planner.snapshot.pending.iter()
+			.filter(|p| !planner.is_frozen(p))
+			.collect::<Vec<_>>();
+		pending_sorted.sort_by_key(|p| std::cmp::Reverse(p.state_id.0));
+		for pending in pending_sorted {
+			let survivors = pending.inputs.iter().copied()
+				.filter(|id| planner.vtxos.contains_key(id))
+				.filter(|id| !frozen_inputs.contains(id) && !assigned.contains(id))
+				.collect::<Vec<_>>();
+			if survivors.is_empty() {
+				if planner.displaced(pending) {
+					self.overlapped.push(pending.state_id);
+				}
+				continue;
+			}
+			assigned.extend(survivors.iter().copied());
+			let span = planner.span_of(&survivors).expect("not empty");
+			self.open.push(OpenParticipation {
+				state_id: pending.state_id,
+				changed: survivors.len() != pending.inputs.len(),
+				inputs: survivors,
+				height: pending.height,
+				span,
+			});
+		}
+		// Back in ascending id order, which the joins prefer on ties.
+		self.open.reverse();
+		self.overlapped.sort_by_key(|id| id.0);
+	}
+
+	/// Place each cluster in the smallest open participation it fits, by expiry
+	/// spread and caps, and move that participation to the cluster's height if
+	/// sooner. A cluster that fits none becomes a new participation. Nothing
+	/// joins a next-round participation.
+	fn join_clusters(&mut self, planner: &Planner, clusters: Vec<Cluster>) {
+		let cfg = planner.cfg;
+		for cluster in clusters {
+			// A next-round participation is frozen from submission.
+			let target = self.open.iter_mut()
+				.filter(|p| p.height.is_some())
+				.filter(|p| p.inputs.len() + cluster.inputs.len() <= cfg.max_inputs)
+				.filter(|p| within_amount(cfg, sum_amounts([planner.amount_of(&p.inputs), cluster.amount])))
+				.filter(|p| p.span.union(cluster.span).fits(cfg.participation_delta))
+				.min_by_key(|p| p.inputs.len());
+			match target {
+				Some(planned) => {
+					planned.inputs.extend(cluster.inputs);
+					planned.height = sooner(planned.height, Some(cluster.height));
+					planned.span = planned.span.union(cluster.span);
+					planned.changed = true;
+				},
+				None => {
+					self.fresh.push(PlannedParticipation::new(cluster.inputs, Some(cluster.height)));
+				},
+			}
+		}
+	}
+
+	/// The schedule: the frozen participations as they are, then each open one,
+	/// matching its pending participation if unchanged and superseding it if
+	/// changed, then the new ones. A changed or new participation supersedes
+	/// every pending participation holding one of its inputs.
 	fn finish(self, planner: &Planner) -> RefreshSchedule {
-		let Draft { fresh } = self;
+		let Draft { open, overlapped, fresh } = self;
+		let holders = planner.snapshot.pending.iter()
+			.flat_map(|p| p.inputs.iter().map(move |id| (*id, p.state_id)))
+			.fold(HashMap::<VtxoId, Vec<RoundStateId>>::new(), |mut m, (id, s)| {
+				m.entry(id).or_default().push(s);
+				m
+			});
+		let supersedes_of = |inputs: &[VtxoId], own: Option<RoundStateId>| {
+			inputs.iter()
+				.flat_map(|id| holders.get(id).into_iter().flatten().copied())
+				.chain(own)
+				.map(|id| (id.0, id))
+				.collect::<BTreeMap<_, _>>().into_values()
+				.collect::<Vec<_>>()
+		};
 		let mut participations = planner.frozen.clone();
-		participations.extend(fresh);
+		for planned in open {
+			if !planned.changed {
+				participations.push(PlannedParticipation::matching(
+					planned.inputs, planned.height, planned.state_id,
+				));
+				continue;
+			}
+			participations.push(PlannedParticipation {
+				supersedes: supersedes_of(&planned.inputs, Some(planned.state_id)),
+				inputs: planned.inputs,
+				height: planned.height,
+				matches: None,
+			});
+		}
+		for mut planned in fresh {
+			planned.supersedes = supersedes_of(&planned.inputs, None);
+			participations.push(planned);
+		}
 
 		// The frozen participations stand as they are: another participation
 		// holding one of their inputs would make the server drop them.
 		debug_assert!({
 			let frozen_inputs = planner.frozen_inputs();
-			participations[planner.frozen.len()..].iter()
-				.all(|p| p.inputs.iter().all(|id| !frozen_inputs.contains(id)))
+			let frozen_ids = planner.frozen.iter().filter_map(|p| p.matches).collect::<HashSet<_>>();
+			participations[planner.frozen.len()..].iter().all(|p| {
+				p.inputs.iter().all(|id| !frozen_inputs.contains(id))
+					&& p.supersedes.iter().all(|id| !frozen_ids.contains(id))
+			})
 		}, "a frozen participation shares an input with the schedule");
 
 		let placed = participations.iter()
@@ -326,7 +537,7 @@ impl Draft {
 			.collect::<Vec<_>>();
 		unrefreshable.sort();
 
-		RefreshSchedule { participations, unrefreshable, rounds_disabled: false }
+		RefreshSchedule { participations, overlapped, unrefreshable, rounds_disabled: false }
 	}
 }
 
@@ -340,10 +551,9 @@ pub fn plan(snapshot: &WalletSnapshot) -> RefreshSchedule {
 	}
 	let planner = Planner::new(snapshot);
 	let mut draft = Draft::default();
+	draft.keep_open(&planner);
 	let Unassigned { clusters, due_now } = planner.unassigned(&draft);
-	for cluster in clusters {
-		draft.fresh.push(PlannedParticipation::new(cluster.inputs, Some(cluster.height)));
-	}
+	draft.join_clusters(&planner, clusters);
 	draft.fresh.extend(planner.next_round(&due_now));
 	draft.finish(&planner)
 }
