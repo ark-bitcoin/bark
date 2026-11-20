@@ -26,6 +26,9 @@ use super::{
 /// itself can be up to this old.
 const CHAIN_CACHE_TTL: Duration = Duration::from_secs(10);
 
+/// How long the chain source keeps a found transaction in its cache.
+const TX_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
 /// Fee estimates change on the scale of minutes, so refreshing more often
 /// than this buys nothing while costing one HTTP round trip per sync tick.
 const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -41,8 +44,9 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 /// - [CachedChainSource::fee_rates] returns the last cached [FeeRates].
 /// - The tip, block hashes, transaction statuses, spend statuses and mempool ancestry are
 ///   cached for up to 10 seconds. A broadcast and a new tip invalidate all of them except
-///   the tip, and [CachedChainSource::invalidate_caches] invalidates all of them. Concurrent
-///   calls for one value share a single backend query.
+///   the tip, and [CachedChainSource::invalidate_caches] invalidates all of them.
+///   Transactions are cached for up to an hour. Concurrent calls for one value share
+///   a single backend query.
 pub struct CachedChainSource {
 	source: ChainSource,
 	fee_rates: RwLock<FeeRates>,
@@ -53,6 +57,7 @@ pub struct CachedChainSource {
 	last_tip: parking_lot::Mutex<Option<BlockRef>>,
 	tip_cache: ChainQueryCache<(), BlockRef>,
 	block_ref_cache: ChainQueryCache<BlockHeight, BlockRef>,
+	tx_cache: ChainQueryCache<Txid, Option<Transaction>>,
 	tx_status_cache: ChainQueryCache<Txid, TxStatus>,
 	outpoint_spent_cache: ChainQueryCache<OutPoint, bool>,
 	mempool_ancestor_cache: ChainQueryCache<Txid, MempoolAncestorInfo>,
@@ -72,6 +77,7 @@ impl CachedChainSource {
 			last_tip: parking_lot::Mutex::new(None),
 			tip_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 			block_ref_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			tx_cache: ChainQueryCache::new(TX_CACHE_TTL),
 			tx_status_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 			outpoint_spent_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 			mempool_ancestor_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
@@ -184,6 +190,9 @@ impl CachedChainSource {
 	/// call to `tip()`, a status lookup or `update_fee_rates()` to round-trip
 	/// the backend. Useful in tests that fabricate chain changes faster than
 	/// the TTL so the next observation is deterministic without sleeping.
+	///
+	/// Cached transactions stay, because a txid always identifies the same
+	/// transaction.
 	pub async fn invalidate_caches(&self) {
 		self.clear_statuses();
 		self.tip_cache.clear();
@@ -254,8 +263,14 @@ impl CachedChainSource {
 		res
 	}
 
+	/// Fetches the transaction with `txid`.
+	///
+	/// A found transaction stays in the cache for up to an hour, because a txid always
+	/// identifies the same transaction. A transaction that is not found is not cached.
 	pub async fn get_tx(&self, txid: &Txid) -> anyhow::Result<Option<Transaction>> {
-		self.source.get_tx(txid).await
+		self.tx_cache.get_or_fetch(*txid, |tx| tx.is_some(), || {
+			self.source.get_tx(txid)
+		}).await
 	}
 
 	/// Returns the block height the tx is confirmed in, if any.
