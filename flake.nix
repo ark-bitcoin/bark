@@ -290,10 +290,10 @@
 
 					libMsrvShell =
 						let
-							rustVersion = "1.74.0";
+							rustVersion = "1.85.0";
 							rustToolchain = fenix.packages.${system}.fromToolchainName {
 								name = rustVersion;
-								sha256 = "sha256-U2yfueFohJHjif7anmJB5vZbpP7G6bICH4ZsjtufRoU=";
+								sha256 = "sha256-AJ6LX/Q/Er9kS15bn9iflkUwcgYqRQxiOIL2ToVAXaU=";
 							};
 						in import ./nix/build-shell.nix {
 							inherit pkgs lib rustToolchain;

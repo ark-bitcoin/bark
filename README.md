@@ -85,7 +85,7 @@ For more info, see the [`BUILDING.md`](BUILDING.md) file.
 
 Most of our crates do not yet specify a MSRV, but we will commit to one once we make an official release.
 
-The `ark-lib` crate (and by extension the `bark-bitcoin-ext` crate) have a MSRV of v1.74.0.
+The `ark-lib` crate (and by extension the `bark-bitcoin-ext` crate) have a MSRV of v1.85.0.
 
 ## Contributing
 
