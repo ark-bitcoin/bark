@@ -26,7 +26,7 @@ use ark::lightning::Preimage;
 use ark::util::IteratorExt;
 use ark::vtxo::HtlcVtxoPolicy;
 
-use crate::arkoor::ArkoorCosignRequestValidationParams;
+use crate::arkoor::{check_htlc_outputs, ArkoorCosignRequestValidationParams};
 use crate::error::ContextExt;
 use crate::Server;
 
@@ -94,16 +94,24 @@ impl Server {
 			chain_tip: chain_tip,
 			min_htlc_claim_exit_delta: self.config.vtxo_exit_delta,
 		};
-		let builder = self.validate_cosign_request(validation, request)
+		let builder = self.build_limited_cosign_request(&validation, request)
 			.badarg("invalid cosign request")?;
 
 		// Check spendability with the spending txids from the builder;
 		// a vtxo already spent by the same txid is an idempotent retry.
 		let spend_map = builder.spend_info().collect::<HashMap<VtxoId, Txid>>();
+		let mut replay = true;
 		for v in &input_vtxo_states {
 			let spending_txid = spend_map.get(&v.vtxo_id)
 				.context("missing spend info for input vtxo")?;
 			v.check_htlc_spendable_for_oor(chain_tip, *spending_txid)?;
+			replay &= v.is_oor_spent_by(*spending_txid);
+		}
+
+		// As for a generic arkoor, we cosign a repeated request again even
+		// when an htlc output has expired since.
+		if !replay {
+			check_htlc_outputs(&validation, &builder).badarg("invalid cosign request")?;
 		}
 
 		Ok((builder, input_policy))
