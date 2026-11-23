@@ -70,8 +70,9 @@ pub use self::policy::{
 	ServerHtlcSendVtxoPolicy,
 };
 pub use self::policy::clause::{
-	VtxoClause, DelayedSignClause, DelayedTimelockSignClause, HashDelaySignClause,
-	HashDelaySignClause_v0, TapScriptClause,
+	VtxoClause, DelayedSignClause, DelayedTimelockSignClause, DelayedTimelockSignClause_v2,
+	HashDelaySignClause, HashDelaySignClause_v0, HashDelaySignClause_v2, TapScriptClause,
+	TimelockSignClause_v2,
 };
 
 /// Type alias for a server-internal VTXO that may have policies without user pubkeys.

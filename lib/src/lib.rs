@@ -199,6 +199,20 @@ pub mod scripts {
 			.into_script()
 	}
 
+	/// Create a tapscript that is a checksig and an absolute timelock.
+	///
+	/// This is the miniscript `and_v(v:after(timelock),pk(pubkey))`.
+	pub fn timelock_sign_v2(timelock_height: BlockHeight, pubkey: XOnlyPublicKey) -> ScriptBuf {
+		let lt = timelock_height.to_locktime().unwrap();
+		bitcoin::Script::builder()
+			.push_int(lt.to_consensus_u32() as i64)
+			.push_opcode(opcodes::all::OP_CLTV)
+			.push_opcode(opcodes::all::OP_VERIFY)
+			.push_x_only_key(&pubkey)
+			.push_opcode(opcodes::all::OP_CHECKSIG)
+			.into_script()
+	}
+
 	/// Create a tapscript
 	pub fn delay_timelock_sign(
 		delay_blocks: BlockDelta,
@@ -214,6 +228,30 @@ pub mod scripts {
 			.push_int(csv.to_consensus_u32().try_into().unwrap())
 			.push_opcode(opcodes::all::OP_CSV)
 			.push_opcode(opcodes::all::OP_DROP)
+			.push_x_only_key(&pubkey)
+			.push_opcode(opcodes::all::OP_CHECKSIG)
+			.into_script()
+	}
+
+	/// Create a tapscript that is a checksig, an absolute timelock and a
+	/// relative timelock.
+	///
+	/// This is the miniscript
+	/// `and_v(and_v(v:after(timelock),v:older(delay)),pk(pubkey))`.
+	pub fn delay_timelock_sign_v2(
+		delay_blocks: BlockDelta,
+		timelock_height: BlockHeight,
+		pubkey: XOnlyPublicKey,
+	) -> ScriptBuf {
+		let csv = bitcoin::Sequence::from(delay_blocks);
+		let lt = timelock_height.to_locktime().unwrap();
+		bitcoin::Script::builder()
+			.push_int(lt.to_consensus_u32().try_into().unwrap())
+			.push_opcode(opcodes::all::OP_CLTV)
+			.push_opcode(opcodes::all::OP_VERIFY)
+			.push_int(csv.to_consensus_u32().try_into().unwrap())
+			.push_opcode(opcodes::all::OP_CSV)
+			.push_opcode(opcodes::all::OP_VERIFY)
 			.push_x_only_key(&pubkey)
 			.push_opcode(opcodes::all::OP_CHECKSIG)
 			.into_script()
@@ -268,6 +306,34 @@ pub mod scripts {
 			.push_int(csv.to_consensus_u32().try_into().unwrap())
 			.push_opcode(opcodes::all::OP_CSV)
 			.push_opcode(opcodes::all::OP_DROP)
+			.push_opcode(opcodes::all::OP_SIZE)
+			.push_int(32)
+			.push_opcode(opcodes::all::OP_EQUALVERIFY)
+			.push_opcode(opcodes::all::OP_HASH160)
+			.push_slice(hash_160.as_byte_array())
+			.push_opcode(opcodes::all::OP_EQUALVERIFY)
+			.push_x_only_key(&pubkey)
+			.push_opcode(opcodes::all::OP_CHECKSIG)
+			.into_script()
+	}
+
+	/// Contract that requires a relative timelock, revealing the preimage to
+	/// the given hash and a signature using the given pubkey.
+	///
+	/// This is the miniscript
+	/// `and_v(and_v(v:older(delay),v:hash160(hash)),pk(pubkey))`.
+	pub fn hash_delay_sign_v2(
+		hash: sha256::Hash,
+		delay_blocks: BlockDelta,
+		pubkey: XOnlyPublicKey,
+	) -> ScriptBuf {
+		let hash_160 = ripemd160::Hash::hash(&hash[..]);
+		let csv = bitcoin::Sequence::from(delay_blocks);
+
+		bitcoin::Script::builder()
+			.push_int(csv.to_consensus_u32().try_into().unwrap())
+			.push_opcode(opcodes::all::OP_CSV)
+			.push_opcode(opcodes::all::OP_VERIFY)
 			.push_opcode(opcodes::all::OP_SIZE)
 			.push_int(32)
 			.push_opcode(opcodes::all::OP_EQUALVERIFY)
