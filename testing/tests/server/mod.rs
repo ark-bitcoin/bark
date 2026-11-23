@@ -1,6 +1,6 @@
 mod ban;
 mod blocklist;
-mod board;
+mod board_legacy;
 mod block_index;
 mod forfeit;
 mod lightning;
