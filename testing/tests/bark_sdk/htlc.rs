@@ -2,15 +2,19 @@
 //!
 //! Alice is the payer and Bob is the claimer.
 
+use std::sync::Arc;
+use std::sync::atomic::{self, AtomicBool, AtomicUsize};
 use std::time::Duration;
 
 use bitcoin::{Amount, SignedAmount};
 use bitcoincore_rpc::RpcApi;
+use tokio::sync::Notify;
 
 use ark::VtxoPolicy;
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::lightning::Preimage;
 use bark::Wallet;
+use bark::actions::htlc::receive::Progress as ReceiveProgress;
 use bark::actions::htlc::send::Progress as SendProgress;
 use bark::exit::ExitState;
 use bark::movement::{Movement, MovementStatus};
@@ -23,7 +27,8 @@ use ark_testing::{TestContext, btc, sat};
 use ark_testing::balance::assert_balance_consistent;
 use ark_testing::context::ToArkUrl;
 use ark_testing::context::builders::BarkSdkBuilder;
-use ark_testing::util::FutureExt;
+use ark_testing::daemon::captaind::{self, ArkClient};
+use ark_testing::util::{FutureExt, action_drive_factor};
 
 const HTLC_AMOUNT: Amount = Amount::from_sat(300_000);
 
@@ -67,6 +72,167 @@ async fn await_tip(wallet: &Wallet, tip: BlockHeight) {
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
 	}.wait_millis(10_000).await;
+}
+
+/// Counts down from the number of times the wallet runs one action step.
+/// While it counts, the proxy that owns it fails the call.
+#[derive(Clone)]
+struct FirstStep(Arc<AtomicUsize>);
+
+impl FirstStep {
+	fn new() -> Self {
+		Self(Arc::new(AtomicUsize::new(action_drive_factor())))
+	}
+
+	/// Whether this call still belongs to the first run of the step.
+	fn take(&self) -> bool {
+		self.0.fetch_update(
+			atomic::Ordering::Relaxed, atomic::Ordering::Relaxed, |n| n.checked_sub(1),
+		).is_ok()
+	}
+}
+
+/// Forwards every cosign request, but loses the response of the first
+/// arkoor, HTLC claim and HTLC refund cosign, like a client that crashed
+/// before it could process the response.
+#[derive(Clone)]
+struct LoseFirstCosignResponseProxy {
+	arkoor: FirstStep,
+	claim: FirstStep,
+	refund: FirstStep,
+}
+
+impl LoseFirstCosignResponseProxy {
+	fn new() -> Self {
+		Self { arkoor: FirstStep::new(), claim: FirstStep::new(), refund: FirstStep::new() }
+	}
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for LoseFirstCosignResponseProxy {
+	async fn request_arkoor_cosign(
+		&self, upstream: &mut ArkClient, req: protos::ArkoorPackageCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		let resp = upstream.request_arkoor_cosign(req).await?.into_inner();
+		if self.arkoor.take() {
+			return Err(tonic::Status::internal("proxy: lost the arkoor cosign response"));
+		}
+		Ok(resp)
+	}
+
+	async fn request_htlc_claim_cosign(
+		&self, upstream: &mut ArkClient, req: protos::HtlcClaimCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		let resp = upstream.request_htlc_claim_cosign(req).await?.into_inner();
+		if self.claim.take() {
+			return Err(tonic::Status::internal("proxy: lost the htlc claim cosign response"));
+		}
+		Ok(resp)
+	}
+
+	async fn request_htlc_refund_cosign(
+		&self, upstream: &mut ArkClient, req: protos::ArkoorPackageCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		let resp = upstream.request_htlc_refund_cosign(req).await?.into_inner();
+		if self.refund.take() {
+			return Err(tonic::Status::internal("proxy: lost the htlc refund cosign response"));
+		}
+		Ok(resp)
+	}
+}
+
+/// Fails the first registration that follows the arkoor cosign step, and
+/// counts the arkoor cosign requests.
+#[derive(Clone)]
+struct FailFirstOutputRegistrationProxy {
+	cosigns: Arc<AtomicUsize>,
+	registration: FirstStep,
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for FailFirstOutputRegistrationProxy {
+	async fn request_arkoor_cosign(
+		&self, upstream: &mut ArkClient, req: protos::ArkoorPackageCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		self.cosigns.fetch_add(1, atomic::Ordering::Relaxed);
+		Ok(upstream.request_arkoor_cosign(req).await?.into_inner())
+	}
+
+	async fn register_vtxo_transactions(
+		&self, upstream: &mut ArkClient, req: protos::RegisterVtxoTransactionsRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		// The cosign step registers the inputs before it asks for the cosign.
+		let cosigned = self.cosigns.load(atomic::Ordering::Relaxed) >= action_drive_factor();
+		if cosigned && self.registration.take() {
+			return Err(tonic::Status::internal("proxy: registration failed"));
+		}
+		Ok(upstream.register_vtxo_transactions(req).await?.into_inner())
+	}
+}
+
+/// Forwards every arkoor and HTLC claim cosign request, but loses the response
+/// for as long as `lose` is set. `lost` fires every time a response is lost.
+#[derive(Clone)]
+struct LoseCosignResponsesProxy {
+	lose: Arc<AtomicBool>,
+	lost: Arc<Notify>,
+}
+
+impl LoseCosignResponsesProxy {
+	fn new() -> Self {
+		Self { lose: Arc::new(AtomicBool::new(true)), lost: Arc::new(Notify::new()) }
+	}
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for LoseCosignResponsesProxy {
+	async fn request_arkoor_cosign(
+		&self, upstream: &mut ArkClient, req: protos::ArkoorPackageCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		let resp = upstream.request_arkoor_cosign(req).await?.into_inner();
+		if self.lose.load(atomic::Ordering::Relaxed) {
+			self.lost.notify_one();
+			return Err(tonic::Status::internal("proxy: lost the arkoor cosign response"));
+		}
+		Ok(resp)
+	}
+
+	async fn request_htlc_claim_cosign(
+		&self, upstream: &mut ArkClient, req: protos::HtlcClaimCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		let resp = upstream.request_htlc_claim_cosign(req).await?.into_inner();
+		if self.lose.load(atomic::Ordering::Relaxed) {
+			self.lost.notify_one();
+			return Err(tonic::Status::internal("proxy: lost the htlc claim cosign response"));
+		}
+		Ok(resp)
+	}
+}
+
+/// Answers every HTLC claim cosign request with the given error for as long
+/// as `fail` is set. The server does not see these requests.
+#[derive(Clone)]
+struct FailClaimCosignProxy {
+	fail: Arc<AtomicBool>,
+	code: tonic::Code,
+}
+
+impl FailClaimCosignProxy {
+	fn new(code: tonic::Code) -> Self {
+		Self { fail: Arc::new(AtomicBool::new(true)), code }
+	}
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for FailClaimCosignProxy {
+	async fn request_htlc_claim_cosign(
+		&self, upstream: &mut ArkClient, req: protos::HtlcClaimCosignRequest,
+	) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+		if self.fail.load(atomic::Ordering::Relaxed) {
+			return Err(tonic::Status::new(self.code, "proxy: no htlc claim cosign"));
+		}
+		Ok(upstream.request_htlc_claim_cosign(req).await?.into_inner())
+	}
 }
 
 #[tokio::test]
@@ -586,4 +752,307 @@ async fn htlc_expiry_bounds_enforced() {
 	// None of them left a movement or an action behind.
 	assert!(htlc_movements(&alice, "send").await.is_empty());
 	assert!(alice.pending_htlc_sends().await.expect("pending sends").is_empty());
+}
+
+/// Every HTLC flow asks the server to cosign once more when it lost the
+/// response, and the server replays the cosign because the request did not
+/// change.
+#[tokio::test]
+async fn htlc_flows_complete_after_lost_cosign_response() {
+	let ctx = TestContext::new("bark_sdk/htlc_flows_complete_after_lost_cosign_response").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let proxy = srv.start_proxy_no_mailbox(LoseFirstCosignResponseProxy::new()).await;
+
+	let board_amount = btc(1);
+	let alice = wallet(&ctx, "alice", &proxy)
+		.boarded(board_amount)
+		.create().await;
+	let bob = wallet(&ctx, "bob", &proxy).create().await;
+
+	let preimage = Preimage::random();
+	let payment_hash = preimage.compute_payment_hash();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+
+	// The proxy loses the response of the first arkoor cosign.
+	let tip = ctx.generate_blocks(1).await;
+	let [htlc_vtxo] = alice.create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), payment_hash, tip + BlockDelta::new(64),
+	).await.expect("create htlc despite the lost response").try_into().expect("one htlc vtxo");
+	assert_eq!(alice.balance().await.expect("balance").spendable, board_amount - HTLC_AMOUNT);
+
+	// The proxy loses the response of the first claim cosign.
+	bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await
+		.expect("claim htlc despite the lost response");
+	assert_eq!(bob.balance().await.expect("balance").spendable, HTLC_AMOUNT);
+	alice.sync().await;
+	assert!(alice.pending_htlc_sends().await.expect("pending sends").is_empty());
+
+	// The proxy loses the response of the first refund cosign, so the
+	// refund takes one more sync.
+	let tip = ctx.generate_blocks(1).await;
+	alice.create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), payment_hash, tip + BlockDelta::new(16),
+	).await.expect("create second htlc");
+	let tip = ctx.generate_blocks(20).await;
+	await_tip(&alice, tip).await;
+	alice.sync().await;
+	assert_eq!(alice.pending_htlc_sends().await.expect("pending sends").len(), 1);
+	alice.sync().await;
+	assert_eq!(alice.balance().await.expect("balance").spendable, board_amount - HTLC_AMOUNT);
+
+	assert!(alice.pending_htlc_sends().await.expect("pending sends").is_empty());
+	assert!(bob.pending_htlc_receives().await.expect("pending receives").is_empty());
+}
+
+/// When the registration of the cosigned outputs fails, the wallet registers
+/// the outputs it stored again. It does not ask the server to cosign again.
+#[tokio::test]
+async fn htlc_create_registers_stored_outputs_after_failed_registration() {
+	let ctx = TestContext::new(
+		"bark_sdk/htlc_create_registers_stored_outputs_after_failed_registration",
+	).await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let cosigns = Arc::new(AtomicUsize::new(0));
+	let proxy = srv.start_proxy_no_mailbox(FailFirstOutputRegistrationProxy {
+		cosigns: cosigns.clone(),
+		registration: FirstStep::new(),
+	}).await;
+
+	let board_amount = btc(1);
+	let alice = wallet(&ctx, "alice", &proxy).boarded(board_amount).create().await;
+	let bob = wallet(&ctx, "bob", &srv).create().await;
+
+	let preimage = Preimage::random();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+
+	let tip = ctx.generate_blocks(1).await;
+	let [htlc_vtxo] = alice.create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(),
+		tip + BlockDelta::new(64),
+	).await.expect("create htlc despite the failed registration")
+		.try_into().expect("one htlc vtxo");
+
+	assert_eq!(cosigns.load(atomic::Ordering::Relaxed), action_drive_factor());
+	assert_eq!(alice.balance().await.expect("balance").spendable, board_amount - HTLC_AMOUNT);
+
+	// The server knows the HTLC VTXO: it cosigns the claim.
+	bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await.expect("claim htlc");
+}
+
+/// A create that stops after the server cosigned leaves a checkpoint that
+/// holds the inputs. The next sync finishes the HTLC from that checkpoint.
+#[tokio::test]
+async fn htlc_create_resumes_on_sync_after_interrupted_call() {
+	let ctx = TestContext::new("bark_sdk/htlc_create_resumes_on_sync_after_interrupted_call").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let proxy = LoseCosignResponsesProxy::new();
+	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
+
+	let board_amount = btc(1);
+	let alice = wallet(&ctx, "alice", &proxy_srv)
+		.boarded(board_amount)
+		.create().await;
+	let bob = wallet(&ctx, "bob", &srv).create().await;
+
+	let preimage = Preimage::random();
+	let payment_hash = preimage.compute_payment_hash();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+	let tip = ctx.generate_blocks(1).await;
+	let htlc_expiry = tip + BlockDelta::new(64);
+
+	// The server cosigns, the response is lost and the caller goes away.
+	tokio::select! {
+		res = alice.create_htlc(HTLC_AMOUNT, bob_keypair.public_key(), payment_hash, htlc_expiry) => {
+			panic!("the proxy should have lost the cosign response: {:?}",
+				res.map(|vtxos| vtxos.iter().map(|v| v.id()).collect::<Vec<_>>()),
+			);
+		},
+		_ = proxy.lost.notified() => {},
+	}
+
+	// The checkpoint holds the inputs, so nothing else can spend them.
+	let pending = alice.pending_htlc_sends().await.expect("pending sends");
+	assert_eq!(pending.len(), 1);
+	assert_eq!(pending[0].progress, SendProgress::Cosigning);
+	let balance = assert_balance_consistent(&alice, false).await;
+	assert_eq!(balance.spendable, Amount::ZERO);
+	assert_eq!(balance.pending_arkoor_send, board_amount);
+	alice.create_htlc(HTLC_AMOUNT, bob_keypair.public_key(), payment_hash, htlc_expiry).await
+		.expect_err("the inputs are held by the first create");
+
+	// The sync sends the same request and the server replays the cosign.
+	proxy.lose.store(false, atomic::Ordering::Relaxed);
+	alice.sync_pending_htlcs().await.expect("sync pending htlcs");
+
+	// The HTLC is live now, and the action waits for Bob.
+	let pending = alice.pending_htlc_sends().await.expect("pending sends");
+	assert_eq!(pending.len(), 1);
+	assert!(matches!(pending[0].progress, SendProgress::AwaitingSettlement(_)));
+	let balance = assert_balance_consistent(&alice, false).await;
+	assert_eq!(balance.spendable, board_amount - HTLC_AMOUNT);
+	let htlc_vtxos = alice.htlc_vtxos().await.expect("htlc vtxos");
+	assert_eq!(htlc_vtxos.len(), 1);
+	assert_eq!(htlc_vtxos[0].amount(), HTLC_AMOUNT);
+
+	// The HTLC is the one the server cosigned: it cosigns the claim.
+	let htlc_vtxo = alice.get_full_vtxos(&[htlc_vtxos[0].id()]).await.expect("full vtxo").remove(0);
+	bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await.expect("claim htlc");
+	assert_eq!(bob.balance().await.expect("balance").spendable, HTLC_AMOUNT);
+}
+
+/// A claim that stops after the server cosigned stays alive: the server knows
+/// the preimage. The next sync finishes the claim.
+#[tokio::test]
+async fn htlc_claim_resumes_on_sync_after_interrupted_call() {
+	let ctx = TestContext::new("bark_sdk/htlc_claim_resumes_on_sync_after_interrupted_call").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let proxy = LoseCosignResponsesProxy::new();
+	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
+
+	let alice = wallet(&ctx, "alice", &srv).boarded(btc(1)).create().await;
+	let bob = wallet(&ctx, "bob", &proxy_srv)
+		.create().await;
+
+	let preimage = Preimage::random();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+	let tip = ctx.generate_blocks(1).await;
+	let [htlc_vtxo] = alice.create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(),
+		tip + BlockDelta::new(64),
+	).await.expect("create htlc").try_into().expect("one htlc vtxo");
+
+	// The server cosigns, the response is lost and the caller goes away.
+	tokio::select! {
+		res = bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage) => {
+			panic!("the proxy should have lost the cosign response: {:?}",
+				res.map(|vtxos| vtxos.iter().map(|v| v.id()).collect::<Vec<_>>()),
+			);
+		},
+		_ = proxy.lost.notified() => {},
+	}
+
+	// The claim is pending, with its movement.
+	let [pending] = bob.pending_htlc_receives().await.expect("pending receives")
+		.try_into().expect("one pending receive");
+	assert_eq!(pending.progress, ReceiveProgress::Claiming);
+	assert_eq!(pending.htlc_vtxo_ids, vec![htlc_vtxo.id()]);
+	assert_eq!(htlc_movement(&bob, "receive").await.status, MovementStatus::Pending);
+	assert_eq!(bob.balance().await.expect("balance").spendable, Amount::ZERO);
+
+	// The sync sends the same request and the server replays the cosign.
+	proxy.lose.store(false, atomic::Ordering::Relaxed);
+	bob.sync_pending_htlcs().await.expect("sync pending htlcs");
+
+	assert!(bob.pending_htlc_receives().await.expect("pending receives").is_empty());
+	assert_eq!(bob.balance().await.expect("balance").spendable, HTLC_AMOUNT);
+	let movement = htlc_movement(&bob, "receive").await;
+	assert_eq!(movement.status, MovementStatus::Successful);
+	assert_eq!(movement.effective_balance, HTLC_AMOUNT.to_signed().unwrap());
+}
+
+/// The server rejects the claim of an HTLC that nobody spent. The wallet
+/// keeps the claim: another call with the same HTLC VTXOs goes on with it.
+#[tokio::test]
+async fn htlc_claim_stays_pending_after_rejection() {
+	let ctx = TestContext::new("bark_sdk/htlc_claim_stays_pending_after_rejection").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let proxy = FailClaimCosignProxy::new(tonic::Code::InvalidArgument);
+	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
+
+	let alice = wallet(&ctx, "alice", &srv).boarded(btc(1)).create().await;
+	let bob = wallet(&ctx, "bob", &proxy_srv)
+		.create().await;
+
+	let preimage = Preimage::random();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+	let tip = ctx.generate_blocks(1).await;
+	let [htlc_vtxo] = alice.create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(),
+		tip + BlockDelta::new(64),
+	).await.expect("create htlc").try_into().expect("one htlc vtxo");
+
+	bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await
+		.expect_err("the proxy rejects the claim");
+	let [pending] = bob.pending_htlc_receives().await.expect("pending receives")
+		.try_into().expect("one pending receive");
+	assert_eq!(pending.progress, ReceiveProgress::Claiming);
+	assert_eq!(htlc_movement(&bob, "receive").await.status, MovementStatus::Pending);
+	assert_eq!(bob.htlc_vtxos().await.expect("htlc vtxos").len(), 1);
+
+	// A sync tries again, and the claim stays pending.
+	bob.sync_pending_htlcs().await.expect("sync pending htlcs");
+	assert_eq!(bob.pending_htlc_receives().await.expect("pending receives").len(), 1);
+
+	proxy.fail.store(false, atomic::Ordering::Relaxed);
+	let claimed = bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await
+		.expect("claim htlc");
+	assert_eq!(claimed.iter().map(|v| v.amount()).sum::<Amount>(), HTLC_AMOUNT);
+	assert!(bob.pending_htlc_receives().await.expect("pending receives").is_empty());
+	assert_eq!(bob.balance().await.expect("balance").spendable, HTLC_AMOUNT);
+	// Both calls belong to the same claim.
+	assert_eq!(htlc_movement(&bob, "receive").await.status, MovementStatus::Successful);
+}
+
+/// The server does not answer the claim and the HTLC is about to expire. The
+/// wallet registers the HTLC VTXO for emergency exit, and the exit claims it
+/// on-chain with the preimage.
+#[tokio::test]
+async fn htlc_claim_exits_when_server_does_not_cosign_in_time() {
+	let ctx = TestContext::new("bark_sdk/htlc_claim_exits_when_server_does_not_cosign_in_time").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let proxy = FailClaimCosignProxy::new(tonic::Code::Internal);
+	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
+
+	// Alice never syncs, so she does not take the refund.
+	let alice = wallet(&ctx, "alice", &srv)
+		.boarded(btc(1))
+		.create().await;
+	// Bob pays the CPFP fees of his exit.
+	let bob = wallet(&ctx, "bob", &proxy_srv)
+		.funded(sat(1_000_000))
+		.create().await;
+
+	Box::pin(async {
+		let preimage = Preimage::random();
+		let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+
+		// The HTLC expires before an exit that starts later could claim it.
+		let tip = ctx.generate_blocks(1).await;
+		let [htlc_vtxo] = alice.create_htlc(
+			HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(),
+			tip + BlockDelta::new(16),
+		).await.expect("create htlc").try_into().expect("one htlc vtxo");
+
+		let err = bob.claim_htlc(std::slice::from_ref(&htlc_vtxo), preimage).await
+			.expect_err("the proxy does not answer the claim");
+		assert!(format!("{:#}", err).contains("emergency exit"), "unexpected error: {:#}", err);
+		assert!(bob.pending_htlc_receives().await.expect("pending receives").is_empty());
+		assert!(bob.exit_mgr().get_exit_vtxo(htlc_vtxo.id()).await.is_some());
+		let movement = htlc_movement(&bob, "receive").await;
+		assert_eq!(movement.status, MovementStatus::Failed);
+		assert_eq!(movement.exited_vtxos, vec![htlc_vtxo.id()]);
+
+		// The exit claims the HTLC VTXO through the claim clause.
+		let mut claimable = Vec::new();
+		for _ in 0..(srv.config().vtxo_exit_delta.to_u32() * 3) {
+			bob.sync_onchain().await.expect("onchain sync");
+			bob.progress_exits().await.expect("progress exits");
+			claimable = bob.exit_mgr().list_claimable().await;
+			if !claimable.is_empty() {
+				break;
+			}
+			ctx.generate_blocks(1).await;
+		}
+		assert!(!claimable.is_empty(), "the exit of the HTLC VTXO never became claimable");
+		let claim = bob.exit_mgr()
+			.drain_exits(&claimable, &bob, ctx.bitcoind().get_new_address(), None).await
+			.expect("drain exits")
+			.extract_tx().expect("claim tx");
+		assert_eq!(claim.input[0].previous_output, htlc_vtxo.point());
+		assert!(
+			claim.input[0].witness.iter().any(|item| item == preimage.as_ref() as &[u8]),
+			"the claim reveals the preimage",
+		);
+		ctx.mine([&claim]).await;
+	}).await;
 }
