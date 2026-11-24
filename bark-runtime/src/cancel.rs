@@ -27,6 +27,10 @@ impl NativeCancellationToken {
 		self.inner.cancel();
 	}
 
+	pub fn is_cancelled(&self) -> bool {
+		self.inner.is_cancelled()
+	}
+
 	pub async fn cancelled(&self) {
 		self.inner.cancelled().await;
 	}
@@ -67,6 +71,10 @@ impl WasmCancellationToken {
 	pub fn cancel(&self) {
 		self.inner
 			.store(true, std::sync::atomic::Ordering::SeqCst);
+	}
+
+	pub fn is_cancelled(&self) -> bool {
+		self.inner.load(std::sync::atomic::Ordering::SeqCst)
 	}
 
 	pub async fn cancelled(&self) {
@@ -168,5 +176,15 @@ mod test {
 		token.cancel();
 		token.cancelled().await;
 	}
-}
 
+	/// `is_cancelled` reports a cancellation made through any clone.
+	#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+	async fn is_cancelled_follows_cancel() {
+		let token = CancellationToken::new();
+		let clone = token.clone();
+		assert!(!token.is_cancelled());
+		clone.cancel();
+		assert!(token.is_cancelled());
+	}
+}

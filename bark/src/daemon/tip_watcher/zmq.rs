@@ -5,12 +5,11 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use log::{error, info, warn};
-use tokio::sync::watch;
 use zeromq::{Socket, SocketRecv};
 
 use bark_runtime::CancellationToken;
-use bitcoin_ext::BlockRef;
 
+use super::shared::SharedTip;
 use super::source::TipSource;
 
 /// The ZMQ topic that announces the hash of every new block.
@@ -18,9 +17,11 @@ const HASHBLOCK_TOPIC: &str = "hashblock";
 
 pub(super) struct ZmqTipWatcher<S: TipSource> {
 	pub source: Arc<S>,
+	pub tip: Arc<SharedTip>,
 	pub reconcile_interval: Duration,
+	/// How long a refreshed tip stays fresh.
+	pub fresh_for: Duration,
 	pub shutdown: CancellationToken,
-	pub tx: watch::Sender<BlockRef>,
 	pub socket: zeromq::SubSocket,
 }
 
@@ -28,9 +29,10 @@ impl<S: TipSource> ZmqTipWatcher<S> {
 	pub async fn run(self) {
 		let Self {
 			source,
+			tip,
 			reconcile_interval,
+			fresh_for,
 			shutdown,
-			tx,
 			mut socket,
 		} = self;
 
@@ -53,22 +55,13 @@ impl<S: TipSource> ZmqTipWatcher<S> {
 			// A notification or the reconcile timer woke us; the
 			// notification only carries the block hash, so the new
 			// tip always comes from the source.
-			match source.tip_ref().await {
-				Ok(tip) => {
-					tx.send_if_modified(|current| {
-						if *current != tip {
-							*current = tip;
-							true
-						} else {
-							false
-						}
-					});
-				}
-				Err(e) => {
-					warn!("tip watcher failed to fetch tip: {e:#}");
-				}
+			if let Err(e) = tip.refresh(fresh_for, || source.tip_ref()).await {
+				warn!("tip watcher failed to fetch tip: {e:#}");
 			}
 		}
+
+		// Tells the subscribers that no refresh follows.
+		shutdown.cancel();
 	}
 }
 

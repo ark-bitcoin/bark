@@ -1,7 +1,9 @@
-//! The chain tip that a source shares with its readers.
+//! The chain tip that a source shares with its readers and its watcher.
 
 use std::future::Future;
 use std::time::Duration;
+
+use tokio::sync::watch;
 
 use bark_runtime::Instant;
 use bitcoin_ext::BlockRef;
@@ -15,11 +17,12 @@ struct Freshness {
 
 /// The chain tip of one source.
 ///
-/// Readers get the tip from here. A fresh tip is served without a backend query. Concurrent
-/// fetches share one backend query.
+/// Readers get the tip from here, and a [TipWatcher](super::TipWatcher) refreshes it. A fresh
+/// tip is served without a backend query. Concurrent fetches share one backend query. Every
+/// fetched tip that differs from the last one is published to the subscribers.
 pub(crate) struct SharedTip {
 	ttl: Duration,
-	last: parking_lot::Mutex<Option<BlockRef>>,
+	tx: watch::Sender<Option<BlockRef>>,
 	freshness: parking_lot::Mutex<Freshness>,
 	fetch_lock: tokio::sync::Mutex<()>,
 }
@@ -29,7 +32,7 @@ impl SharedTip {
 	pub fn new(ttl: Duration) -> Self {
 		SharedTip {
 			ttl,
-			last: parking_lot::Mutex::new(None),
+			tx: watch::channel(None).0,
 			freshness: parking_lot::Mutex::new(Freshness { fetched: None, generation: 0 }),
 			fetch_lock: tokio::sync::Mutex::new(()),
 		}
@@ -37,11 +40,16 @@ impl SharedTip {
 
 	/// The last fetched tip, however long ago. `None` if no fetch succeeded yet.
 	pub fn last(&self) -> Option<BlockRef> {
-		*self.last.lock()
+		*self.tx.borrow()
 	}
 
-	/// Returns the tip if it is fresh, or runs `fetch` and stores its answer. A fresh tip is
-	/// returned without waiting for a fetch in progress.
+	/// Subscribes to tip changes. The receiver sees the current tip as already seen.
+	pub fn subscribe(&self) -> watch::Receiver<Option<BlockRef>> {
+		self.tx.subscribe()
+	}
+
+	/// Returns the tip if it is fresh, or runs `fetch` and publishes its answer. A fresh tip
+	/// is returned without waiting for a fetch in progress.
 	pub async fn get_or_fetch<F, Fut>(&self, fetch: F) -> anyhow::Result<BlockRef>
 	where
 		F: FnOnce() -> Fut,
@@ -54,10 +62,10 @@ impl SharedTip {
 		if let Some(tip) = self.fresh() {
 			return Ok(tip);
 		}
-		self.fetch_and_store(self.ttl, fetch).await
+		self.fetch_and_publish(self.ttl, fetch).await
 	}
 
-	/// Runs `fetch` even if the tip is fresh, and stores its answer. The answer stays fresh
+	/// Runs `fetch` even if the tip is fresh, and publishes its answer. The answer stays fresh
 	/// for `fresh_for`.
 	pub async fn refresh<F, Fut>(&self, fresh_for: Duration, fetch: F) -> anyhow::Result<BlockRef>
 	where
@@ -65,7 +73,7 @@ impl SharedTip {
 		Fut: Future<Output = anyhow::Result<BlockRef>>,
 	{
 		let _fetching = self.fetch_lock.lock().await;
-		self.fetch_and_store(fresh_for, fetch).await
+		self.fetch_and_publish(fresh_for, fetch).await
 	}
 
 	/// Makes the next [SharedTip::get_or_fetch] fetch the tip. A fetch in progress does not
@@ -85,7 +93,7 @@ impl SharedTip {
 		}
 	}
 
-	async fn fetch_and_store<F, Fut>(&self, fresh_for: Duration, fetch: F) -> anyhow::Result<BlockRef>
+	async fn fetch_and_publish<F, Fut>(&self, fresh_for: Duration, fetch: F) -> anyhow::Result<BlockRef>
 	where
 		F: FnOnce() -> Fut,
 		Fut: Future<Output = anyhow::Result<BlockRef>>,
@@ -93,7 +101,14 @@ impl SharedTip {
 		let generation = self.freshness.lock().generation;
 		let tip = fetch().await?;
 
-		*self.last.lock() = Some(tip);
+		self.tx.send_if_modified(|current| {
+			if *current != Some(tip) {
+				*current = Some(tip);
+				true
+			} else {
+				false
+			}
+		});
 
 		let mut freshness = self.freshness.lock();
 		if freshness.generation == generation {
@@ -223,5 +238,21 @@ mod test {
 		// The failed fetch did not make the tip fresh.
 		let answer = tip.get_or_fetch(|| async { Ok(block(2)) }).await.unwrap();
 		assert_eq!(answer, block(2));
+	}
+
+	#[tokio::test]
+	async fn subscribers_see_only_changed_tips() {
+		let tip = SharedTip::new(Duration::ZERO);
+		tip.refresh(LONG, || async { Ok(block(1)) }).await.unwrap();
+
+		let mut rx = tip.subscribe();
+		assert!(!rx.has_changed().unwrap());
+
+		tip.refresh(LONG, || async { Ok(block(1)) }).await.unwrap();
+		assert!(!rx.has_changed().unwrap());
+
+		tip.refresh(LONG, || async { Ok(block(2)) }).await.unwrap();
+		assert!(rx.has_changed().unwrap());
+		assert_eq!(*rx.borrow_and_update(), Some(block(2)));
 	}
 }

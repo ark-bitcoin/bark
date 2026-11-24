@@ -20,8 +20,8 @@ use super::{
 /// status from its cache.
 ///
 /// The cache removes duplicate queries within one sync pass. A broadcast, a new tip and
-/// [CachedChainSource::invalidate_caches] also invalidate the cached statuses. The tip
-/// itself can be up to this old.
+/// [CachedChainSource::invalidate_caches] also invalidate the cached statuses. Without a
+/// running [TipWatcher], the tip itself can be up to this old.
 const CHAIN_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// How long the chain source keeps a found transaction in its cache.
@@ -45,6 +45,8 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 ///   the tip, and [CachedChainSource::invalidate_caches] invalidates all of them.
 ///   Transactions are cached for up to an hour. Concurrent calls for one value share
 ///   a single backend query.
+/// - A running [TipWatcher] refreshes the tip, which then stays valid for the poll interval of
+///   the watcher plus 10 seconds.
 pub struct CachedChainSource {
 	source: ChainSource,
 	fee_rates: InfallibleChainQueryCache<FeeRates>,
@@ -132,12 +134,12 @@ impl CachedChainSource {
 		}
 	}
 
-	/// The current tip. It can be up to 10 seconds old.
+	/// The current tip. It can be as old as [CachedChainSource] describes.
 	pub async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
 		self.tip.get_or_fetch(|| self.fetch_tip()).await
 	}
 
-	/// The current tip height. It can be up to 10 seconds old.
+	/// The current tip height. It can be as old as [CachedChainSource] describes.
 	pub async fn tip(&self) -> anyhow::Result<BlockHeight> {
 		Ok(self.tip_ref().await?.height)
 	}
@@ -190,9 +192,9 @@ impl CachedChainSource {
 	) -> anyhow::Result<TipWatcher> {
 		#[cfg(all(feature = "bitcoind-rpc", not(target_arch = "wasm32")))]
 		if let Some(zmq) = self.zmq_endpoint() {
-			return TipWatcher::start_zmq(self.clone(), zmq, poll_interval).await;
+			return TipWatcher::start_zmq_shared(self.clone(), self.tip.clone(), zmq, poll_interval).await;
 		}
-		TipWatcher::start_poll(self.clone(), poll_interval).await
+		TipWatcher::start_poll_shared(self.clone(), self.tip.clone(), poll_interval).await
 	}
 
 	/// The block at `height` in the current chain.
@@ -297,10 +299,7 @@ impl CachedChainSource {
 
 impl TipSource for CachedChainSource {
 	async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		// The tip watcher observes new blocks before any subscriber
-		// reacts. Refresh the tip here so callers of `tip()` cannot
-		// serve a height older than what the watcher already knows.
-		self.tip.refresh(CHAIN_CACHE_TTL, || self.fetch_tip()).await
+		self.fetch_tip().await
 	}
 }
 
