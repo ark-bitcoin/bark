@@ -103,7 +103,10 @@ struct Cli {
 #[derive(clap::Args)]
 struct CreateOpts {
 	/// Force re-create the wallet even if it already exists.
-	/// Any funds in the old wallet will be lost
+	/// Any funds in the old wallet will be lost.
+	///
+	/// With this flag, the wallet is also created when the Ark server
+	/// cannot be reached.
 	#[arg(long)]
 	force: bool,
 
@@ -121,7 +124,8 @@ struct CreateOpts {
 	mutinynet: bool,
 
 	/// Recover a wallet with an existing mnemonic.
-	/// This currently only works for on-chain funds.
+	/// This recovers the on-chain funds, and the VTXOs that the Ark server
+	/// reports for the mnemonic.
 	#[arg(long)]
 	mnemonic: Option<bip39::Mnemonic>,
 
