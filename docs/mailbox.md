@@ -2,8 +2,7 @@
 Unified Mailbox
 ===============
 
-_(Note that most of this document describes planned features that are not
-available yet)_
+_(Note that receiving BOLT-12 invoice requests is not available yet)_
 
 The Unified Mailbox is an optional feature of the bark server. It allows users to
 more easily get notified of events happening that are relevant for their bark wallet.
