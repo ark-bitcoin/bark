@@ -1869,9 +1869,10 @@ struct KeylessReceive {
 	payment_hash: PaymentHash,
 }
 
-/// Start a [KeylessReceive] with the CLTV delta a wallet asks for.
+/// Start a [KeylessReceive] with the CLTV delta wallets used before the
+/// post-grant reserve was added.
 async fn start_keyless_receive(srv: &Captaind, amount: Amount) -> KeylessReceive {
-	// plus bark's vtxo exit margin, htlc recv claim delta and prepare claim delta
+	// Plus Bark's exit margin, HTLC-recv claim delta, and prepare-claim reserve.
 	let min_cltv_delta = {
 		let cfg = srv.config();
 		cfg.vtxo_exit_delta + cfg.htlc_expiry_delta + BlockDelta::new(12 + 18 + 2)

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bitcoin::Amount;
@@ -9,7 +11,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use bitcoin_ext::BlockDelta;
 use ark_testing::{TestContext, btc, sat, util::{FutureExt, poll_interval, wait_timeout}};
 use ark_testing::balance::assert_balance_consistent;
-use ark_testing::daemon::captaind::{self, MailboxClient};
+use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 
 use bark::actions::lightning::pay::LightningSendState;
 use bark::actions::lightning::receive::LightningReceiveState;
@@ -379,6 +381,88 @@ async fn receive_claim_on_mailbox_notification() {
 		.expect("no lightning receive movement");
 	assert_eq!(recv_mvt.status, MovementStatus::Successful,
 		"lightning receive movement should be successful, got {:?}", recv_mvt.status);
+
+	let balance = assert_balance_consistent(&wallet, false).await;
+	assert_eq!(balance.spendable, invoice_amount);
+}
+
+/// A chain tip update after the server commits to the grant must not make the
+/// Lightning receive claim fail.
+#[tokio::test]
+async fn receive_claim_succeeds_after_server_commits_to_grant() {
+	let ctx = TestContext::new(
+		"bark_sdk/receive_claim_succeeds_after_server_commits_to_grant",
+	).await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	/// This proxy forwards the first prepare request so the server commits to
+	/// the grant. It then holds the response while the test advances the chain tip.
+	#[derive(Clone)]
+	struct HoldCommittedGrant {
+		held: Arc<AtomicBool>,
+		committed: Arc<tokio::sync::Notify>,
+		release: Arc<tokio::sync::Notify>,
+	}
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for HoldCommittedGrant {
+		async fn prepare_lightning_receive_claim(
+			&self,
+			upstream: &mut ArkClient,
+			req: protos::PrepareLightningReceiveClaimRequest,
+		) -> Result<protos::PrepareLightningReceiveClaimResponse, tonic::Status> {
+			let response = upstream.prepare_lightning_receive_claim(req).await?.into_inner();
+			if !self.held.swap(true, Ordering::SeqCst) {
+				self.committed.notify_one();
+				self.release.notified().await;
+			}
+			Ok(response)
+		}
+	}
+
+	let committed = Arc::new(tokio::sync::Notify::new());
+	let release = Arc::new(tokio::sync::Notify::new());
+	let proxy = srv.start_proxy_no_mailbox(HoldCommittedGrant {
+		held: Arc::new(AtomicBool::new(false)),
+		committed: committed.clone(),
+		release: release.clone(),
+	}).await;
+
+	let wallet = ctx.bark_sdk("bark", &proxy)
+		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.create().await;
+
+	lightning.sync().await;
+
+	let invoice_amount = btc(0.5);
+	let invoice = wallet.bolt11_invoice(invoice_amount, None, None).await
+		.expect("create invoice");
+	let payment_hash = PaymentHash::from(&invoice);
+
+	tokio::join!(
+		async {
+			tokio::time::timeout(Duration::from_secs(120),
+				lightning.external.try_pay_bolt11(invoice.to_string()),
+			).await.expect("Lightning payment timed out")
+				.expect("Lightning payment failed");
+		},
+		async {
+			let state = wallet.try_claim_lightning_receive(payment_hash, true).await
+				.expect("claim Lightning receive");
+			assert!(matches!(state, LightningReceiveState::Settled(_)),
+				"receive must settle after the chain tip advances, got {:?}", state);
+		},
+		async {
+			committed.notified().wait_millis(60_000).await;
+			// Keep in sync with LIGHTNING_POST_PREPARE_CLAIM_DELTA.
+			ctx.generate_blocks(2).await;
+			release.notify_one();
+		},
+	);
 
 	let balance = assert_balance_consistent(&wallet, false).await;
 	assert_eq!(balance.spendable, invoice_amount);
