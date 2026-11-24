@@ -151,7 +151,8 @@ pub struct WalletApiDoc;
 	),
 	description = "Checks whether the wallet has an active connection to the Ark server. \
 		Returns `true` if the wallet can reach the server and retrieve its configuration, \
-		`false` otherwise. The background daemon checks the server connection every second, \
+		`false` otherwise. While the server is unreachable, the background daemon tries to \
+		reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), \
 		so this reflects the most recent known state.",
 	tag = "wallet"
 )]
@@ -532,8 +533,9 @@ pub async fn bip321_uri(
 		available for immediate use, sats pending in an Ark round, sats locked in outgoing \
 		or incoming Lightning payments, sats awaiting board confirmation, and sats in a \
 		pending exit. The balance is computed from local state, which the background daemon \
-		keeps reasonably fresh (Lightning syncs every second, mailbox and boards every \
-		30 seconds). For the most up-to-date figures, call `sync` before this endpoint.",
+		keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs \
+		everything else on each new block and at least once per sync interval, 60 seconds by \
+		default). For the most up-to-date figures, call `sync` before this endpoint.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -1228,8 +1230,8 @@ pub async fn send_onchain(
 		on-chain fee rates, processes incoming arkoor payments, resolves outgoing and \
 		incoming Lightning payments, and progresses pending rounds and boards toward \
 		confirmation. The background daemon already runs these operations automatically \
-		(e.g., Lightning every second, mailbox and boards every 30 seconds), but calling \
-		`sync` forces all of them to run immediately.",
+		(on each new block and at least once per sync interval, 60 seconds by default), but \
+		calling `sync` forces all of them to run immediately.",
 	tag = "wallet"
 )]
 #[debug_handler]

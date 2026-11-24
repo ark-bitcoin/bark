@@ -527,7 +527,7 @@
           "exits"
         ],
         "summary": "List remaining exit transactions",
-        "description": "Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them at the cadence of `SLOW_INTERVAL`, and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.",
+        "description": "Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.",
         "operationId": "remaining_exit_transactions",
         "parameters": [
           {
@@ -2951,7 +2951,7 @@
           "wallet"
         ],
         "summary": "Get wallet balance",
-        "description": "Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (Lightning syncs every second, mailbox and boards every 30 seconds). For the most up-to-date figures, call `sync` before this endpoint.",
+        "description": "Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs everything else on each new block and at least once per sync interval, 60 seconds by default). For the most up-to-date figures, call `sync` before this endpoint.",
         "operationId": "balance",
         "responses": {
           "200": {
@@ -3052,7 +3052,7 @@
           "wallet"
         ],
         "summary": "Check server connection",
-        "description": "Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. The background daemon checks the server connection every second, so this reflects the most recent known state.",
+        "description": "Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), so this reflects the most recent known state.",
         "operationId": "connected",
         "responses": {
           "200": {
@@ -3919,7 +3919,7 @@
           "wallet"
         ],
         "summary": "Sync wallet",
-        "description": "Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (e.g., Lightning every second, mailbox and boards every 30 seconds), but calling `sync` forces all of them to run immediately.",
+        "description": "Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, 60 seconds by default), but calling `sync` forces all of them to run immediately.",
         "operationId": "sync",
         "responses": {
           "200": {

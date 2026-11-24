@@ -693,8 +693,9 @@ pub async fn emergency_exit_fee(
 		per VTXO, the transaction ids it needs confirmed in broadcast order, plus each \
 		transaction exactly once with parents before children. Read-only: nothing is signed and \
 		the wallet is never touched, so this works whether or not an exit has been started. \
-		Transaction statuses reflect the last exit sync; the daemon refreshes them at the cadence \
-		of `SLOW_INTERVAL`, and `POST /exits/progress` forces a refresh. Use \
+		Transaction statuses reflect the last exit sync; the daemon refreshes them once per sync \
+		interval (`daemon_sync_interval_secs`, 60 seconds by default), and \
+		`POST /exits/progress` forces a refresh. Use \
 		`POST /exits/presign` to sign CPFP children for the listed transactions.",
 	tag = "exits"
 )]

@@ -96,7 +96,7 @@ This endpoint does not need any parameter.
 > models::Balance balance()
 Get wallet balance
 
-Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (Lightning syncs every second, mailbox and boards every 30 seconds). For the most up-to-date figures, call `sync` before this endpoint.
+Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs everything else on each new block and at least once per sync interval, 60 seconds by default). For the most up-to-date figures, call `sync` before this endpoint.
 
 ### Parameters
 
@@ -154,7 +154,7 @@ Name | Type | Description  | Required | Notes
 > models::ConnectedResponse connected()
 Check server connection
 
-Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. The background daemon checks the server connection every second, so this reflects the most recent known state.
+Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), so this reflects the most recent known state.
 
 ### Parameters
 
@@ -757,7 +757,7 @@ Name | Type | Description  | Required | Notes
 > sync()
 Sync wallet
 
-Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (e.g., Lightning every second, mailbox and boards every 30 seconds), but calling `sync` forces all of them to run immediately.
+Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, 60 seconds by default), but calling `sync` forces all of them to run immediately.
 
 ### Parameters
 
