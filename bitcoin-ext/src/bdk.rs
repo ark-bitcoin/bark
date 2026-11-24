@@ -290,7 +290,7 @@ pub enum CpfpInternalError {
 	Fee(),
 	#[error("Unable to finalize CPFP transaction: {0}")]
 	FinalizeError(String),
-	#[error("You need more confirmations on your on-chain funds: {0}")]
+	#[error("Insufficient confirmed on-chain funds: {0}")]
 	InsufficientConfirmedFunds(InsufficientFunds),
 	#[error("Transaction has no fee anchor: {0}")]
 	NoFeeAnchor(Txid),
