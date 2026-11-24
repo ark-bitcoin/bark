@@ -1,6 +1,7 @@
 //! Watch blockchain tip changes.
 
 mod polling;
+mod shared;
 mod source;
 #[cfg(all(feature = "bitcoind-rpc", not(target_arch = "wasm32")))]
 mod zmq;
@@ -13,6 +14,7 @@ use tokio::sync::watch;
 use bark_runtime::CancellationToken;
 use bitcoin_ext::{BlockHeight, BlockRef};
 
+pub(crate) use shared::SharedTip;
 pub use source::TipSource;
 
 use polling::PollingTipWatcher;

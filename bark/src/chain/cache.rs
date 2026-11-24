@@ -105,15 +105,6 @@ impl<K: Eq + Hash + Clone, V: Clone> ChainQueryCache<K, V> {
 		Ok(value)
 	}
 
-	/// Stores `value` as the answer for `key`, as if a query that starts now returned it.
-	pub async fn insert(&self, key: K, value: V) {
-		let slot = self.slot(key);
-		*slot.lock().await = Some(Entry {
-			value,
-			fetched_at: Instant::now(),
-		});
-	}
-
 	/// Removes all entries. A query in progress stores its answer in a removed entry, so
 	/// later calls do not receive it.
 	pub fn clear(&self) {

@@ -7,7 +7,7 @@ use log::warn;
 
 use bitcoin_ext::{BlockHeight, BlockRef, FeeRateExt, TxStatus};
 
-use crate::daemon::tip_watcher::{TipSource, TipWatcher};
+use crate::daemon::tip_watcher::{SharedTip, TipSource, TipWatcher};
 
 use super::cache::{ChainQueryCache, InfallibleChainQueryCache};
 #[cfg(feature = "onchain-bdk")]
@@ -48,9 +48,7 @@ const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
 pub struct CachedChainSource {
 	source: ChainSource,
 	fee_rates: InfallibleChainQueryCache<FeeRates>,
-	/// The last tip the chain source saw, however long ago.
-	last_tip: parking_lot::Mutex<Option<BlockRef>>,
-	tip_cache: ChainQueryCache<(), BlockRef>,
+	tip: Arc<SharedTip>,
 	block_ref_cache: ChainQueryCache<BlockHeight, BlockRef>,
 	tx_cache: ChainQueryCache<Txid, Option<Transaction>>,
 	tx_status_cache: ChainQueryCache<Txid, TxStatus>,
@@ -71,8 +69,7 @@ impl CachedChainSource {
 				FEE_RATES_CACHE_TTL,
 				FeeRates { fast: fee, regular: fee, slow: fee },
 			),
-			last_tip: parking_lot::Mutex::new(None),
-			tip_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
+			tip: Arc::new(SharedTip::new(CHAIN_CACHE_TTL)),
 			block_ref_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
 			tx_cache: ChainQueryCache::new(TX_CACHE_TTL),
 			tx_status_cache: ChainQueryCache::new(CHAIN_CACHE_TTL),
@@ -137,11 +134,7 @@ impl CachedChainSource {
 
 	/// The current tip. It can be up to 10 seconds old.
 	pub async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		self.tip_cache.get_or_fetch((), |_| true, || async {
-			let block_ref = self.source.tip_ref().await?;
-			self.record_observed_tip(block_ref);
-			Ok(block_ref)
-		}).await
+		self.tip.get_or_fetch(|| self.fetch_tip()).await
 	}
 
 	/// The current tip height. It can be up to 10 seconds old.
@@ -152,17 +145,17 @@ impl CachedChainSource {
 	/// The tip the chain source saw last, however long ago. `None` if it
 	/// never reached the backend.
 	pub async fn last_observed_tip(&self) -> Option<BlockHeight> {
-		self.last_tip.lock().map(|block_ref| block_ref.height)
+		self.tip.last().map(|block_ref| block_ref.height)
 	}
 
-	/// Records an observed tip. A tip other than the last one invalidates the cached
+	/// Fetches the tip from the backend. A tip other than the last one invalidates the cached
 	/// statuses, because the new blocks can confirm or reorg any transaction.
-	fn record_observed_tip(&self, block_ref: BlockRef) {
-		let mut last_tip = self.last_tip.lock();
-		if *last_tip != Some(block_ref) {
-			*last_tip = Some(block_ref);
+	async fn fetch_tip(&self) -> anyhow::Result<BlockRef> {
+		let block_ref = self.source.tip_ref().await?;
+		if self.tip.last() != Some(block_ref) {
 			self.clear_statuses();
 		}
+		Ok(block_ref)
 	}
 
 	/// Drops the cached block hashes, statuses and mempool ancestry.
@@ -182,7 +175,7 @@ impl CachedChainSource {
 	/// transaction.
 	pub async fn invalidate_caches(&self) {
 		self.clear_statuses();
-		self.tip_cache.clear();
+		self.tip.invalidate();
 		self.fee_rates.clear();
 	}
 
@@ -304,13 +297,10 @@ impl CachedChainSource {
 
 impl TipSource for CachedChainSource {
 	async fn tip_ref(&self) -> anyhow::Result<BlockRef> {
-		let block_ref = self.source.tip_ref().await?;
 		// The tip watcher observes new blocks before any subscriber
-		// reacts. Refresh `tip_cache` here so callers of `tip()` cannot
+		// reacts. Refresh the tip here so callers of `tip()` cannot
 		// serve a height older than what the watcher already knows.
-		self.record_observed_tip(block_ref);
-		self.tip_cache.insert((), block_ref).await;
-		Ok(block_ref)
+		self.tip.refresh(CHAIN_CACHE_TTL, || self.fetch_tip()).await
 	}
 }
 
