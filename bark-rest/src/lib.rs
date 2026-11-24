@@ -427,7 +427,7 @@ impl RestServer {
 		let socket_addr = config.socket_addr();
 
 		if state.auth_token().is_none() {
-			warn!("No auth token configured — all authentication is disabled");
+			warn!("No auth token configured: bearer token authentication is disabled");
 		}
 
 		let router = router
