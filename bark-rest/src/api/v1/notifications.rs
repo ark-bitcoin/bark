@@ -79,8 +79,7 @@ pub fn router() -> Router<Arc<ServerState>> {
 		or expired ticket, and 422 when no wallet is loaded. A ticket that was \
 		sent is consumed in all of these cases.",
 	responses(
-		(status = 200, description = "Returns the websocket ticket. Valid to open a websocket connection in the next 10 minutes.", body = String),
-		(status = 401, description = "Unauthorized", body = String)
+		(status = 200, description = "Returns the websocket ticket. Valid to open a websocket connection in the next 10 minutes.", body = String)
 	),
 	tag = "notifications"
 )]

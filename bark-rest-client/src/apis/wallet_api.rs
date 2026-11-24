@@ -19,6 +19,7 @@ use super::{Error, configuration, ContentType};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AddressError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -27,6 +28,7 @@ pub enum AddressError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ArkInfoError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -36,6 +38,7 @@ pub enum ArkInfoError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BalanceError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -45,6 +48,7 @@ pub enum BalanceError {
 #[serde(untagged)]
 pub enum Bip321UriError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -53,6 +57,7 @@ pub enum Bip321UriError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ConnectedError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -62,6 +67,7 @@ pub enum ConnectedError {
 #[serde(untagged)]
 pub enum CreateWalletError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -70,6 +76,7 @@ pub enum CreateWalletError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DebugInfoError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -79,6 +86,7 @@ pub enum DebugInfoError {
 #[serde(untagged)]
 pub enum GetVtxoError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -89,6 +97,7 @@ pub enum GetVtxoError {
 #[serde(untagged)]
 pub enum GetVtxoEncodedError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -98,6 +107,7 @@ pub enum GetVtxoEncodedError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum HistoryError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -107,6 +117,7 @@ pub enum HistoryError {
 #[serde(untagged)]
 pub enum ImportVtxoError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status422(models::UnprocessableEntityError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -116,6 +127,7 @@ pub enum ImportVtxoError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MnemonicError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -125,6 +137,7 @@ pub enum MnemonicError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MovementsError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -133,6 +146,7 @@ pub enum MovementsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum NextRoundError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -142,6 +156,7 @@ pub enum NextRoundError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OffboardAllError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -151,6 +166,7 @@ pub enum OffboardAllError {
 #[serde(untagged)]
 pub enum OffboardVtxosError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(),
     UnknownValue(serde_json::Value),
@@ -160,6 +176,7 @@ pub enum OffboardVtxosError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PeekAddressError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -168,6 +185,7 @@ pub enum PeekAddressError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PendingRoundsError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -176,6 +194,7 @@ pub enum PendingRoundsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RefreshAllError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -184,6 +203,7 @@ pub enum RefreshAllError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RefreshCounterpartyError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -194,6 +214,7 @@ pub enum RefreshCounterpartyError {
 #[serde(untagged)]
 pub enum RefreshDelegatedError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -204,6 +225,7 @@ pub enum RefreshDelegatedError {
 #[serde(untagged)]
 pub enum RefreshVtxosError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -214,6 +236,7 @@ pub enum RefreshVtxosError {
 #[serde(untagged)]
 pub enum SendError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -222,6 +245,7 @@ pub enum SendError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SendOnchainError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -230,6 +254,7 @@ pub enum SendOnchainError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SyncError {
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 
@@ -237,6 +262,7 @@ pub enum SyncError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SyncMailboxError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -245,6 +271,7 @@ pub enum SyncMailboxError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VtxosError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -254,6 +281,7 @@ pub enum VtxosError {
 #[serde(untagged)]
 pub enum WalletDeleteError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -262,6 +290,7 @@ pub enum WalletDeleteError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WalletExistsError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }

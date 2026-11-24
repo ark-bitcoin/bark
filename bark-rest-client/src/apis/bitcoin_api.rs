@@ -19,6 +19,7 @@ use super::{Error, configuration, ContentType};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TipError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }

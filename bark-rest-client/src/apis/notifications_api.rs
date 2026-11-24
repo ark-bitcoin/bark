@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum WaitNotificationError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -28,7 +29,7 @@ pub enum WaitNotificationError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WebsocketTicketError {
-    Status401(String),
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 

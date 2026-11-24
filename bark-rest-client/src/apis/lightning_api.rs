@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum CancelReceiveError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -29,6 +30,7 @@ pub enum CancelReceiveError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GenerateInvoiceError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -38,6 +40,7 @@ pub enum GenerateInvoiceError {
 #[serde(untagged)]
 pub enum GenerateInvoiceForAddressError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -47,6 +50,7 @@ pub enum GenerateInvoiceForAddressError {
 #[serde(untagged)]
 pub enum GetReceiveStatusError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -57,6 +61,7 @@ pub enum GetReceiveStatusError {
 #[serde(untagged)]
 pub enum GetSendStatusError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -65,6 +70,7 @@ pub enum GetSendStatusError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ListReceiveStatusesError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -74,6 +80,7 @@ pub enum ListReceiveStatusesError {
 #[serde(untagged)]
 pub enum PayError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }

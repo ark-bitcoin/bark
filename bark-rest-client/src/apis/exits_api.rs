@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum EmergencyExitFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -29,6 +30,7 @@ pub enum EmergencyExitFeeError {
 #[serde(untagged)]
 pub enum ExitCancelError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -39,6 +41,7 @@ pub enum ExitCancelError {
 #[serde(untagged)]
 pub enum ExitClaimAllError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -48,6 +51,7 @@ pub enum ExitClaimAllError {
 #[serde(untagged)]
 pub enum ExitClaimVtxosError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -57,6 +61,7 @@ pub enum ExitClaimVtxosError {
 #[serde(untagged)]
 pub enum ExitPresignError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -65,6 +70,7 @@ pub enum ExitPresignError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ExitProgressError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -73,6 +79,7 @@ pub enum ExitProgressError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ExitStartAllError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -82,6 +89,7 @@ pub enum ExitStartAllError {
 #[serde(untagged)]
 pub enum ExitStartVtxosError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -91,6 +99,7 @@ pub enum ExitStartVtxosError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetAllExitStatusError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -99,6 +108,7 @@ pub enum GetAllExitStatusError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetAllExitStatusDeprecatedError {
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 
@@ -106,6 +116,7 @@ pub enum GetAllExitStatusDeprecatedError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetExitStatusByVtxoIdError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -115,6 +126,7 @@ pub enum GetExitStatusByVtxoIdError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetExitStatusByVtxoIdDeprecatedError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -124,6 +136,7 @@ pub enum GetExitStatusByVtxoIdDeprecatedError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetFinishedExitsError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -132,6 +145,7 @@ pub enum GetFinishedExitsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetLiveExitStatusError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -141,6 +155,7 @@ pub enum GetLiveExitStatusError {
 #[serde(untagged)]
 pub enum RemainingExitTransactionsError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
