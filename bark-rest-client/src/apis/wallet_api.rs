@@ -61,6 +61,7 @@ pub enum ConnectedError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CreateWalletError {
+    Status400(models::BadRequestError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -463,7 +464,7 @@ pub async fn connected(configuration: &configuration::Configuration, ) -> Result
     }
 }
 
-/// Creates a new wallet with the specified Ark server and chain source configuration. Fails if a wallet already exists. Returns the wallet fingerprint on success.
+/// Creates a new wallet on the specified network. The Ark server and the chain source are optional when the network has a default: barkd has a default Ark server for mainnet and signet, and a default chain source for mainnet, signet and mutinynet. If the request has no `mnemonic`, barkd generates a 12-word seed phrase. barkd writes the seed phrase to the `mnemonic` file in the datadir. The response contains only the wallet fingerprint, not the seed phrase. `POST /api/v1/wallet` is an alias of this endpoint.
 pub async fn create_wallet(configuration: &configuration::Configuration, create_wallet_request: models::CreateWalletRequest) -> Result<models::CreateWalletResponse, Error<CreateWalletError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_create_wallet_request = create_wallet_request;
