@@ -1092,8 +1092,11 @@ pub async fn refresh_counterparty(
 	),
 	description = "Cooperatively moves the specified VTXOs off the Ark protocol to an \
 		on-chain address. Each VTXO is offboarded in full—partial amounts are not \
-		supported. The on-chain transaction fee is deducted from the total, and the \
-		remaining amount is sent to the destination. If no address is specified, the \
+		supported. The offboard fee is deducted from the total, and the remaining \
+		amount is sent to the destination. This fee is set by the Ark server: it covers \
+		the on-chain transaction and can include a base fee and a fee that depends on \
+		the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard` \
+		endpoint to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1147,8 +1150,11 @@ pub async fn offboard_vtxos(
 	),
 	description = "Cooperatively moves all spendable VTXOs off the Ark protocol to an \
 		on-chain address. Each VTXO is offboarded in full—partial amounts are not \
-		supported. The on-chain transaction fee is deducted from the total, and the \
-		remaining amount is sent to the destination. If no address is specified, the \
+		supported. The offboard fee is deducted from the total, and the remaining \
+		amount is sent to the destination. This fee is set by the Ark server: it covers \
+		the on-chain transaction and can include a base fee and a fee that depends on \
+		the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard-all` \
+		endpoint to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1190,8 +1196,11 @@ pub async fn offboard_all(
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sends the specified amount to an on-chain address using the wallet's \
-		off-chain Ark balance. The on-chain transaction fee is paid on top of the \
-		specified amount. Internally creates an out-of-round transaction to consolidate \
+		off-chain Ark balance. The offboard fee is paid on top of the specified \
+		amount. This fee is set by the Ark server: it covers the on-chain transaction \
+		and can include a base fee and a fee that depends on the amount and on the \
+		remaining lifetime of the VTXOs. Use the `fees/send-onchain` endpoint to \
+		estimate it. Internally creates an out-of-round transaction to consolidate \
 		VTXOs into the exact amount needed, then cooperatively sends the on-chain \
 		payment via the Ark server. To offboard entire VTXOs without specifying an \
 		amount, use `offboard/vtxos` or `offboard/all` instead.",
