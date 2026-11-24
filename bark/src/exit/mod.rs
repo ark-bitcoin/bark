@@ -902,8 +902,10 @@ impl Exit {
 	/// Returns one [ExitCpfpRequest] for each exit transaction that needs a CPFP child.
 	///
 	/// A request with `rbf_requirement = None` means no CPFP exists yet. A request with
-	/// `rbf_requirement = Some(...)` means a third-party CPFP is already in the mempool;
-	/// the caller can optionally provide a replacement with a higher fee rate.
+	/// `rbf_requirement = Some(...)` means a CPFP child is already in the mempool,
+	/// provided earlier by the caller or by a third party. If its fee rate is high
+	/// enough, nothing needs to be done. Otherwise the caller can provide a replacement
+	/// that follows the RBF rules.
 	/// Call [Exit::provide_cpfp_tx] to submit the child.
 	pub async fn exits_needing_cpfp(&self) -> Vec<ExitCpfpRequest> {
 		let guard = self.inner.read().await;
