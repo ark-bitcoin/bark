@@ -209,7 +209,8 @@ async fn handle_socket(socket: WebSocket, wallet: Wallet) {
 /// Query parameters for the long-poll `wait` endpoint.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WaitNotificationQuery {
-	/// The timestamp to start waiting for notifications from. Defaults to now.
+	/// The timestamp to start waiting for notifications from. If not provided,
+	/// returns all notifications in the buffer.
 	pub since: Option<DateTime<Utc>>,
 }
 
