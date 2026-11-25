@@ -223,27 +223,22 @@ impl DaemonProcess {
 	async fn run_mailbox_messages_process(&self) {
 		let mut backoff = ReconnectBackoff::new();
 		loop {
-			let mut needs_server_check = !self.connected.load(Ordering::Relaxed);
-			if !needs_server_check {
-				trace!("Daemon subscribing to mailbox message stream");
-				let mut opened_at = None;
-				let r = Wallet::subscribe_process_mailbox_messages_weak(
-					self.wallet.clone(), None, self.shutdown.clone(), &mut opened_at,
-				).await;
-				if let Err(e) = r {
-					warn!("An error occurred while processing mailbox messages: {e:#}");
-					needs_server_check = true;
+			// Only subscribe while the server is reachable: a subscription
+			// on a dead connection hangs until its keepalive gives up.
+			let reconnect = if self.connected.load(Ordering::Relaxed) {
+				match self.process_mailbox_stream(&mut backoff).await {
+					Ok(()) => false,
+					Err(e) => {
+						warn!("An error occurred while processing mailbox messages: {e:#}");
+						true
+					},
 				}
+			} else {
+				true
+			};
 
-				// A stream that stayed open longer than the longest backoff
-				// step was healthy, so the next reconnect is prompt again. A
-				// subscribe request that hung until it timed out opened no
-				// stream and keeps the backoff growing.
-				if opened_at.is_some_and(|t| t.elapsed() >= RECONNECT_BACKOFF_MAX) {
-					backoff.reset();
-				}
-			}
-
+			// Wait before reconnecting too, so a server
+			// that keeps failing is not hit in a tight loop.
 			futures::select! {
 				_ = backoff.wait().fuse() => {},
 				_ = self.shutdown.cancelled().fuse() => {
@@ -252,7 +247,7 @@ impl DaemonProcess {
 				},
 			}
 
-			if needs_server_check {
+			if reconnect {
 				let Some(wallet) = self.wallet() else {
 					info!("Wallet has been dropped. Shutting down mailbox messages process...");
 					break;
@@ -268,6 +263,31 @@ impl DaemonProcess {
 				}
 			}
 		}
+	}
+
+	/// Subscribe to the mailbox and process its messages until
+	/// the subscription fails or the daemon shuts down.
+	///
+	/// `backoff` is reset once a stream has stayed open longer than the
+	/// longest backoff step, so a stream that was healthy for a while
+	/// reconnects promptly after it eventually drops.
+	async fn process_mailbox_stream(
+		&self,
+		backoff: &mut ReconnectBackoff,
+	) -> anyhow::Result<()> {
+		trace!("Daemon subscribing to mailbox message stream");
+		let mut opened_at = None;
+		let res = Wallet::subscribe_process_mailbox_messages_weak(
+			self.wallet.clone(), None, self.shutdown.clone(), &mut opened_at,
+		).await;
+
+		// A subscribe request that hung until it timed out
+		// opened no stream and keeps the backoff growing.
+		if opened_at.is_some_and(|t| t.elapsed() >= RECONNECT_BACKOFF_MAX) {
+			backoff.reset();
+		}
+
+		res
 	}
 
 	async fn handle_round_event(&self, wallet: &Wallet, event: &RoundEvent) -> anyhow::Result<()> {
