@@ -777,6 +777,7 @@ name = "bark-server-rpc"
 version = "0.9.0"
 dependencies = [
  "ark-lib",
+ "bark-runtime",
  "bitcoin",
  "getrandom 0.2.17",
  "http",
