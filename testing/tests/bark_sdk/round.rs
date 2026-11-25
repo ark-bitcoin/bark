@@ -23,6 +23,7 @@ use ark_testing::{btc, sat, secs, TestContext};
 use ark_testing::constants::ROUND_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient, Captaind};
 use ark_testing::util::{FutureExt, poll_interval};
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 /// A captaind proxy that rejects any round submission — interactive
 /// (`submit_payment`) or delegated (`submit_round_participation`) — whose inputs
@@ -1257,7 +1258,9 @@ async fn participation_is_canceled_when_the_remainder_cannot_stand_alone() {
 		.unwrap().expect("should build participation");
 	wallet.join_next_round(participation, Some(RoundMovement::Refresh)).await.unwrap();
 
-	// The big input is consumed while the participation waits.
+	// The big input is consumed while the participation waits, and the
+	// canceled participation releases the other one to the schedule.
+	let generation = refresh_generation(&wallet);
 	let holder = VtxoLockHolder::Action { id: "other-op-test-action".to_string() };
 	wallet.lock_vtxos(vec![a], Some(holder)).await.unwrap();
 	wallet.mark_vtxos_as_spent(vec![a]).await.unwrap();
@@ -1267,6 +1270,7 @@ async fn participation_is_canceled_when_the_remainder_cannot_stand_alone() {
 		"a participation whose remainder cannot be refreshed should be canceled");
 	assert_eq!(wallet.get_vtxo_by_id(b).await.unwrap().state, VtxoState::Spendable,
 		"the remaining input should be left spendable");
+	assert_scheduled_since(&wallet, generation).await;
 }
 
 #[tokio::test]
@@ -1348,7 +1352,9 @@ async fn delegated_participation_is_redelegated_when_input_consumed() {
 	wallet.mark_vtxos_as_spent(vec![a]).await.unwrap();
 
 	// The sync drops the participation and schedules the other input again.
+	let generation = refresh_generation(&wallet);
 	wallet.sync().await;
+	assert_scheduled_since(&wallet, generation).await;
 
 	let pending = wallet.pending_round_states().await.unwrap();
 	assert_eq!(pending.len(), 1);

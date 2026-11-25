@@ -14,6 +14,7 @@ use server_rpc::protos;
 
 use ark_testing::{btc, constants, sat, TestContext};
 use ark_testing::balance::assert_balance_consistent;
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::action_drive_factor;
 
@@ -544,9 +545,12 @@ async fn offboard_returns_its_movement_id() {
 		.create().await;
 
 	let address = ctx.bitcoind().get_new_address();
+	let generation = refresh_generation(&wallet);
 	let sent = wallet.send_onchain(address.clone(), sat(100_000)).await.expect("send onchain");
 	ctx.generate_blocks(OFFBOARD_CONFIRMATIONS).await;
 	wallet.sync().await;
+	// The change gets a scheduled refresh.
+	assert_scheduled_since(&wallet, generation).await;
 	let offboard = wallet.offboard_all(address.clone()).await.expect("offboard");
 	assert_ne!(sent.movement_id, offboard.movement_id);
 

@@ -15,6 +15,7 @@ use bitcoin_ext::BlockDelta;
 use ark_testing::{TestContext, btc, sat, util::{FutureExt, action_drive_factor, poll_interval, wait_timeout}};
 use ark_testing::balance::assert_balance_consistent;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 use bark::actions::lightning::pay::LightningSendState;
 use bark::actions::lightning::receive::LightningReceiveState;
@@ -83,7 +84,9 @@ async fn pay_hold_succeeds() {
 
 	// Initiates the payment; HTLCs are now in flight but the external
 	// node holds them. pay_lightning_invoice returns once the HTLCs are
-	// sent, not once they settle.
+	// sent, not once they settle. The change gets a scheduled refresh,
+	// checked once the payment settles.
+	let generation = refresh_generation(&wallet);
 	wallet.pay_lightning_invoice(invoice, None, false).await
 		.expect("pay_lightning_invoice failed");
 
@@ -135,6 +138,7 @@ async fn pay_hold_succeeds() {
 
 	let balance = assert_balance_consistent(&wallet, false).await;
 	assert_eq!(balance.spendable, board_amount - invoice_amount);
+	assert_scheduled_since(&wallet, generation).await;
 }
 
 #[tokio::test]
@@ -300,6 +304,9 @@ async fn pay_hold_refused() {
 	// leaves the HTLC held forever.
 	wait_for_hold_invoice_accepted(&mut hold_client, payment_hash).await;
 
+	// The VTXOs the revocation restores get a scheduled refresh.
+	let generation = refresh_generation(&wallet);
+
 	// Cancel the hold invoice — the HTLC fails back to the server and
 	// bark revokes the HTLC vtxos, restoring the funds.
 	hold_client.cancel(hold::CancelRequest {
@@ -324,6 +331,7 @@ async fn pay_hold_refused() {
 	let balance = assert_balance_consistent(&wallet, false).await;
 	assert_eq!(balance.spendable, board_amount);
 	assert_eq!(balance.pending_lightning_send, btc(0));
+	assert_scheduled_since(&wallet, generation).await;
 }
 
 /// Any integrator should be able to claim a lightning receive off the raw mailbox stream
@@ -354,6 +362,7 @@ async fn receive_claim_on_mailbox_notification() {
 	let mut mailbox = wallet.subscribe_mailbox_messages(None).await
 		.expect("subscribing to mailbox stream");
 
+	let generation = refresh_generation(&wallet);
 	let (pay_result, claim_result) = tokio::join!(
 		lightning.external.try_pay_bolt11(invoice.to_string()),
 		async {
@@ -387,6 +396,9 @@ async fn receive_claim_on_mailbox_notification() {
 
 	let balance = assert_balance_consistent(&wallet, false).await;
 	assert_eq!(balance.spendable, invoice_amount);
+
+	// The received VTXOs get a scheduled refresh.
+	assert_scheduled_since(&wallet, generation).await;
 }
 
 /// A chain tip update after the server commits to the grant must not make the

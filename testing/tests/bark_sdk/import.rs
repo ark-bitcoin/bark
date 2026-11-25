@@ -2,6 +2,7 @@
 
 use ark_testing::{TestContext, sat};
 use ark_testing::util::ToAltString;
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 use bark::ImportVtxoArgs;
 use bark::vtxo::VtxoState;
@@ -65,8 +66,10 @@ async fn import_can_skip_the_status_check() {
 	sender.dangerous_drop_vtxo(vtxo_id).await.expect("drop the spent vtxo");
 
 	let args = ImportVtxoArgs { skip_status_check: true, ..Default::default() };
+	let generation = refresh_generation(&sender);
 	sender.import_vtxo(&encoded, args).await
 		.expect("skipping the status check should import the spent vtxo as spendable");
+	assert_scheduled_since(&sender, generation).await;
 
 	let imported = sender.get_vtxo_by_id(vtxo_id).await.expect("the vtxo should be stored");
 	assert_eq!(imported.state, VtxoState::Spendable,

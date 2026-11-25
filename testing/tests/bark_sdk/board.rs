@@ -16,6 +16,7 @@ use bark::vtxo::VtxoState;
 
 use ark_testing::{sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 const MIN_BOARD_AMOUNT: Amount = Amount::from_sat(20_000);
 
@@ -144,8 +145,10 @@ async fn board_psbt_legacy_funding_address() {
 	wallet.board_psbt(psbt, &funding).await.expect("board a legacy funding address");
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	let generation = refresh_generation(&wallet);
 	wallet.sync_pending_boards().await.unwrap();
 	assert_eq!(wallet.balance().await.unwrap().spendable, sat(90_000));
+	assert_scheduled_since(&wallet, generation).await;
 }
 
 /// The board API end to end: a board from the on-chain wallet with a chosen
