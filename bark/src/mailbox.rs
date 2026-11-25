@@ -10,6 +10,7 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
+use bark_runtime::Instant;
 use ark::tree::signed::UnlockHash;
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
@@ -159,7 +160,7 @@ impl Wallet {
 		shutdown: CancellationToken,
 	) -> anyhow::Result<()> {
 		Wallet::subscribe_process_mailbox_messages_weak(
-			Arc::downgrade(&self.inner), since_checkpoint, shutdown,
+			Arc::downgrade(&self.inner), since_checkpoint, shutdown, &mut None,
 		).await
 	}
 
@@ -174,10 +175,15 @@ impl Wallet {
 	/// message); between messages this future owns just the gRPC stream.
 	///
 	/// Returns cleanly when the wallet is dropped, like on shutdown.
+	///
+	/// `opened_at` is set to the time the latest stream was opened, so the
+	/// caller can tell a stream that ran for a while from a subscribe
+	/// request that hung until it timed out.
 	pub(crate) async fn subscribe_process_mailbox_messages_weak(
 		wallet: Weak<WalletInner>,
 		since_checkpoint: Option<u64>,
 		shutdown: CancellationToken,
+		opened_at: &mut Option<Instant>,
 	) -> anyhow::Result<()> {
 		let upgrade = || wallet.upgrade().map(|inner| Wallet { inner });
 
@@ -194,6 +200,7 @@ impl Wallet {
 				let Some(wallet) = upgrade() else { return Ok(()) };
 				wallet.subscribe_mailbox_messages(since_checkpoint).await?
 			};
+			*opened_at = Some(Instant::now());
 			trace!("Connected to mailbox stream with server");
 
 			'stream: loop {

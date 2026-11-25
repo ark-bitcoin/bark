@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ark::rounds::RoundEvent;
-use bark_runtime::Instant;
 use futures::{FutureExt, StreamExt};
 #[cfg(feature = "wasm-web")]
 use futures::channel::oneshot;
@@ -227,18 +226,20 @@ impl DaemonProcess {
 			let mut needs_server_check = !self.connected.load(Ordering::Relaxed);
 			if !needs_server_check {
 				trace!("Daemon subscribing to mailbox message stream");
-				let subscribed_at = Instant::now();
+				let mut opened_at = None;
 				let r = Wallet::subscribe_process_mailbox_messages_weak(
-					self.wallet.clone(), None, self.shutdown.clone(),
+					self.wallet.clone(), None, self.shutdown.clone(), &mut opened_at,
 				).await;
 				if let Err(e) = r {
 					warn!("An error occurred while processing mailbox messages: {e:#}");
 					needs_server_check = true;
 				}
 
-				// A subscription that outlived the longest backoff step was
-				// healthy, so the next reconnect is prompt again.
-				if subscribed_at.elapsed() >= RECONNECT_BACKOFF_MAX {
+				// A stream that stayed open longer than the longest backoff
+				// step was healthy, so the next reconnect is prompt again. A
+				// subscribe request that hung until it timed out opened no
+				// stream and keeps the backoff growing.
+				if opened_at.is_some_and(|t| t.elapsed() >= RECONNECT_BACKOFF_MAX) {
 					backoff.reset();
 				}
 			}
