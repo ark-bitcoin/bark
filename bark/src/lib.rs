@@ -1665,10 +1665,10 @@ impl Wallet {
 
 	/// Replace the connection to the Ark server with a newly established one.
 	///
-	/// [Wallet::refresh_server] keeps using the existing connection, which
-	/// only notices that its network path died once its keepalive times
-	/// out. Use this instead when the connection is likely stale, for
-	/// example after the process was suspended or the network changed.
+	/// An existing connection only notices that its network path died once
+	/// its keepalive times out. Call this when the connection is likely
+	/// stale, for example after the process was suspended or the network
+	/// changed.
 	///
 	/// The existing connection is kept if the new one cannot be established
 	/// or if the server behind it is rejected.
@@ -1679,21 +1679,6 @@ impl Wallet {
 		*self.inner.server.write() = Arc::new(tokio::sync::OnceCell::new_with(Some(conn)));
 
 		Ok(())
-	}
-
-	pub async fn refresh_server(&self) -> anyhow::Result<()> {
-		// If the cell is still cold, initialise it with a fresh connection.
-		// If it is already initialised, run a heartbeat against the existing
-		// one: `ServerConnection` is built around a tonic `Channel` which
-		// transparently reconnects once it notices the connection broke.
-		let cell = self.server_cell();
-		let srv = cell.get_or_try_init(|| async {
-			let properties = self.properties().await?;
-			Self::connect_to_server(&self.inner.config, properties.network).await
-				.map_err(anyhow::Error::from)
-		}).await?;
-
-		self.check_server(srv).await
 	}
 
 	/// Check that `srv` is reachable and that the
