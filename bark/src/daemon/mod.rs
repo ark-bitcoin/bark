@@ -63,33 +63,32 @@ impl DaemonHandle {
 	///
 	/// The daemon is also aborted if this future is dropped before the
 	/// daemon has finished.
-	#[cfg(not(feature = "wasm-web"))]
 	async fn stop_wait_or_abort(self, timeout: Duration) {
 		self.stop();
 
-		let mut task = AbortOnDrop(self.jh);
-		match bark_runtime::timeout(timeout, &mut task.0).await {
-			Ok(Ok(())) => {},
-			Ok(Err(e)) => warn!("Daemon terminated unexpectedly while stopping: {e}"),
-			Err(_) => {
+		#[cfg(not(feature = "wasm-web"))]
+		{
+			let mut task = AbortOnDrop(self.jh);
+			match bark_runtime::timeout(timeout, &mut task.0).await {
+				Ok(Ok(())) => {},
+				Ok(Err(e)) => warn!("Daemon terminated unexpectedly while stopping: {e}"),
+				Err(_) => {
+					warn!("Daemon still busy {timeout:?} after the stop signal, aborting its tasks");
+					task.0.abort();
+					let _ = (&mut task.0).await;
+				},
+			}
+		}
+
+		#[cfg(feature = "wasm-web")]
+		{
+			let task = AbortOnDrop(self.abort);
+			let mut done = self.done;
+			if bark_runtime::timeout(timeout, &mut done).await.is_err() {
 				warn!("Daemon still busy {timeout:?} after the stop signal, aborting its tasks");
 				task.0.abort();
-				let _ = (&mut task.0).await;
-			},
-		}
-	}
-
-	/// See the native variant.
-	#[cfg(feature = "wasm-web")]
-	async fn stop_wait_or_abort(self, timeout: Duration) {
-		self.stop();
-
-		let task = AbortOnDrop(self.abort);
-		let mut done = self.done;
-		if bark_runtime::timeout(timeout, &mut done).await.is_err() {
-			warn!("Daemon still busy {timeout:?} after the stop signal, aborting its tasks");
-			task.0.abort();
-			let _ = done.await;
+				let _ = done.await;
+			}
 		}
 	}
 }
