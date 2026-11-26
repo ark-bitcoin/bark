@@ -630,9 +630,16 @@ async fn daemon_claims_lightning_receive_while_mailbox_is_down() {
 	};
 	let proxy = srv.start_proxy_with_mailbox((), mailbox).await;
 
-	// Long enough that only a new block triggers a sync pass. That relies
-	// on the ZMQ tip notifications of the bitcoind backend.
-	let sync_interval = Duration::from_secs(24 * 60 * 60);
+	// bitcoind notifies the daemon of a new block over ZMQ, so there the
+	// sync interval is long enough that only a new block triggers a sync
+	// pass. The other chain sources have no such notification: the daemon
+	// polls their tip on the sync interval, so the passes run on it.
+	let block_triggered = ctx.electrs.is_none();
+	let sync_interval = if block_triggered {
+		Duration::from_secs(24 * 60 * 60)
+	} else {
+		Duration::from_secs(3)
+	};
 	let wallet = ctx.bark_sdk("bark", &proxy)
 		.cfg(move |cfg| cfg.daemon_sync_interval_secs = sync_interval.as_secs())
 		.create().await;
@@ -643,15 +650,17 @@ async fn daemon_claims_lightning_receive_while_mailbox_is_down() {
 	// The payment resolves once the wallet reveals the preimage, which is up
 	// to a sync pass. A pass finds nothing to claim until the server has
 	// registered the HTLCs its node accepted, so a block is mined every few
-	// seconds until the payment resolves.
+	// seconds to trigger more of them where a new block does so.
 	let invoice_amount = sat(200_000);
 	let invoice = wallet.bolt11_invoice(invoice_amount, None, None).await
 		.expect("creating invoice");
 	let payment_hash = PaymentHash::from(&invoice);
-	let mine_until_claimed = async {
+	let claim_deadline = async {
 		lightning.internal.wait_for_hold_invoice_accepted(payment_hash).await;
-		for _ in 0..5 {
-			ctx.generate_blocks(1).await;
+		for _ in 0..10 {
+			if block_triggered {
+				ctx.generate_blocks(1).await;
+			}
 			tokio::time::sleep(Duration::from_secs(3)).await;
 		}
 	};
@@ -659,7 +668,7 @@ async fn daemon_claims_lightning_receive_while_mailbox_is_down() {
 		result = lightning.external.try_pay_bolt11(invoice.to_string()) => {
 			result.expect("lightning payment failed");
 		},
-		() = mine_until_claimed => panic!("lightning receive not claimed after five sync passes"),
+		() = claim_deadline => panic!("lightning receive not claimed after ten sync passes"),
 	}
 	wait_for_spendable(&wallet, &mut notifications, invoice_amount).ready().await;
 
