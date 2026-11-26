@@ -285,7 +285,7 @@ impl<H: RequestHandler> NwcService<H> {
 		let response = match Request::from_json(&plaintext) {
 			Ok(request) => {
 				let method = request.method.clone();
-				match self.handler.handle(event.pubkey, request).await {
+				match self.handler.handle(event.pubkey, self.keys.public_key(), request).await {
 					Ok(result) => Response { result_type: method, error: None, result: Some(result) },
 					Err(error) => {
 						debug!("NWC request from {} failed: {}", event.pubkey, error);
@@ -404,6 +404,7 @@ mod test {
 		fn handle(
 			&self,
 			_client: PublicKey,
+			_service: PublicKey,
 			request: Request,
 		) -> Pin<Box<dyn Future<Output = Result<ResponseResult, NIP47Error>> + Send + '_>> {
 			Box::pin(async move {

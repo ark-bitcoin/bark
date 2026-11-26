@@ -271,7 +271,12 @@ mod test {
 	struct StubHandler;
 
 	impl RequestHandler for StubHandler {
-		fn handle(&self, _client: PublicKey, _request: Request) -> HandlerFuture<'_> {
+		fn handle(
+			&self,
+			_client: PublicKey,
+			_service: PublicKey,
+			_request: Request,
+		) -> HandlerFuture<'_> {
 			unimplemented!("the store is never reached in these tests")
 		}
 
