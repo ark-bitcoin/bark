@@ -167,7 +167,8 @@ impl captaind::proxy::MailboxRpcProxy for BreakArkoorSignatures {
 }
 
 /// An arkoor body the mailbox serves is only as good as its relay, so recovery
-/// must not store one that fails validation, not even locked.
+/// must not store one that fails validation, not even locked. It fetches the
+/// server's body instead.
 ///
 /// The target's ids never reach the recovery mailbox and the xpub lookup is
 /// off, so the regular mailbox is the only place the recovery hears of the
@@ -188,8 +189,9 @@ async fn recovery_drops_an_invalid_arkoor_body_from_the_mailbox() {
 	let target_address = target.new_address().await.expect("new address");
 	source.send_arkoor_payment(&target_address, sat(100_000)).await.expect("arkoor send");
 	target.sync().await;
-	assert_eq!(target.spendable_vtxos().await.expect("list target vtxos").len(), 1,
-		"target should hold exactly the received vtxo");
+	let received = target.spendable_vtxos().await.expect("list target vtxos");
+	assert_eq!(received.len(), 1, "target should hold exactly the received vtxo");
+	let received = received[0].id();
 
 	let mnemonic = fs::read_to_string(ctx.datadir.join("target/mnemonic")).await
 		.expect("target mnemonic file");
@@ -208,9 +210,14 @@ async fn recovery_drops_an_invalid_arkoor_body_from_the_mailbox() {
 		.create().await;
 
 	assert!(broken.load(Ordering::Relaxed) > 0, "the recovery must have read the arkoor body");
-	let stored = recovered.all_vtxos().await.expect("list recovered vtxos")
-		.iter().map(|v| v.id()).collect::<Vec<_>>();
-	assert!(stored.is_empty(), "an invalid arkoor body must not be stored, got {stored:?}");
+	let stored = recovered.all_vtxos().await.expect("list recovered vtxos");
+	assert!(stored.iter().any(|v| v.id() == received),
+		"the server's body of the received vtxo must be staged");
+	for stored in stored {
+		let vtxo = recovered.get_full_vtxo(stored.id()).await.expect("stored body");
+		recovered.validate_vtxo(&vtxo).await
+			.expect("only the server's valid body may be stored");
+	}
 }
 
 /// A wallet recovered from its seed must show every input of a multi-input
