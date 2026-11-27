@@ -9,7 +9,8 @@ use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
 use ark::vtxo::policy::VtxoPolicyKind;
 use ark::mailbox::{BlindedMailboxIdentifier, MailboxAuthorization, MailboxIdentifier, MailboxType};
-use server_rpc::{self as rpc, protos, TryFromBytes};
+use server_rpc::{self as rpc, protos, RequestExt, TryFromBytes};
+use server_rpc::pver::PROTOCOL_VERSION_SCRIPT_ARKOOR;
 
 use crate::database::{Checkpoint, MailboxEntry, MailboxPayload};
 use crate::rpcserver::{StatusContext, ToStatus, ToStatusResult};
@@ -27,6 +28,26 @@ fn check_auth_not_expired(auth: &MailboxAuthorization) -> Result<(), tonic::Stat
 			late_by_secs: expiry.duration_until(now).as_secs(),
 		);
 		return crate::error::badarg!("mailbox authorization expired").to_status();
+	}
+	Ok(())
+}
+
+/// Refuse a mailbox entry that a client on protocol version `pver` cannot
+/// decode.
+///
+/// A client from before [PROTOCOL_VERSION_SCRIPT_ARKOOR] fails to decode a
+/// VTXO with a script arkoor transition in its genesis and would drop the
+/// payment. The error keeps its checkpoint in place instead, so it reads
+/// the entry once it is updated.
+fn check_entry_supported(entry: &MailboxEntry, pver: u64) -> Result<(), tonic::Status> {
+	if pver >= PROTOCOL_VERSION_SCRIPT_ARKOOR {
+		return Ok(());
+	}
+	if let MailboxPayload::Arkoor { vtxos } = &entry.payload {
+		if vtxos.iter().any(|v| v.has_script_arkoor_genesis()) {
+			return crate::error::badarg!("Your client version is too old, you need to update \
+				in order to be able to receive the payments in your mailbox.").to_status();
+		}
 	}
 	Ok(())
 }
@@ -198,6 +219,8 @@ impl rpc::server::MailboxService for crate::Server {
 		&self,
 		req: tonic::Request<protos::mailbox_server::MailboxRequest>,
 	) -> Result<tonic::Response<protos::mailbox_server::MailboxMessages>, tonic::Status> {
+		// A client that sends no protocol version counts as the oldest one.
+		let pver = req.try_pver()?.unwrap_or(0);
 		let req = req.into_inner();
 
 		let mailbox_id = MailboxIdentifier::deserialize(req.mailbox_id.as_slice())
@@ -217,6 +240,9 @@ impl rpc::server::MailboxService for crate::Server {
 		let entries_by_checkpoint = self.db.read(async |t| {
 			t.get_mailbox_messages(mailbox_id, req.checkpoint, limit).await
 		}).await.to_status()?;
+		for entry in &entries_by_checkpoint {
+			check_entry_supported(entry, pver)?;
+		}
 
 		let response = protos::mailbox_server::MailboxMessages {
 			have_more: entries_by_checkpoint.len() >= limit,
@@ -240,6 +266,8 @@ impl rpc::server::MailboxService for crate::Server {
 		&self,
 		req: tonic::Request<protos::mailbox_server::MailboxRequest>,
 	) -> Result<tonic::Response<Self::SubscribeMailboxStream>, tonic::Status> {
+		// A client that sends no protocol version counts as the oldest one.
+		let pver = req.try_pver()?.unwrap_or(0);
 		let req = req.into_inner();
 
 		let mailbox_id = MailboxIdentifier::deserialize(req.mailbox_id.as_slice())
@@ -290,6 +318,7 @@ impl rpc::server::MailboxService for crate::Server {
 						Ok(entries) => {
 							let done = entries.len() < ret_limit;
 							for entry in entries {
+								check_entry_supported(&entry, pver)?;
 								let cp = entry.checkpoint;
 								let msg = new_mailbox_msg(entry.clone());
 								yield msg;

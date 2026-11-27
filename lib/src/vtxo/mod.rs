@@ -669,6 +669,13 @@ impl<P: Policy> Vtxo<Full, P> {
 		self.genesis.items.iter().all(|g| g.transition.has_all_witnesses())
 	}
 
+	/// Whether the genesis of this VTXO has a script arkoor transition
+	///
+	/// Clients from before this transition existed cannot decode such a VTXO.
+	pub fn has_script_arkoor_genesis(&self) -> bool {
+		self.genesis.items.iter().any(|g| matches!(g.transition, GenesisTransition::ScriptArkoor(_)))
+	}
+
 	/// Check if this VTXO is standard for relay purposes
 	///
 	/// A VTXO is standard if:

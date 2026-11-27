@@ -3,20 +3,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bitcoin::secp256k1::{Keypair, rand::thread_rng};
-use bitcoin_ext::AmountExt;
+use bitcoin_ext::{AmountExt, BlockDelta};
+use futures::StreamExt;
 use futures::future::join_all;
 
 use ark::{ProtocolEncoding, ServerVtxo, ServerVtxoPolicy, VtxoPolicy, SECP};
-use ark::lightning::PaymentHash;
+use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::test_util::dummy::DummyTestVtxoSpec;
 use ark::vtxo::raw::RawVtxo;
 
 use server::database::{Db, MailboxPayload};
-use server_rpc::{protos, MAX_NB_MAILBOX_ARKOOR_VTXOS};
+use server_rpc::{protos, RequestExt, MAX_NB_MAILBOX_ARKOOR_VTXOS};
+use server_rpc::pver::PROTOCOL_VERSION_SCRIPT_ARKOOR;
 use server_rpc::protos::mailbox_server::mailbox_message::Message;
 
-use ark_testing::{TestContext, btc, require_bark_version};
+use ark_testing::{TestContext, btc, require_bark_version, sat};
 use ark_testing::daemon::captaind::MailboxClient;
 
 /// Regression test for the checkpoint visibility gap in concurrent mailbox writes.
@@ -367,4 +369,68 @@ async fn mailbox_lightning_send_finished() {
 
 	// On success the preimage must be present
 	assert!(send_finished.preimage.is_some(), "preimage should be present on successful payment");
+}
+
+/// A client from before the script arkoor transition cannot decode a VTXO that
+/// descends from an HTLC claim. The server tells it to update instead of
+/// handing it a mailbox message that it would drop.
+#[tokio::test]
+async fn mailbox_refuses_script_arkoor_vtxos_to_old_clients() {
+	let ctx = TestContext::new("server/mailbox_refuses_script_arkoor_vtxos_to_old_clients").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+
+	let alice = ctx.bark_sdk("alice", &srv).boarded(btc(1)).create().await;
+	let bob = ctx.bark_sdk("bob", &srv).create().await;
+
+	// Bob claims an HTLC and pays Alice with the VTXO that he claimed.
+	let preimage = Preimage::random();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+	let tip = ctx.generate_blocks(1).await;
+	let htlc_vtxos = alice.create_htlc(
+		sat(300_000),
+		bob_keypair.public_key(),
+		preimage.compute_payment_hash(),
+		tip + BlockDelta::new(64),
+	).await.expect("create htlc");
+	bob.claim_htlc(&htlc_vtxos, preimage).await.expect("claim htlc");
+	let address = alice.new_address().await.expect("new address");
+	bob.send_arkoor_payment(&address, sat(100_000)).await.expect("arkoor send");
+
+	let mailbox_kp = alice.mailbox_keypair();
+	let mailbox_id = MailboxIdentifier::from_pubkey(mailbox_kp.public_key());
+	let request = |pver: u64| {
+		let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
+		let mailbox_auth = MailboxAuthorization::new(&mailbox_kp, expiry);
+		let mut req = tonic::Request::new(protos::mailbox_server::MailboxRequest {
+			authorization: Some(mailbox_auth.serialize().to_vec()),
+			mailbox_id: mailbox_id.serialize(),
+			checkpoint: 0,
+		});
+		req.set_pver(pver);
+		req
+	};
+	let mut mb_rpc = srv.get_mailbox_public_rpc().await;
+	let old_pver = PROTOCOL_VERSION_SCRIPT_ARKOOR - 1;
+
+	let err = mb_rpc.read_mailbox(request(old_pver)).await
+		.expect_err("an old client must not get a script arkoor VTXO");
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "unexpected error: {}", err);
+	assert!(err.message().contains("need to update"), "unexpected error: {}", err);
+
+	// The subscription hands out the messages ahead of the VTXO, then fails.
+	let mut stream = mb_rpc.subscribe_mailbox(request(old_pver)).await.unwrap().into_inner();
+	let err = tokio::time::timeout(Duration::from_secs(15), async {
+		loop {
+			if let Err(e) = stream.next().await.expect("mailbox stream ended") {
+				break e;
+			}
+		}
+	}).await.expect("the mailbox stream should fail within 15s");
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "unexpected error: {}", err);
+	assert!(err.message().contains("need to update"), "unexpected error: {}", err);
+
+	// An updated client reads the same mailbox.
+	let msgs = mb_rpc.read_mailbox(request(PROTOCOL_VERSION_SCRIPT_ARKOOR)).await
+		.expect("an updated client reads the mailbox").into_inner();
+	assert!(msgs.messages.iter().any(|m| matches!(m.message, Some(Message::Arkoor(_)))));
 }
