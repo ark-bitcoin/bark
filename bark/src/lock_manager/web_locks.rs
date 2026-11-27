@@ -157,12 +157,25 @@ async fn request(name: &str) -> anyhow::Result<Option<WebLockGuard>> {
 	let opts = Object::new();
 	Reflect::set(&opts, &JsValue::from_str("ifAvailable"), &JsValue::TRUE)
 		.map_err(jsval_err)?;
-	request_fn.call3(&locks, &JsValue::from_str(name), &opts.into(), &cb)
+	let promise: js_sys::Promise = request_fn.call3(&locks, &JsValue::from_str(name), &opts.into(), &cb)
 		.map_err(jsval_err)
-		.context("navigator.locks.request threw")?;
+		.context("navigator.locks.request threw")?
+		.dyn_into()
+		.map_err(|_| anyhow!("navigator.locks.request did not return a promise"))?;
 
-	let granted = granted_rx.await
-		.context("Web Locks: granted channel closed unexpectedly")?;
+	// The promise only settles after the lock is released, but a failed
+	// request rejects it without ever calling the callback.
+	let rejected = async {
+		match wasm_bindgen_futures::JsFuture::from(promise).await {
+			Err(e) => e,
+			Ok(_) => futures::future::pending().await,
+		}
+	};
+	let granted = match futures::future::select(granted_rx, std::pin::pin!(rejected)).await {
+		futures::future::Either::Left((granted, _)) => granted
+			.context("Web Locks: granted channel closed unexpectedly")?,
+		futures::future::Either::Right((e, _)) => bail!("navigator.locks.request rejected: {:?}", e),
+	};
 
 	if granted {
 		Ok(Some(WebLockGuard { release: Some(release_tx) }))
