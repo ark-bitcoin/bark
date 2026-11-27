@@ -86,6 +86,9 @@ fallback_fee_rate_slow = "4sat/vb"
 # Optional ceiling for fetched fee rates. Any rate returned by the backend
 # above this value is clamped down to it. Unset by default (no ceiling).
 # max_fee_rate = "1000sat/vb"
+# Fee estimate mode for bitcoind, "economical" or "conservative". A
+# conservative estimate is higher but drops more slowly with the mempool.
+estimate_mode = "economical"
 
 
 #################

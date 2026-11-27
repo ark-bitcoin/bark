@@ -473,6 +473,7 @@ impl TestContext {
 				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_u32(7),
 				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_u32(5),
 				max_fee_rate: None,
+				estimate_mode: server::fee_estimator::EstimateMode::Economical,
 			},
 			rpc: server::config::Rpc {
 				// these will be overwritten on start, but can't be empty
@@ -581,6 +582,7 @@ impl TestContext {
 				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_u32(7),
 				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_u32(5),
 				max_fee_rate: None,
+				estimate_mode: server::fee_estimator::EstimateMode::Economical,
 			},
 			bitcoind: server::config::Bitcoind {
 				url: bitcoind.rpc_url(),
