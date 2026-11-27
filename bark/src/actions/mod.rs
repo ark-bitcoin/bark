@@ -644,13 +644,14 @@ impl Wallet {
 	}
 
 	/// Take the lock of a wallet action without waiting, and read its
-	/// checkpoint under it. `None` if another driver holds the lock.
+	/// checkpoint under it. `None` if another driver holds the lock, and an
+	/// error if the lock backend fails.
 	pub(crate) async fn try_lock_action<A>(&self, id: &WalletActionId)
 		-> anyhow::Result<Option<GuardedCheckpoint<A>>>
 	where
 		A: WalletAction,
 	{
-		match self.inner.lock_manager.try_lock(id).await {
+		match self.inner.lock_manager.try_lock(id).await? {
 			Some(guard) => Ok(Some(self.read_checkpoint(id, guard).await?)),
 			None => Ok(None),
 		}
@@ -684,19 +685,30 @@ impl Wallet {
 	///
 	/// Holds a per-action-id in-flight guard so concurrent drives of
 	/// the same action (e.g. the periodic sync racing a user call)
-	/// don't step on each other. If another driver holds it, or the action
-	/// has finished, nothing is driven.
+	/// don't step on each other. If another driver holds it, nothing is
+	/// driven, except in [DriveMode::UntilDone], which waits for it. If the
+	/// action has finished, nothing is driven.
 	pub(crate) async fn drive_action<A>(&self, id: &WalletActionId, mode: DriveMode) -> anyhow::Result<()>
 	where
 		A: WalletAction + Into<WalletActionCheckpoint> + Clone,
 	{
-		match self.try_lock_action::<A>(id).await? {
-			Some(checkpoint) => self.drive_checkpoint(checkpoint, mode).await,
+		let checkpoint = match self.try_lock_action::<A>(id).await? {
+			Some(checkpoint) => checkpoint,
+			// A caller waiting for the end must not return while a sync pass
+			// drives the action, so it waits for the lock. Polled, as wasm
+			// timers can't take an unbounded timeout.
+			None if matches!(mode, DriveMode::UntilDone) => loop {
+				bark_runtime::sleep(crate::lock_manager::POLL_INTERVAL).await;
+				if let Some(checkpoint) = self.try_lock_action::<A>(id).await? {
+					break checkpoint;
+				}
+			},
 			None => {
 				trace!("action {} is already being driven, skipping", id);
-				Ok(())
+				return Ok(());
 			},
-		}
+		};
+		self.drive_checkpoint(checkpoint, mode).await
 	}
 
 	/// Drive a wallet action whose lock the caller already holds. The lock

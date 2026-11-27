@@ -102,13 +102,10 @@ impl std::fmt::Debug for InternalMemoryLockManager {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl LockManager for InternalMemoryLockManager {
-	async fn try_lock(&self, key: &str) -> Option<Box<dyn LockGuard>> {
-		if let Err(e) = validate_key(key) {
-			log::warn!("rejecting lock key {:?}: {:#}", key, e);
-			return None;
-		}
-		let guard = self.key_mutex(key).try_lock_owned().ok()?;
-		Some(Box::new(InternalMemoryGuard { _guard: guard }))
+	async fn try_lock(&self, key: &str) -> anyhow::Result<Option<Box<dyn LockGuard>>> {
+		validate_key(key)?;
+		Ok(self.key_mutex(key).try_lock_owned().ok()
+			.map(|guard| Box::new(InternalMemoryGuard { _guard: guard }) as Box<dyn LockGuard>))
 	}
 
 	/// Override the polling default to use the underlying tokio mutex's
@@ -155,12 +152,12 @@ mod test {
 
 		// Two entries whose Arcs we drop, one we keep live.
 		{
-			let _g = mgr.try_lock("dead-a").await.unwrap();
+			let _g = mgr.try_lock("dead-a").await.unwrap().unwrap();
 		}
 		{
-			let _g = mgr.try_lock("dead-b").await.unwrap();
+			let _g = mgr.try_lock("dead-b").await.unwrap().unwrap();
 		}
-		let _alive = mgr.try_lock("alive").await.unwrap();
+		let _alive = mgr.try_lock("alive").await.unwrap().unwrap();
 
 		assert_eq!(mgr.purge(), 2, "should drop the two dead entries");
 		assert_eq!(mgr.purge(), 0, "second purge has nothing to do");
@@ -173,10 +170,10 @@ mod test {
 		mgr.set_purge_interval(Duration::from_millis(0));
 
 		{
-			let _g = mgr.try_lock("dead").await.unwrap();
+			let _g = mgr.try_lock("dead").await.unwrap().unwrap();
 		}
 		// The next try_lock should sweep "dead" before inserting "next".
-		let _g = mgr.try_lock("next").await.unwrap();
+		let _g = mgr.try_lock("next").await.unwrap().unwrap();
 
 		// Nothing left to reclaim — the auto-purge already ran.
 		assert_eq!(mgr.purge(), 0);

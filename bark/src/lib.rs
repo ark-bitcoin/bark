@@ -1542,6 +1542,15 @@ impl Wallet {
 	/// returned because dropping it drops the database.
 	#[cfg(all(test, feature = "sqlite"))]
 	pub(crate) async fn offline_for_test() -> (Wallet, rusqlite::Connection) {
+		let lock_manager = Box::new(crate::lock_manager::memory::MemoryLockManager::new());
+		Self::offline_for_test_with_locks(lock_manager).await
+	}
+
+	/// Same as [Self::offline_for_test], with the given lock manager.
+	#[cfg(all(test, feature = "sqlite"))]
+	pub(crate) async fn offline_for_test_with_locks(
+		lock_manager: Box<dyn LockManager>,
+	) -> (Wallet, rusqlite::Connection) {
 		let network = Network::Regtest;
 		let seed = WalletSeed::new_from_seed(network, &[1; 64]);
 		let mut config = Config::network_default(network);
@@ -1562,7 +1571,7 @@ impl Wallet {
 		let exit = Exit::new(db.clone(), chain.clone(), movements.clone()).await.unwrap();
 		let wallet = Wallet { inner: Arc::new(WalletInner {
 			config, db, seed, exit, movements, notifications, chain,
-			lock_manager: Box::new(crate::lock_manager::memory::MemoryLockManager::new()),
+			lock_manager,
 			server: parking_lot::RwLock::new(Arc::new(tokio::sync::OnceCell::new())),
 			onchain: None,
 			daemon: parking_lot::Mutex::new(None),

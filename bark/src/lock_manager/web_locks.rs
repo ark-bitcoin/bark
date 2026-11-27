@@ -76,25 +76,17 @@ impl std::fmt::Debug for WebLockManager {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl LockManager for WebLockManager {
-	async fn try_lock(&self, key: &str) -> Option<Box<dyn LockGuard>> {
-		if let Err(e) = validate_key(key) {
-			log::warn!("rejecting lock key {:?}: {:#}", key, e);
-			return None;
-		}
+	async fn try_lock(&self, key: &str) -> anyhow::Result<Option<Box<dyn LockGuard>>> {
+		validate_key(key)?;
 		let key = if let Some(fp) = self.wallet_fingerprint {
 			format!("bark.{}.{}", fp, key)
 		} else {
 			format!("bark.{}", key)
 		};
-		match request(&key).await {
-			Ok(Some(g)) => Some(Box::new(g)),
-			// Lock is held by another caller — `ifAvailable` returned null.
-			Ok(None) => None,
-			Err(e) => {
-				log::warn!("Web Locks request for {:?} failed: {:#}", key, e);
-				None
-			}
-		}
+		// `None` when another caller holds it: `ifAvailable` returned null.
+		let guard = request(&key).await
+			.with_context(|| format!("Web Locks request for {:?} failed", key))?;
+		Ok(guard.map(|g| Box::new(g) as Box<dyn LockGuard>))
 	}
 }
 
@@ -207,18 +199,18 @@ mod test {
 		let mgr = WebLockManager::new();
 
 		// Take the lock.
-		let g = mgr.try_lock("bark.test.web").await
+		let g = mgr.try_lock("bark.test.web").await.unwrap()
 			.expect("first acquisition should succeed");
 
 		// Second acquisition is refused.
-		let busy = mgr.try_lock("bark.test.web").await;
+		let busy = mgr.try_lock("bark.test.web").await.unwrap();
 		assert!(busy.is_none(), "second try_lock should be blocked");
 
 		// Release and yield so the browser actually processes it.
 		drop(g);
 		yield_to_browser().await;
 
-		let g2 = mgr.try_lock("bark.test.web").await
+		let g2 = mgr.try_lock("bark.test.web").await.unwrap()
 			.expect("acquisition after release should succeed");
 		drop(g2);
 	}
@@ -226,7 +218,7 @@ mod test {
 	#[wasm_bindgen_test]
 	async fn distinct_keys_dont_block() {
 		let mgr = WebLockManager::new();
-		let _a = mgr.try_lock("bark.test.web.a").await.unwrap();
-		let _b = mgr.try_lock("bark.test.web.b").await.unwrap();
+		let _a = mgr.try_lock("bark.test.web.a").await.unwrap().unwrap();
+		let _b = mgr.try_lock("bark.test.web.b").await.unwrap().unwrap();
 	}
 }
