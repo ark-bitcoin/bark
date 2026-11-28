@@ -61,7 +61,16 @@ async fn arkoor_send_receive() {
 	assert_eq!(send_movement.output_vtxos, bark1_vtxos_post_pay);
 	assert_eq!(send_movement.exited_vtxos.len(), 0);
 	assert_eq!(send_movement.time.completed_at.is_some(), true);
-	assert_eq!(send_movement.metadata, None);
+	if is_bark_version!(> "0.9.0") {
+		// The three inputs create three VTXOs for the destination.
+		let metadata = send_movement.metadata.as_ref().unwrap();
+		let destination_vtxos = metadata.get("destination_vtxos")
+			.map(|v| serde_json::from_value::<Vec<VtxoId>>(v.clone()).unwrap())
+			.unwrap();
+		assert_vec_unsorted_equal(destination_vtxos, bark2_vtxos.clone());
+	} else {
+		assert_eq!(send_movement.metadata, None);
+	}
 
 	let receive_movement = bark2.history().await.last().cloned().unwrap();
 	assert_eq!(receive_movement.status, MovementStatus::Successful);
