@@ -5,7 +5,7 @@ use http::Uri;
 
 /// Returns the proxy URL only if the target is non-local.
 /// Localhost addresses (127.0.0.0/8, ::1, 0.0.0.0) bypass the proxy.
-pub(crate) fn proxy_for_url(
+pub fn proxy_for_url(
 	proxy: &Option<String>,
 	url: &str,
 ) -> anyhow::Result<Option<String>> {
