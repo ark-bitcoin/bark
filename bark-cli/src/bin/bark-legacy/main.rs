@@ -394,8 +394,13 @@ enum Command {
 
 	/// Run wallet maintenance
 	///
-	/// This includes onchain sync, offchain sync, registering boards with the server,
-	/// syncing Lightning VTXOs, syncing exits, and refreshing soon-to-expire VTXOs
+	/// This syncs the off-chain wallet, progresses pending rounds and refreshes
+	/// VTXOs that need it. With `--delegated`, the refresh is only scheduled and
+	/// the command does not wait for it to finish.
+	///
+	/// It does not sync the on-chain wallet. If it finds a VTXO force-exited
+	/// on-chain, it syncs all exits, but it never creates CPFP transactions.
+	/// Use `bark exit progress` to progress exits.
 	#[command()]
 	Maintain {
 		/// Perform the maintenance in delegated (non-interactive) mode
