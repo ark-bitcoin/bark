@@ -1,0 +1,5 @@
+- `bark create` reaches an Esplora chain source through the SOCKS proxy
+  Before, `bark create` checked the Esplora server without the configured
+  proxy, so it could not reach an onion Esplora. Local addresses still
+  bypass the proxy, and bitcoind sources do not use it.
+  [#2910](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2910)
