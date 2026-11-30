@@ -3,14 +3,16 @@
 //! FFI bindings for the Bark wallet library.
 //!
 //! Two mutually exclusive bindings layers:
-//! - `uniffi` (default): UniFFI scaffolding for Dart/Swift/Kotlin/Python.
+//! - `uniffi`: UniFFI scaffolding for Dart/Swift/Kotlin/Python.
 //! - `wasm-web`: `wasm-bindgen` bindings for browsers (IndexedDB persister).
+//!
+//! With neither, only the shared core is built and no bindings are exported.
+
+// The core types and helpers are only reachable through a binding layer.
+#![cfg_attr(not(any(feature = "uniffi", feature = "wasm-web")), allow(dead_code))]
 
 #[cfg(all(feature = "uniffi", feature = "wasm-web"))]
 compile_error!("features `uniffi` and `wasm-web` are mutually exclusive");
-
-#[cfg(not(any(feature = "uniffi", feature = "wasm-web")))]
-compile_error!("enable exactly one of `uniffi` or `wasm-web`");
 
 mod config;
 mod core;

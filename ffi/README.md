@@ -47,12 +47,13 @@ Two mutually-exclusive feature flags select the binding layer:
 | `uniffi`            | native (Dart/Swift/Kotlin/…) | SQLite                 |
 | `wasm-web`          | `wasm32-unknown-unknown`     | IndexedDB              |
 
-`uniffi` is the default.
+No layer is enabled by default. Without one, the crate builds only its shared
+core and exports no bindings.
 
 ### Native (uniffi)
 
 ```sh
-cargo build --no-default-features --features uniffi
+cargo build --features uniffi
 ```
 
 ### WASM
@@ -73,7 +74,7 @@ Set the env vars before building:
 ```sh
 export CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang  # macOS
 export AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar
-cargo check --no-default-features --features wasm-web --target wasm32-unknown-unknown
+cargo check --features wasm-web --target wasm32-unknown-unknown
 ```
 
 ### Nostr Wallet Connect
@@ -82,7 +83,7 @@ The `nwc` feature adds [NIP-47](https://github.com/nostr-protocol/nips/blob/mast
 on top of either flavor, so an app can drive the wallet through a nostr relay:
 
 ```sh
-cargo build --no-default-features --features uniffi,nwc
+cargo build --features uniffi,nwc
 ```
 
 It is off by default: it pulls in the nostr stack and, natively, a TLS stack
