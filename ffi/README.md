@@ -16,27 +16,27 @@
 
 <br />
 
-This repo is a language-agnostic Rust FFI implementation with support for different versions of uniffi.
+This crate is a language-agnostic Rust FFI implementation of the bark wallet.
 For the actual bindings, go to [bark-ffi-bindings](https://gitlab.com/ark-bitcoin/bark-ffi-bindings).
 
-## Structure
+## Usage
 
-This repo can maintain different branches with different versions of uniffi, for example:
-
-```
-v0.32.0+bark-0.9.0.uniffi-0.31.2
-v0.32.0+bark-0.9.0.uniffi-0.30.0
-```
-
-Bindings from [bark-ffi-bindings](https://gitlab.com/ark-bitcoin/bark-ffi-bindings) can tap into these branches to generate their own bindings:
+bark-ffi lives in the bark workspace and releases together with bark, under the
+same `bark-X.Y.Z` tags. Binding crates depend on it through git and pick one
+binding layer:
 
 ```toml
 # react-native/rust/Cargo.toml
 
 [dependencies]
-bark-ffi = { git = "https://gitlab.com/ark-bitcoin/bark-ffi", tag = "v0.32.0+bark-0.9.0.uniffi-0.31.2" }
+bark-ffi = { git = "https://gitlab.com/ark-bitcoin/bark", tag = "bark-X.Y.Z", features = ["uniffi"] }
 uniffi = { version = "=0.31.2", features = ["cli"] }
 ```
+
+The `uniffi` version of a binding crate must match the one bark-ffi pins.
+
+Releases up to `v0.32.0+bark-0.9.0.uniffi-0.31.2` were made from the
+[bark-ffi](https://gitlab.com/ark-bitcoin/bark-ffi) repository.
 
 ## Build flavors
 
@@ -53,10 +53,12 @@ core and exports no bindings.
 ### Native (uniffi)
 
 ```sh
-cargo build --features uniffi
+cargo build -p bark-ffi --features uniffi
 ```
 
 ### WASM
+
+The bark nix shell sets up the wasm32 toolchain. Outside it:
 
 `secp256k1-sys` compiles a `wasm32` C object. Apple's stock clang has no
 wasm32 backend; on macOS install LLVM clang first:
@@ -74,7 +76,7 @@ Set the env vars before building:
 ```sh
 export CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang  # macOS
 export AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar
-cargo check --features wasm-web --target wasm32-unknown-unknown
+cargo check -p bark-ffi --features wasm-web --target wasm32-unknown-unknown
 ```
 
 ### Nostr Wallet Connect
@@ -83,7 +85,7 @@ The `nwc` feature adds [NIP-47](https://github.com/nostr-protocol/nips/blob/mast
 on top of either flavor, so an app can drive the wallet through a nostr relay:
 
 ```sh
-cargo build --features uniffi,nwc
+cargo build -p bark-ffi --features uniffi,nwc
 ```
 
 It is off by default: it pulls in the nostr stack and, natively, a TLS stack
