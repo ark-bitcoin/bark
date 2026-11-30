@@ -265,8 +265,8 @@ pub async fn start_exit(
 }
 
 /// Fails if any of the `requested` VTXOs is missing from `exitable`, naming
-/// each such VTXO and why it can't be exited. VTXOs that have already exited
-/// only produce a warning.
+/// each such VTXO and why it cannot be exited. A VTXO that has already exited
+/// only produces a warning.
 async fn check_exitable(
 	wallet: &Wallet,
 	requested: &[VtxoId],
@@ -288,20 +288,20 @@ async fn check_exitable(
 	for id in skipped {
 		match states.get(id) {
 			None => errors.push(format!("{}: not found in the wallet", id)),
-			Some(VtxoState::Exited) => warn!("VTXO {} is already in the exit process", id),
+			Some(VtxoState::Exited) => warn!("VTXO {} has already exited", id),
 			Some(VtxoState::Spent) => errors.push(format!("{}: already spent", id)),
 			Some(VtxoState::Locked { .. }) => {
 				errors.push(format!("{}: locked by another operation", id))
 			},
 			// Only reachable if the VTXO was unlocked after `exitable` was built.
 			Some(VtxoState::Spendable) => {
-				errors.push(format!("{}: became spendable while the command ran, try again", id))
+				errors.push(format!("{}: became spendable while the command ran. Run the command again", id))
 			},
 		}
 	}
 
 	if !errors.is_empty() {
-		bail!("No exit started. These VTXOs can't be exited:\n{}", errors.join("\n"));
+		bail!("Cannot exit these VTXOs, so the command started no exit:\n{}", errors.join("\n"));
 	}
 	Ok(())
 }
