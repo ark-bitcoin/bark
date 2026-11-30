@@ -54,6 +54,19 @@ check-no-nwc:
 	cargo check -p bark-cli --no-default-features \
 		--features tls-native-roots,barkd-swagger-ui --tests
 
+# bark-ffi builds no binding layer by default, so the workspace build only
+# compiles its shared core. Each layer is checked here, with and without NWC.
+check-ffi:
+	cargo check -p bark-ffi --features uniffi --tests
+	cargo check -p bark-ffi --features uniffi,nwc --tests
+	cargo check -p bark-ffi --features wasm-web --target wasm32-unknown-unknown
+	cargo check -p bark-ffi --features wasm-web,nwc --target wasm32-unknown-unknown
+
+# The bark-ffi tests run on the uniffi layer only.
+test-ffi:
+	cargo test -p bark-ffi --features uniffi
+	cargo test -p bark-ffi --features uniffi,nwc
+
 check-lib-arithmetic:
 	cargo clippy -p ark-lib --tests
 
@@ -84,7 +97,7 @@ check-use-bark-as-dependency:
 	cargo init barktest
 	cd barktest && cargo add bark-wallet && cargo update && cargo build
 
-checks: prechecks check-lib-arithmetic check-wasm-tests check-wasm-nwc check-no-nwc check
+checks: prechecks check-lib-arithmetic check-wasm-tests check-wasm-nwc check-no-nwc check-ffi check
 
 check-commits:
 	bash contrib/check-commits.sh
@@ -532,7 +545,7 @@ release-new-version NEW_VERSION: (bump-workspace-versions NEW_VERSION) generate-
 # `build-msrv-lib` is invoked separately from the Dockerfile because it needs
 # the .#msrv-lib nix shell rather than .#default.
 [doc("pre-run every CI recipe so the CI base image ships with a warm build cache")]
-ci-warmup: check build check-fuzz check-release check-bark-as-libs test-doc test-bark-wasm-indexed-db build-bark-wasm build-lib-wasm-release check-lib-arithmetic check-use-bark-as-dependency build-unit-tests-ci build-ci
+ci-warmup: check build check-fuzz check-release check-bark-as-libs check-ffi test-ffi test-doc test-bark-wasm-indexed-db build-bark-wasm build-lib-wasm-release check-lib-arithmetic check-use-bark-as-dependency build-unit-tests-ci build-ci
 
 [doc("build the dev shells and all flake packages and push them to the bark cachix cache")]
 cachix-push: cachix-push-shells cachix-push-packages
