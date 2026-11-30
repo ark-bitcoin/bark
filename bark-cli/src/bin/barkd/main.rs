@@ -52,6 +52,52 @@ fn default_datadir() -> String {
 	}).join(".bark").display().to_string()
 }
 
+/// The datadir environment variable shared with `bark` and `bark-cli`.
+const DATADIR_ENV: &str = "BARK_DATADIR";
+
+/// Older name of [DATADIR_ENV], still read when [DATADIR_ENV] is not set.
+const DEPRECATED_DATADIR_ENV: &str = "BARKD_DATADIR";
+
+/// Where the datadir came from.
+#[derive(Debug, PartialEq, Eq)]
+enum DatadirSource {
+	Flag,
+	Env,
+	DeprecatedEnv,
+	Default,
+}
+
+/// Pick the datadir from, in order: `--datadir`, `BARK_DATADIR`,
+/// `BARKD_DATADIR` and the default.
+///
+/// Fails when `BARK_DATADIR` and `BARKD_DATADIR` name different
+/// directories and no `--datadir` is given.
+fn resolve_datadir(
+	flag: Option<String>,
+	env: Option<String>,
+	deprecated_env: Option<String>,
+) -> anyhow::Result<(String, DatadirSource)> {
+	if let Some(datadir) = flag {
+		return Ok((datadir, DatadirSource::Flag));
+	}
+
+	match (env, deprecated_env) {
+		(Some(datadir), Some(deprecated)) if datadir != deprecated => bail!(
+			"{} ({}) and the deprecated {} ({}) name different datadirs, \
+			set both to the same directory or pass --datadir",
+			DATADIR_ENV, datadir, DEPRECATED_DATADIR_ENV, deprecated,
+		),
+		(Some(datadir), _) => Ok((datadir, DatadirSource::Env)),
+		(None, Some(deprecated)) => Ok((deprecated, DatadirSource::DeprecatedEnv)),
+		(None, None) => Ok((default_datadir(), DatadirSource::Default)),
+	}
+}
+
+/// Read an environment variable, treating an empty value as unset.
+fn non_empty_env(name: &str) -> Option<String> {
+	std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 #[cfg(any(feature = "barkd-web-ui", test))]
 fn ui_default_chain_source() -> String {
 	let mut config = ConfigOpts::default();
@@ -103,8 +149,11 @@ struct Cli {
 	no_logfile: bool,
 
 	/// The datadir of the bark wallet
-	#[arg(long, env = "BARKD_DATADIR", global = true, default_value_t = default_datadir())]
-	datadir: String,
+	///
+	/// Defaults to `BARK_DATADIR`, then to the deprecated `BARKD_DATADIR`,
+	/// then to `~/.bark`.
+	#[arg(long, global = true)]
+	datadir: Option<String>,
 
 	#[command(subcommand)]
 	command: Option<Command>,
@@ -388,7 +437,12 @@ fn wallet_create_request_to_create_opts(req: CreateWalletRequest) -> anyhow::Res
 async fn main() -> anyhow::Result<()>{
 	let cli = Cli::parse();
 
-	let datadir = PathBuf::from_str(&cli.datadir).unwrap();
+	let (datadir_str, datadir_source) = resolve_datadir(
+		cli.datadir.clone(),
+		non_empty_env(DATADIR_ENV),
+		non_empty_env(DEPRECATED_DATADIR_ENV),
+	)?;
+	let datadir = PathBuf::from_str(&datadir_str).unwrap();
 
 	let datadir_existed = datadir.exists();
 	std::fs::create_dir_all(&datadir)
@@ -401,6 +455,12 @@ async fn main() -> anyhow::Result<()>{
 
 	if datadir_existed {
 		fs_perms::warn_if_loose(&datadir, 0o700);
+	}
+
+	if datadir_source == DatadirSource::DeprecatedEnv {
+		warn!("{} is deprecated and will be removed in a future release, use {} instead",
+			DEPRECATED_DATADIR_ENV, DATADIR_ENV,
+		);
 	}
 
 	// Handle subcommands that don't start the daemon.
@@ -593,7 +653,7 @@ async fn main() -> anyhow::Result<()>{
 			ark_server: cli.ui_default_ark_server.clone(),
 			chain_source: cli.ui_default_chain_source.clone(),
 			network: cli.ui_default_network.clone(),
-			wallet_data_path: cli.datadir.clone(),
+			wallet_data_path: datadir_str.clone(),
 			datadir: datadir.clone(),
 		})
 	});
@@ -683,6 +743,29 @@ mod test {
 			.expect("--dangerously-allow-remote-no-auth should parse");
 		assert!(cli.auth_disabled(), "the dangerous flag must disable auth on its own");
 		assert!(cli.dangerously_allow_remote_no_auth, "the dangerous flag must permit remote binds");
+	}
+
+	#[test]
+	fn datadir_resolution_order() {
+		let s = |v: &str| Some(v.to_owned());
+
+		let (dir, source) = resolve_datadir(s("/flag"), s("/env"), s("/old")).unwrap();
+		assert_eq!((dir.as_str(), source), ("/flag", DatadirSource::Flag));
+
+		let (dir, source) = resolve_datadir(None, s("/env"), None).unwrap();
+		assert_eq!((dir.as_str(), source), ("/env", DatadirSource::Env));
+
+		let (dir, source) = resolve_datadir(None, s("/same"), s("/same")).unwrap();
+		assert_eq!((dir.as_str(), source), ("/same", DatadirSource::Env));
+
+		let (dir, source) = resolve_datadir(None, None, s("/old")).unwrap();
+		assert_eq!((dir.as_str(), source), ("/old", DatadirSource::DeprecatedEnv));
+
+		let (dir, source) = resolve_datadir(None, None, None).unwrap();
+		assert_eq!((dir, source), (default_datadir(), DatadirSource::Default));
+
+		let err = resolve_datadir(None, s("/env"), s("/old")).unwrap_err();
+		assert!(err.to_string().contains("name different datadirs"), "unexpected error: {}", err);
 	}
 
 	#[test]
