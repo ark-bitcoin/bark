@@ -72,17 +72,27 @@ fn uri_scheme(s: &str) -> Option<&str> {
 	(is_scheme && rest.starts_with('/')).then_some(scheme)
 }
 
+/// Whether `path` is a file. Only its absence counts as `false`: an error
+/// reading it, such as a directory the app may not traverse, is returned.
+fn is_existing_file(path: &Path) -> anyhow::Result<bool> {
+	match std::fs::metadata(path) {
+		Ok(m) => Ok(m.is_file()),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+		Err(e) => Err(e).with_context(|| format!("failed to inspect {}", path.display())),
+	}
+}
+
 /// The database file an open of `datadir` would use, if one exists.
-fn existing_db_path(datadir: &Path) -> Option<PathBuf> {
+fn existing_db_path(datadir: &Path) -> anyhow::Result<Option<PathBuf>> {
 	let db_path = datadir.join(DEFAULT_DB_FILE);
-	if db_path.is_file() {
-		return Some(db_path);
+	if is_existing_file(&db_path)? {
+		return Ok(Some(db_path));
 	}
 	let compat = datadir.join(LEGACY_DB_FILE);
-	if compat.is_file() {
-		return Some(compat);
+	if is_existing_file(&compat)? {
+		return Ok(Some(compat));
 	}
-	None
+	Ok(None)
 }
 
 /// Whether `datadir` holds an initialized bark wallet.
@@ -93,8 +103,9 @@ fn existing_db_path(datadir: &Path) -> Option<PathBuf> {
 /// migration runs and no file or directory is created. Returns `false` for a
 /// missing or empty directory and for a database that never got its wallet
 /// properties (for example after a crash during creation). Returns an error
-/// when a database exists but cannot be read, so a corrupt wallet is never
-/// mistaken for an absent one.
+/// when a database exists but cannot be read, or when the directory cannot be
+/// inspected, so a corrupt or unreachable wallet is never mistaken for an
+/// absent one.
 #[uniffi::export]
 pub fn wallet_exists(datadir: String) -> Result<bool, Error> {
 	Ok(read_datadir_info(datadir)?.is_some())
@@ -109,7 +120,7 @@ pub fn wallet_exists(datadir: String) -> Result<bool, Error> {
 #[uniffi::export]
 pub fn read_datadir_info(datadir: String) -> Result<Option<DatadirInfo>, Error> {
 	let datadir = resolve_datadir(&datadir)?;
-	let Some(db_path) = existing_db_path(&datadir) else {
+	let Some(db_path) = existing_db_path(&datadir)? else {
 		return Ok(None);
 	};
 	Ok(read_wallet_properties(&db_path)?)
@@ -235,6 +246,24 @@ mod tests {
 		let dir = tmp_datadir("empty");
 		assert!(!wallet_exists(dir.to_string_lossy().into_owned()).unwrap());
 		assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "probe created a file");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn an_unreadable_datadir_is_an_error_not_a_missing_wallet() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let dir = tmp_datadir("unreadable");
+		write_properties(&dir.join(DEFAULT_DB_FILE), "signet", "deadbeef");
+		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+		// Permissions do not stop root, which then just sees the wallet.
+		let enforced = std::fs::metadata(dir.join(DEFAULT_DB_FILE)).is_err();
+		let result = wallet_exists(dir.to_string_lossy().into_owned());
+		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+		if enforced {
+			assert!(result.is_err(), "an unreadable datadir was reported as {:?}", result);
+		}
 	}
 
 	#[test]
