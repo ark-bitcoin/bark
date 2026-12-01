@@ -11,6 +11,7 @@
 //! pattern-matches on progress and dispatches; persistence is the
 //! executor's job.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -507,13 +508,27 @@ async fn request_lightning_send_htlcs(
 ) -> Result<Htlcs, AdvanceError> {
 	let (mut srv, _) = wallet.require_server().await.retry()?;
 
+	let wallet_inputs = wallet.inner.db.get_wallet_vtxos(&send.input_vtxo_ids).await
+		.context("failed to load lightning-send input vtxos").retry()?;
+	let unregistered_ids = wallet_inputs.iter()
+		.filter(|v| !v.registered)
+		.map(|v| v.id())
+		.collect::<HashSet<_>>();
+
 	let full_inputs = wallet.inner.db.get_full_vtxos(&send.input_vtxo_ids).await
 		.context("failed to hydrate lightning-send input vtxos").retry()?;
 
-	// Ensure inputs are fully registered server-side before the cosign.
-	wallet.register_vtxo_transactions_with_server(&full_inputs).await
-		.context("failed to register lightning-send input vtxo transactions with server")
-		.retry()?;
+	// Ensure any unregistered inputs have their signed chain registered
+	// server-side before cosigning. Inputs already marked `registered`
+	// have had their chain asserted with the server, so we skip the
+	// extra RPC round trip.
+	if !unregistered_ids.is_empty() {
+		let unregistered_inputs = full_inputs.iter()
+			.filter(|v| unregistered_ids.contains(&v.id()));
+		wallet.register_vtxo_transactions_with_server(unregistered_inputs).await
+			.context("failed to register lightning-send input vtxo transactions with server")
+			.retry()?;
+	}
 
 	let mut input_keypairs = Vec::with_capacity(full_inputs.len());
 	for input in full_inputs.iter() {
