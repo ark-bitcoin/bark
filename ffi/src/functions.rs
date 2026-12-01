@@ -69,6 +69,7 @@ pub fn extract_tx_from_psbt(psbt_base64: String) -> Result<String, Error> {
 	use std::str::FromStr;
 
 	let psbt = Psbt::from_str(&psbt_base64).context("invalid PSBT")?;
+	crate::core::ensure_psbt_finalized(&psbt)?;
 
 	let tx = psbt.extract_tx().context("Failed to extract transaction")?;
 
@@ -120,5 +121,32 @@ mod tests {
 				.expect_err(&format!("{:?} decoded", input));
 			assert!(err.message().contains("invalid BOLT11 invoice"), "{}", err.message());
 		}
+	}
+
+	#[test]
+	fn extract_tx_refuses_an_unfinalized_psbt() {
+		use bitcoin::hashes::Hash;
+		use bitcoin::{absolute::LockTime, transaction::Version, Amount, OutPoint, Transaction, TxIn, TxOut};
+
+		let tx = Transaction {
+			version: Version::TWO,
+			lock_time: LockTime::ZERO,
+			input: vec![TxIn {
+				previous_output: OutPoint::new(bitcoin::Txid::all_zeros(), 0),
+				..Default::default()
+			}],
+			output: vec![TxOut { value: Amount::from_sat(1_000), script_pubkey: bitcoin::ScriptBuf::new() }],
+		};
+		let mut psbt = bitcoin::Psbt::from_unsigned_tx(tx).unwrap();
+		psbt.inputs[0].witness_utxo = Some(TxOut {
+			value: Amount::from_sat(2_000),
+			script_pubkey: bitcoin::ScriptBuf::new(),
+		});
+
+		let err = extract_tx_from_psbt(psbt.to_string()).expect_err("unfinalized PSBT extracted");
+		assert!(err.message().contains("not finalized"), "{}", err.message());
+
+		psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[[1u8; 64]]));
+		extract_tx_from_psbt(psbt.to_string()).unwrap();
 	}
 }
