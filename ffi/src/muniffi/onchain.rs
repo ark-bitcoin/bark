@@ -106,6 +106,7 @@ impl OnchainWallet {
 					Ok(OnchainBalance {
 						confirmed_sats: amount.to_sat(),
 						pending_sats: 0,
+						immature_sats: 0,
 						total_sats: amount.to_sat(),
 					})
 				})
