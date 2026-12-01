@@ -1626,6 +1626,67 @@ async fn bad_round_input() {
 }
 
 #[tokio::test]
+async fn delegated_round_refuses_invalid_attestation() {
+	let ctx = TestContext::new("server/delegated_round_refuses_invalid_attestation").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(10000000);
+	}).create().await;
+	let bark = ctx.bark("bark", &srv).funded(btc(1)).create().await;
+	bark.board_and_confirm_and_register(&ctx, btc(0.5)).await;
+	let wallet = bark.client().await;
+	let [vtxo] = wallet.spendable_vtxos().await.unwrap().try_into().unwrap();
+	let (_, vtxo_key) = wallet.pubkey_keypair(&vtxo.user_pubkey().unwrap()).await
+		.unwrap().unwrap();
+
+	let outputs = [VtxoRequest {
+		amount: vtxo.amount(),
+		policy: VtxoPolicy::new_pubkey(vtxo_key.public_key()),
+	}];
+	let request = |attestation: DelegatedRoundParticipationAttestation| {
+		protos::RoundParticipationRequest {
+			input_vtxos: vec![protos::InputVtxo {
+				vtxo_id: vtxo.id().to_bytes().to_vec(),
+				attestation: attestation.serialize(),
+			}],
+			vtxo_requests: outputs.iter().map(protos::VtxoRequest::from).collect(),
+			unblinded_mailbox_id: None,
+			scheduled_height: None,
+		}
+	};
+	let mut rpc = srv.get_public_rpc().await;
+
+	info!("attestation from a key that does not own the input");
+	let other_key = Keypair::new(&SECP, &mut thread_rng());
+	let err = rpc.submit_round_participation(request(
+		DelegatedRoundParticipationAttestation::new(vtxo.id(), &outputs, &other_key),
+	)).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
+	assert!(
+		err.message().contains(&format!("attestation for vtxo {} failed", vtxo.id())),
+		"[{}]: {}", err.code(), err.message(),
+	);
+
+	info!("attestation from the owner for other outputs");
+	let other_outputs = [VtxoRequest {
+		amount: vtxo.amount(),
+		policy: VtxoPolicy::new_pubkey(other_key.public_key()),
+	}];
+	let err = rpc.submit_round_participation(request(
+		DelegatedRoundParticipationAttestation::new(vtxo.id(), &other_outputs, &vtxo_key),
+	)).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
+	assert!(
+		err.message().contains(&format!("attestation for vtxo {} failed", vtxo.id())),
+		"[{}]: {}", err.code(), err.message(),
+	);
+
+	info!("attestation from the owner for these outputs");
+	rpc.submit_round_participation(request(
+		DelegatedRoundParticipationAttestation::new(vtxo.id(), &outputs, &vtxo_key),
+	)).await.unwrap();
+}
+
+#[tokio::test]
 async fn reject_dust_vtxo_request() {
 	require_bark_version!(> "0.5.0");
 
