@@ -703,6 +703,49 @@ async fn recovered_wallet_skips_exited_vtxo() {
 		"recovered wallet should mark the exited VTXO as such");
 }
 
+/// A recovered wallet tracks the exit of a unilaterally-exited VTXO.
+///
+/// Board a VTXO, exit it on-chain without a claim, then recover from the seed:
+/// the recovered wallet must hold a live exit for the VTXO, and the claim of
+/// this exit must raise its on-chain balance.
+#[tokio::test]
+async fn recovered_wallet_claims_exited_vtxo() {
+	// Same exit flow, and same version bound, as `recovered_wallet_skips_exited_vtxo`.
+	require_bark_version!(> "0.5.0");
+
+	let ctx = TestContext::new("barkd/recovered_wallet_claims_exited_vtxo").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let barkd = ctx.barkd("bark", &srv).boarded(sat(500_000)).expose_mnemonic().create().await;
+
+	let [vtxo] = barkd.vtxos(Some(true)).await.try_into().expect("should hold one VTXO");
+
+	barkd.exit_start_all().await;
+	ctx.fund_barkd(&barkd, sat(100_000)).await;
+	wait_for_exits_claimable(&ctx, &barkd).await;
+
+	let mnemonic = barkd.mnemonic().await;
+	let recovered = ctx.barkd("bark_recovered", &srv)
+		.mnemonic(mnemonic)
+		.create().await;
+	recovered.onchain_sync().await;
+	recovered.sync().await;
+
+	let exits = recovered.get_live_exit_status(None, None).await;
+	assert_eq!(exits.iter().map(|e| e.vtxo_id).collect::<Vec<_>>(), vec![vtxo.vtxo.id],
+		"recovered wallet should track the exit of the exited VTXO");
+
+	wait_for_exits_claimable(&ctx, &recovered).await;
+	let before = recovered.onchain_balance().await;
+	let addr = recovered.onchain_address().await;
+	recovered.exit_claim_all(&addr.to_string()).await;
+	ctx.generate_blocks(1).await;
+	recovered.onchain_sync().await;
+
+	let after = recovered.onchain_balance().await;
+	assert!(after > before,
+		"the claim should raise the on-chain balance: {} before, {} after", before, after);
+}
+
 /// Recovery of a wallet holding VTXOs of multiple origins at once.
 ///
 /// Build a wallet that simultaneously holds a board VTXO, a round-output VTXO
