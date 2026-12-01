@@ -2315,7 +2315,7 @@ impl From<ImportVtxoArgs> for bark::ImportVtxoArgs {
 /// what was decided about it.
 ///
 /// `skipped` vs `failed` is the load-bearing distinction: a `skipped` VTXO was
-/// decided not to be spendable (spent, exited, or reported non-spendable),
+/// decided not to be spendable (spent, invalid, or reported non-spendable),
 /// while a `failed` one could not be decided because of an error, so its funds
 /// may still be missing. `failed` is retried by every sync while a seed
 /// recovery is in progress, and via `recover_vtxos`; an `abandoned` one was
@@ -2331,8 +2331,8 @@ impl From<ImportVtxoArgs> for bark::ImportVtxoArgs {
 pub struct RecoveryReport {
 	/// Spendable VTXOs that were successfully re-imported.
 	pub recovered: RecoveryBucket,
-	/// Deliberately left out: spent into a newer recovered VTXO, exited
-	/// on-chain, or reported non-spendable by the server.
+	/// Deliberately left out: reported spent or still in-flight by the server,
+	/// or invalid. A VTXO that was exited on-chain goes in `exited`.
 	pub skipped: RecoveryBucket,
 	/// No matching key could be derived within the gap limit (the configured
 	/// run of consecutive unused key indices, 250 by default). For a mailbox scan these are most likely this wallet's
