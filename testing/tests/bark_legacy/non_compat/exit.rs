@@ -362,6 +362,17 @@ async fn exit_vtxo() {
 	// We stop the server
 	srv.stop().await.unwrap();
 
+	// An unknown VTXO fails the command before any exit starts
+	let unknown = "0000000000000000000000000000000000000000000000000000000000000000:0";
+	let err = bark.try_run([
+		"exit", "start", "--vtxo", &vtxo.id.to_string(), "--vtxo", unknown, "--vtxo", unknown,
+	]).await.expect_err("starting an exit for an unknown vtxo must fail");
+	assert!(
+		err.to_string().contains(&format!("{}: not found in the wallet", unknown)),
+		"unexpected error: {:#}", err,
+	);
+	assert!(bark.list_exits_no_sync().await.is_empty(), "no exit should have started");
+
 	// Make bark exit and check the balance
 	bark.start_exit_vtxos([vtxo.id]).await;
 	complete_exit(&ctx, &bark).await;
@@ -369,6 +380,9 @@ async fn exit_vtxo() {
 	bark.claim_all_exits(bark.get_onchain_address().await).await;
 	ctx.generate_blocks(1).await;
 	assert_eq!(bark.onchain_balance().await, sat(995_403));
+
+	// Starting an exit for an exited VTXO again is not an error
+	bark.start_exit_vtxos([vtxo.id]).await;
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use log::{warn, info};
 
 use ark::VtxoId;
 use bark::Wallet;
-use bark::vtxo::{FilterVtxos, VtxoFilter};
+use bark::vtxo::{FilterVtxos, VtxoFilter, VtxoState};
 use bark_json::cli::{ExitProgressStatus, ExitTransactionStatus};
 use bitcoin_ext::FeeRateExt;
 
@@ -244,7 +244,7 @@ pub async fn start_exit(
 	if args.all {
 		wallet.exit_mgr().start_exit_for_entire_wallet().await
 	} else {
-		let filter = VtxoFilter::new(wallet).include_many(args.vtxos);
+		let filter = VtxoFilter::new(wallet).include_many(args.vtxos.iter().copied());
 
 		let spendable = wallet.spendable_vtxos_with(&filter).await
 			.context("Error parsing vtxos")?;
@@ -257,8 +257,53 @@ pub async fn start_exit(
 		let vtxos = spendable.into_iter().chain(inround)
 			.map(|v| v.vtxo).collect::<Vec<_>>();
 
+		let exitable = vtxos.iter().map(|v| v.id()).collect::<HashSet<_>>();
+		check_exitable(wallet, &args.vtxos, &exitable).await?;
+
 		wallet.exit_mgr().start_exit_for_vtxos(&vtxos).await
 	}
+}
+
+/// Fails if any of the `requested` VTXOs is missing from `exitable`, naming
+/// each such VTXO and why it cannot be exited. A VTXO that has already exited
+/// only produces a warning.
+async fn check_exitable(
+	wallet: &Wallet,
+	requested: &[VtxoId],
+	exitable: &HashSet<VtxoId>,
+) -> anyhow::Result<()> {
+	let mut seen = HashSet::new();
+	let skipped = requested.iter()
+		.filter(|id| !exitable.contains(id) && seen.insert(**id))
+		.collect::<Vec<_>>();
+	if skipped.is_empty() {
+		return Ok(());
+	}
+
+	let states = wallet.all_vtxos().await?.into_iter()
+		.map(|v| (v.id(), v.state))
+		.collect::<HashMap<_, _>>();
+
+	let mut errors = Vec::new();
+	for id in skipped {
+		match states.get(id) {
+			None => errors.push(format!("{}: not found in the wallet", id)),
+			Some(VtxoState::Exited) => warn!("VTXO {} has already exited", id),
+			Some(VtxoState::Spent) => errors.push(format!("{}: already spent", id)),
+			Some(VtxoState::Locked { .. }) => {
+				errors.push(format!("{}: locked by another operation", id))
+			},
+			// Only reachable if the VTXO was unlocked after `exitable` was built.
+			Some(VtxoState::Spendable) => {
+				errors.push(format!("{}: became spendable while the command ran. Run the command again", id))
+			},
+		}
+	}
+
+	if !errors.is_empty() {
+		bail!("Cannot exit these VTXOs, so the command started no exit:\n{}", errors.join("\n"));
+	}
+	Ok(())
 }
 
 pub async fn progress_exit(
