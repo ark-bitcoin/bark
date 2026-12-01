@@ -37,12 +37,14 @@ pub struct NotificationHolder {
 	wait_in_progress: AtomicBool,
 }
 
-/// RAII guard that clears `wait_in_progress` on drop, including on panic.
-struct WaitGuard<'a>(&'a AtomicBool);
+/// Ends a wait when dropped, also when the wait future is dropped or panics:
+/// clears its cancel sender, then releases `wait_in_progress`.
+struct WaitGuard<'a>(&'a NotificationHolder);
 
 impl Drop for WaitGuard<'_> {
 	fn drop(&mut self) {
-		self.0.store(false, Ordering::Release);
+		*self.0.cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+		self.0.wait_in_progress.store(false, Ordering::Release);
 	}
 }
 
@@ -53,6 +55,12 @@ impl NotificationHolder {
 			cancel: Mutex::new(None),
 			wait_in_progress: AtomicBool::new(false),
 		})
+	}
+
+	/// Whether a wait has registered its cancel sender.
+	#[cfg(test)]
+	pub(crate) fn has_pending_wait(&self) -> bool {
+		self.cancel.lock().unwrap().is_some()
 	}
 }
 
@@ -82,8 +90,8 @@ impl NotificationHolder {
 			return Err("next_notification() called concurrently on the same holder".into());
 		}
 
-		// RAII guard resets wait_in_progress on exit, even on panic.
-		let _guard = WaitGuard(&self.wait_in_progress);
+		// Clears the cancel slot and resets wait_in_progress on every exit.
+		let _guard = WaitGuard(&self);
 
 		// Create a fresh one-shot cancel channel for this specific wait cycle.
 		// Once consumed — either by cancellation or by next_notification
@@ -109,10 +117,6 @@ impl NotificationHolder {
 				_ = rx => None,
 			}
 		};
-
-		// Clear the cancel slot. Safe: wait_in_progress ensures we are the
-		// sole active waiter, so no concurrent call can own this slot.
-		*self.cancel.lock().unwrap() = None;
 
 		Ok(result)
 	}

@@ -2907,6 +2907,40 @@ mod tests {
 		}
 	}
 
+	/// Wait until `holder` has a wait registered, which cancel then ends.
+	#[cfg(feature = "uniffi")]
+	async fn spawn_registered_wait(
+		holder: &std::sync::Arc<crate::core::notification::NotificationHolder>,
+	) -> tokio::task::JoinHandle<Result<Option<types::WalletNotification>, Error>> {
+		let wait = tokio::spawn(holder.clone().next_notification());
+		while !holder.has_pending_wait() {
+			tokio::task::yield_now().await;
+		}
+		wait
+	}
+
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn a_dropped_notification_wait_leaves_the_holder_usable() {
+		use crate::core::notification::NotificationHolder;
+		use std::time::Duration;
+
+		let w = OfflineWallet::open("dropped-wait").await;
+		let holder = NotificationHolder::new(w.wallet.inner());
+
+		// Times out with nothing to receive, which drops the pending wait.
+		let dropped = tokio::time::timeout(
+			Duration::from_millis(20),
+			holder.clone().next_notification(),
+		).await;
+		assert!(dropped.is_err(), "a notification arrived on an idle wallet");
+		assert!(!holder.has_pending_wait());
+
+		let wait = spawn_registered_wait(&holder).await;
+		holder.cancel_next_notification_wait();
+		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
+	}
+
 	/// The FFI `Wallet::open` takes a `file://` URI, as Expo's
 	/// `Directory.uri` hands out, and lands on the same wallet as the plain
 	/// path: same database, same lock.
