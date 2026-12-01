@@ -260,8 +260,8 @@ pub mod scripts {
 	/// Contract that requires revealing the preimage to the given hash
 	/// and a signature using the given (aggregate) pubkey
 	///
-	/// The expected spending script witness is the preimage followed by
-	/// the signature.
+	/// The expected spending script witness is the signature followed by
+	/// the preimage.
 	pub fn hash_and_sign(hash: sha256::Hash, pubkey: XOnlyPublicKey) -> ScriptBuf {
 		let hash_160 = ripemd160::Hash::hash(&hash[..]);
 
@@ -280,8 +280,8 @@ pub mod scripts {
 	/// Contract that requires revealing the preimage to the given hash
 	/// and a signature using the given (aggregate) pubkey
 	///
-	/// The expected spending script witness is the preimage followed by
-	/// the signature.
+	/// The expected spending script witness is the signature followed by
+	/// the preimage.
 	pub fn hash_and_sign_v0(hash: sha256::Hash, pubkey: XOnlyPublicKey) -> ScriptBuf {
 		let hash_160 = ripemd160::Hash::hash(&hash[..]);
 
