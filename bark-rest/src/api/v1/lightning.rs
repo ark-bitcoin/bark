@@ -218,8 +218,7 @@ pub async fn get_send_status(
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Returns the statuses of all pending Lightning receives, ordered from oldest \
-		to newest. A receive is pending until its `finished_at` timestamp is set, indicating \
-		it has settled or been canceled.",
+		to newest. A receive is pending until it has settled or been canceled.",
 	tag = "lightning"
 )]
 #[debug_handler]
@@ -253,8 +252,9 @@ pub async fn list_receive_statuses(
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Cancels a pending Lightning receive identified by its payment hash or \
-		invoice string. The server will refuse cancellation if HTLC-recv VTXOs have already \
-		been granted. Bark also prevents cancellation when the preimage has been revealed.",
+		invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been \
+		granted or when the preimage has been revealed. The cancellation is local: the Ark \
+		server no longer cancels a hold invoice on request, so the invoice expires on its own.",
 	tag = "lightning"
 )]
 #[debug_handler]

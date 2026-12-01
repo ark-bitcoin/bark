@@ -1595,7 +1595,7 @@
           "lightning"
         ],
         "summary": "List all pending receive statuses",
-        "description": "Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until its `finished_at` timestamp is set, indicating it has settled or been canceled.",
+        "description": "Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until it has settled or been canceled.",
         "operationId": "list_receive_statuses",
         "responses": {
           "200": {
@@ -1797,7 +1797,7 @@
           "lightning"
         ],
         "summary": "Cancel a pending receive",
-        "description": "Cancels a pending Lightning receive identified by its payment hash or invoice string. The server will refuse cancellation if HTLC-recv VTXOs have already been granted. Bark also prevents cancellation when the preimage has been revealed.",
+        "description": "Cancels a pending Lightning receive identified by its payment hash or invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been granted or when the preimage has been revealed. The cancellation is local: the Ark server no longer cancels a hold invoice on request, so the invoice expires on its own.",
         "operationId": "cancel_receive",
         "parameters": [
           {
@@ -5910,12 +5910,12 @@
               "null"
             ],
             "format": "int32",
-            "description": "Block height at which all exit outputs will be spendable",
+            "description": "Highest claimable block height among the exits with every transaction confirmed",
             "minimum": 0
           },
           "done": {
             "type": "boolean",
-            "description": "Whether all transactions have been confirmed"
+            "description": "Whether no exit is still in the `start`, `processing`, or `awaiting-delta` state"
           },
           "error": {
             "oneOf": [

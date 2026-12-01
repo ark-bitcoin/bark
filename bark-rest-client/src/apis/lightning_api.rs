@@ -86,7 +86,7 @@ pub enum PayError {
 }
 
 
-/// Cancels a pending Lightning receive identified by its payment hash or invoice string. The server will refuse cancellation if HTLC-recv VTXOs have already been granted. Bark also prevents cancellation when the preimage has been revealed.
+/// Cancels a pending Lightning receive identified by its payment hash or invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been granted or when the preimage has been revealed. The cancellation is local: the Ark server no longer cancels a hold invoice on request, so the invoice expires on its own.
 pub async fn cancel_receive(configuration: &configuration::Configuration, identifier: &str) -> Result<(), Error<CancelReceiveError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_identifier = identifier;
@@ -277,7 +277,7 @@ pub async fn get_send_status(configuration: &configuration::Configuration, ident
     }
 }
 
-/// Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until its `finished_at` timestamp is set, indicating it has settled or been canceled.
+/// Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until it has settled or been canceled.
 pub async fn list_receive_statuses(configuration: &configuration::Configuration, ) -> Result<Vec<models::LightningReceiveInfo>, Error<ListReceiveStatusesError>> {
 
     let uri_str = format!("{}/api/v1/lightning/receives", configuration.base_path);
