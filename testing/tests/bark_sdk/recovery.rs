@@ -13,6 +13,7 @@ use bark::vtxo::VtxoState;
 use server_rpc::protos;
 
 use ark_testing::{sat, TestContext};
+use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use ark_testing::util::action_drive_factor;
 
@@ -683,4 +684,32 @@ async fn recovery_gives_up_on_a_vtxo_without_a_usable_status() {
 	assert_eq!(report.recovered().len(), 1, "the abandoned vtxo must be recovered: {:?}", report);
 	let vtxos = recovered.spendable_vtxos().await.expect("list spendable vtxos");
 	assert_eq!(vtxos.len(), 1, "the abandoned vtxo must be spendable again");
+}
+
+/// A wallet recovered from the seed of a wallet lost after it registered a board
+/// gets the board vtxo once the server trusts the board.
+#[tokio::test]
+async fn recovered_wallet_gets_a_board_registered_before_recovery() {
+	let ctx = TestContext::new("bark_sdk/recovered_wallet_gets_a_board_registered_before_recovery").await;
+	let srv = ctx.captaind("server").create().await;
+
+	let lost = ctx.bark_sdk("lost", &srv)
+		.cfg(|c| c.daemon_manual_sync = true)
+		.funded(sat(500_000))
+		.create().await;
+	let pending = lost.board_amount(sat(100_000)).await.expect("board");
+	let vtxo_id = pending.vtxos[0];
+	drop(lost);
+
+	let recovered = ctx.bark_sdk("recovered", &srv)
+		.mnemonic(read_mnemonic(&ctx, "lost").await)
+		.cfg(|c| c.daemon_manual_sync = true)
+		.create().await;
+	sync_until_recovered(&recovered).await;
+
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	recovered.sync().await;
+
+	let vtxo = recovered.get_vtxo_by_id(vtxo_id).await.expect("recovered board vtxo");
+	assert_eq!(vtxo.state, VtxoState::Spendable);
 }

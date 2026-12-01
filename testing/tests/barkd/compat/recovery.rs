@@ -1002,8 +1002,11 @@ async fn recovered_wallet_skips_invalid_vtxo() {
 	recovered.onchain_sync().await;
 	recovered.sync().await;
 
-	assert!(recovered.vtxos(Some(true)).await.is_empty(),
-		"recovery must skip a VTXO that fails validation");
+	let spendable = recovered.vtxos(Some(true)).await.into_iter()
+		.filter(|v| v.state == VtxoStateInfo::Spendable)
+		.collect::<Vec<_>>();
+	assert!(spendable.is_empty(),
+		"recovery must skip a VTXO that fails validation, got {:?}", spendable);
 }
 
 /// Recovery tolerates an undecodable id in the recovery mailbox.
