@@ -82,6 +82,38 @@ pub struct Config {
 	/// used verbatim.  Leave unset to impose no ceiling.
 	#[serde(default, with = "crate::utils::serde::fee_rate::opt")]
 	pub max_fee_rate: Option<FeeRate>,
+	/// The bitcoind `estimatesmartfee` mode used for every target.
+	///
+	/// The default is not written out, so that older servers can load the config.
+	#[serde(default, skip_serializing_if = "EstimateMode::is_default")]
+	pub estimate_mode: EstimateMode,
+}
+
+/// The `estimatesmartfee` estimate mode.
+///
+/// A conservative estimate reacts more slowly to a dropping fee rate, so it is
+/// higher but less likely to leave a transaction unconfirmed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EstimateMode {
+	#[default]
+	Economical,
+	Conservative,
+}
+
+impl EstimateMode {
+	fn is_default(&self) -> bool {
+		*self == EstimateMode::default()
+	}
+}
+
+impl From<EstimateMode> for rpc::json::EstimateMode {
+	fn from(mode: EstimateMode) -> Self {
+		match mode {
+			EstimateMode::Economical => rpc::json::EstimateMode::Economical,
+			EstimateMode::Conservative => rpc::json::EstimateMode::Conservative,
+		}
+	}
 }
 
 impl Config {
@@ -294,12 +326,13 @@ impl Process {
 	}
 
 	async fn fetch_fee_rates(&self) -> anyhow::Result<OnchainFeeRates> {
+		let mode = rpc::json::EstimateMode::from(self.config.estimate_mode);
 		let get_fee_rate = async |target: u16| -> anyhow::Result<FeeRate> {
 			let fee: rpc::json::EstimateSmartFeeResult = self.bitcoind.call_raw(
 				"estimatesmartfee",
 				&[
 					target.into(),
-					bcd::json_arg(rpc::json::EstimateMode::Economical)?,
+					bcd::json_arg(mode)?,
 				],
 			).await?;
 			if let Some(fee_rate) = fee.fee_rate {
@@ -359,6 +392,25 @@ mod test {
 			Duration::from_secs(3600),
 			None,
 		)
+	}
+
+	#[test]
+	fn default_estimate_mode_is_not_serialized() {
+		let mut cfg = Config {
+			update_interval: Duration::from_secs(60),
+			history_duration: Duration::from_secs(3600),
+			fallback_fee_rate_fast: rate(25),
+			fallback_fee_rate_regular: rate(10),
+			fallback_fee_rate_slow: rate(4),
+			max_fee_rate: None,
+			estimate_mode: EstimateMode::Economical,
+		};
+		assert!(!toml::to_string(&cfg).unwrap().contains("estimate_mode"));
+
+		cfg.estimate_mode = EstimateMode::Conservative;
+		let s = toml::to_string(&cfg).unwrap();
+		assert!(s.contains("estimate_mode = \"conservative\""));
+		assert_eq!(toml::from_str::<Config>(&s).unwrap().estimate_mode, EstimateMode::Conservative);
 	}
 
 	#[test]

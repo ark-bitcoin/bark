@@ -369,6 +369,9 @@ fallback_fee_rate_slow = "4sat/vb"
 # Accepts the same units as the fallback rates (e.g. "1000sat/vb").
 # Unset by default (no ceiling).
 # max_fee_rate = "1000sat/vb"
+# Fee estimate mode for bitcoind, "economical" or "conservative". A
+# conservative estimate is higher but drops more slowly with the mempool.
+estimate_mode = "economical"
 
 
 ##################
