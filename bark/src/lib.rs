@@ -2322,8 +2322,8 @@ impl Wallet {
 
 	/// Progress unilateral exits
 	///
-	/// This risks spending users' funds because refreshing may cost fees and any
-	/// pending exits will be progressed.
+	/// This risks spending users' funds because progressing pending exits pays
+	/// onchain fees for their CPFP transactions.
 	pub async fn progress_exits(&self) -> anyhow::Result<()> {
 		self.exit_mgr().progress_exits_with_cpfp(&self, None).await?;
 		Ok(())
