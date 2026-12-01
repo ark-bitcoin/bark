@@ -17,20 +17,22 @@
 //! let methods = ["pay_invoice".to_string()].into_iter().collect();
 //!
 //! // The URI goes to the app; only the connection is kept.
-//! let (connection, _uri) = Connection::generate("my app".into(), relays, methods, now);
+//! let (connection, uri) = Connection::generate("my app".into(), relays, methods, now);
 //! let client = connection.client_pubkey.clone();
+//! // Requests arrive addressed to the service key the URI names.
+//! let service = uri.public_key;
 //!
 //! let mut store = ConnectionStore::new();
 //! store.insert(connection);
 //!
-//! store.authorise(&client, &Method::PayInvoice).unwrap();
+//! store.authorise(&client, &service, &Method::PayInvoice).unwrap();
 //! // A method that was not granted is refused outright.
-//! assert!(store.authorise(&client, &Method::GetBalance).is_err());
+//! assert!(store.authorise(&client, &service, &Method::GetBalance).is_err());
 //! ```
 
 use std::collections::{HashMap, HashSet};
 
-use nostr::key::Keys;
+use nostr::key::{Keys, PublicKey};
 use nostr::nips::nip47::{ErrorCode, Method, NIP47Error, NostrWalletConnectUri};
 use nostr::types::RelayUrl;
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,13 @@ impl Connection {
 		Ok(Keys::parse(&self.service_secret)?)
 	}
 
+	/// Whether this connection is served on `service_pubkey`.
+	///
+	/// A connection whose service key cannot be parsed is served nowhere.
+	pub fn is_served_on(&self, service_pubkey: &PublicKey) -> bool {
+		self.service_keys().is_ok_and(|keys| keys.public_key() == *service_pubkey)
+	}
+
 	/// Whether this connection may call `method`.
 	pub fn allows(&self, method: &Method) -> bool {
 		self.allowed_methods.contains(&method_name(method))
@@ -109,6 +118,8 @@ impl Connection {
 /// Why a request was refused before it reached the wallet.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
+	/// Also returned for a known client on another connection's service key,
+	/// so that the two cannot be told apart.
 	#[error("no connection is registered for this public key")]
 	UnknownConnection,
 	#[error("this connection is not allowed to call {method}")]
@@ -180,9 +191,22 @@ impl ConnectionStore {
 		self.relays = relays;
 	}
 
-	/// Check that `client_pubkey` may call `method`.
-	pub fn authorise(&self, client_pubkey: &str, method: &Method) -> Result<(), AuthError> {
-		let connection = self.get(client_pubkey).ok_or(AuthError::UnknownConnection)?;
+	/// Check that `client_pubkey` may call `method` on `service_pubkey`, the
+	/// service key the request was addressed to.
+	///
+	/// A client is only known on its own connection's service key. On any
+	/// other service key it is refused exactly like a client this wallet has
+	/// never seen, and before its methods are checked, so that the answer does
+	/// not reveal that both connections belong to the same wallet.
+	pub fn authorise(
+		&self,
+		client_pubkey: &str,
+		service_pubkey: &PublicKey,
+		method: &Method,
+	) -> Result<(), AuthError> {
+		let connection = self.get(client_pubkey)
+			.filter(|c| c.is_served_on(service_pubkey))
+			.ok_or(AuthError::UnknownConnection)?;
 
 		if !connection.allows(method) {
 			return Err(AuthError::MethodNotAllowed { method: method_name(method) });
@@ -197,11 +221,12 @@ impl ConnectionStore {
 mod test {
 	use super::*;
 
-	fn connection() -> Connection {
+	/// A connection for client "client", served on `service`.
+	fn connection(service: &Keys) -> Connection {
 		Connection {
 			name: "test app".into(),
 			client_pubkey: "client".into(),
-			service_secret: "secret".into(),
+			service_secret: service.secret_key().to_secret_hex(),
 			allowed_methods: [
 				method_name(&Method::GetBalance),
 				method_name(&Method::PayInvoice),
@@ -213,8 +238,9 @@ mod test {
 	#[test]
 	fn unknown_connections_are_refused() {
 		let store = ConnectionStore::new();
+		let service = Keys::generate().public_key();
 		assert_eq!(
-			store.authorise("nobody", &Method::GetBalance),
+			store.authorise("nobody", &service, &Method::GetBalance),
 			Err(AuthError::UnknownConnection),
 		);
 	}
@@ -223,27 +249,46 @@ mod test {
 	/// not granted it, which is what makes a read-only connection read-only.
 	#[test]
 	fn methods_outside_the_allowlist_are_refused() {
+		let service = Keys::generate();
 		let mut store = ConnectionStore::new();
-		store.insert(connection());
+		store.insert(connection(&service));
 
-		store.authorise("client", &Method::GetBalance).unwrap();
+		store.authorise("client", &service.public_key(), &Method::GetBalance).unwrap();
 		assert_eq!(
-			store.authorise("client", &Method::MakeInvoice),
+			store.authorise("client", &service.public_key(), &Method::MakeInvoice),
 			Err(AuthError::MethodNotAllowed { method: "make_invoice".into() }),
 		);
+	}
+
+	/// On a service key other than its own, a client is refused like a client
+	/// nobody registered, whether or not it was granted the method.
+	#[test]
+	fn a_client_is_unknown_on_another_service_key() {
+		let service = Keys::generate();
+		let other_service = Keys::generate().public_key();
+		let mut store = ConnectionStore::new();
+		store.insert(connection(&service));
+
+		for method in [Method::GetBalance, Method::MakeInvoice] {
+			assert_eq!(
+				store.authorise("client", &other_service, &method),
+				Err(AuthError::UnknownConnection),
+			);
+		}
 	}
 
 	/// Revoking a connection has to take effect immediately, since it is the
 	/// only way to stop an app that is misbehaving.
 	#[test]
 	fn removing_a_connection_revokes_access() {
+		let service = Keys::generate();
 		let mut store = ConnectionStore::new();
-		store.insert(connection());
-		store.authorise("client", &Method::GetBalance).unwrap();
+		store.insert(connection(&service));
+		store.authorise("client", &service.public_key(), &Method::GetBalance).unwrap();
 
 		store.remove("client").unwrap();
 		assert_eq!(
-			store.authorise("client", &Method::GetBalance),
+			store.authorise("client", &service.public_key(), &Method::GetBalance),
 			Err(AuthError::UnknownConnection),
 		);
 	}

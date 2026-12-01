@@ -355,10 +355,11 @@ impl RequestHandler for WalletHandler {
 	fn handle(
 		&self,
 		client: PublicKey,
+		service: PublicKey,
 		request: Request,
 	) -> HandlerFuture<'_> {
 		Box::pin(async move {
-			self.connections.read().authorise(&client.to_hex(), &request.method)?;
+			self.connections.read().authorise(&client.to_hex(), &service, &request.method)?;
 
 			match request.params {
 				RequestParams::GetBalance => self.get_balance().await,
