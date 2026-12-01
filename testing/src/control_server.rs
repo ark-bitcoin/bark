@@ -1,5 +1,6 @@
 
 use std::sync::Arc;
+use anyhow::Context;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -134,9 +135,9 @@ async fn esplora(
 	};
 	let body_str = std::str::from_utf8(&body).unwrap_or("");
 	match esplora_proxy(&target, method.as_str(), body_str).await {
-		Ok((ct, body)) => match HeaderValue::from_str(&ct) {
-			Ok(ct) => ([(header::CONTENT_TYPE, ct)], body).into_response(),
-			Err(_) => body.into_response(),
+		Ok((status, ct, body)) => match HeaderValue::from_str(&ct) {
+			Ok(ct) => (status, [(header::CONTENT_TYPE, ct)], body).into_response(),
+			Err(_) => (status, body).into_response(),
 		},
 		Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
 	}
@@ -174,10 +175,14 @@ async fn get_new_address(State(state): State<AppState>) -> String {
 }
 
 /// Forward an HTTP request to a local esplora URL.
-/// Returns (content_type, raw body bytes). Uses bytes instead of
+/// Returns (status, content_type, raw body bytes). Uses bytes instead of
 /// String because some esplora endpoints (e.g. /tx/<txid>/raw)
 /// return binary data.
-async fn esplora_proxy(url: &str, method: &str, body: &str) -> anyhow::Result<(String, Vec<u8>)> {
+async fn esplora_proxy(
+	url: &str,
+	method: &str,
+	body: &str,
+) -> anyhow::Result<(StatusCode, String, Vec<u8>)> {
 	let rest = url.strip_prefix("http://").unwrap_or(url);
 	let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
 	let path = format!("/{}", path);
@@ -196,11 +201,16 @@ async fn esplora_proxy(url: &str, method: &str, body: &str) -> anyhow::Result<(S
 	let hdrs = String::from_utf8_lossy(&resp[..split]);
 	let body = resp[split + 4..].to_vec();
 
+	let status = hdrs.lines().next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|s| StatusCode::from_bytes(s.as_bytes()).ok())
+		.context("invalid status line from esplora")?;
+
 	let ct = hdrs.lines()
 		.find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
 		.and_then(|l| l.split_once(':'))
 		.map(|(_, v)| v.trim().to_string())
 		.unwrap_or_else(|| "application/octet-stream".into());
 
-	Ok((ct, body))
+	Ok((status, ct, body))
 }
