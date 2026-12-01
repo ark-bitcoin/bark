@@ -31,7 +31,7 @@ use bark::movement::{
 use bark::movement::update::MovementUpdate;
 use bark::persist::BarkPersister;
 use bark::persist::models::{
-	PaidInvoice, StoredExit, StoredRoundState, Unlocked, RoundStateId, SerdeRoundState,
+	PaidInvoice, StoredBoard, StoredExit, StoredRoundState, Unlocked, RoundStateId, SerdeRoundState,
 };
 use bark::round::RoundState;
 use bark::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind};
@@ -172,6 +172,14 @@ impl BarkPersister for Dummy {
 		_id: &WalletActionId,
 	) -> anyhow::Result<()> {
 		Ok(())
+	}
+
+	async fn store_board(&self, _board: &StoredBoard) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_board(&self, _action_id: &WalletActionId) -> anyhow::Result<Option<StoredBoard>> {
+		Ok(None)
 	}
 
 	async fn record_paid_invoice(

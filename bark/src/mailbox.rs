@@ -29,6 +29,7 @@ use server_rpc::protos::mailbox_server::MailboxMessage;
 use crate::{Wallet, WalletInner, SUBSCRIBE_REQUEST_TIMEOUT};
 use crate::actions::DriveMode;
 use crate::actions::arkoor_receive::ArkoorReceive;
+use crate::actions::board::Board;
 use crate::actions::lightning::pay::{ln_pay_action_id, LightningSend, Progress};
 use crate::utils::ReconnectBackoff;
 
@@ -377,6 +378,12 @@ impl Wallet {
 				trace!("Received recovery VTXO IDs, ignoring");
 				true
 			}
+			Some(Message::BoardVtxoCreated(msg)) => {
+				if let Err(e) = self.handle_board_vtxo_created(msg).await {
+					error!("Error handling board vtxo created notification: {:#}", e);
+				}
+				true
+			}
 			Some(Message::LightningSendFinished(msg)) => {
 				if let Err(e) = self.handle_lightning_send_finished(msg).await {
 					error!("Error handling lightning send finished notification: {:#}", e);
@@ -519,6 +526,25 @@ impl Wallet {
 		}
 
 		Ok(())
+	}
+
+	/// Handle a board vtxo created notification from the mailbox.
+	///
+	/// The server created the vtxo of one of our boards, so we drive the
+	/// board to completion. Sync does the same for a missed notification.
+	async fn handle_board_vtxo_created(
+		&self,
+		msg: protos::mailbox_server::BoardVtxoCreatedMessage,
+	) -> anyhow::Result<()> {
+		let vtxo_id = VtxoId::from_slice(&msg.vtxo_id)
+			.context("invalid vtxo id in board vtxo created notification")?;
+		let board = self.boards_in_progress().await?.into_iter()
+			.find(|b| b.vtxo_id == vtxo_id);
+		let Some(board) = board else {
+			debug!("Board vtxo created notification for {} without a board in progress", vtxo_id);
+			return Ok(());
+		};
+		self.drive_action::<Board>(&board.id(), DriveMode::UntilParkOrDone).await
 	}
 
 	/// Handle a lightning send finished notification from the mailbox.

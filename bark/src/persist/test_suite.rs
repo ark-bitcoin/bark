@@ -11,7 +11,7 @@ use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use bitcoin::{Amount, Network, ScriptBuf, Transaction};
 use bitcoin::hashes::Hash;
 
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::{BlockDelta, BlockHeight, BlockRef};
 use lightning_invoice::Bolt11Invoice;
 
 use ark::lightning::{Invoice, PaymentHash, Preimage};
@@ -28,7 +28,7 @@ use crate::movement::{
 	Movement, MovementDestination, MovementId, MovementStatus, MovementSubsystem, PaymentMethod,
 };
 use crate::movement::update::MovementUpdate;
-use crate::persist::models::{SerdeRoundState, StoredExit, StoredRoundState, Unlocked};
+use crate::persist::models::{SerdeRoundState, StoredBoard, StoredExit, StoredRoundState, Unlocked};
 use crate::lock_manager::LockManager;
 use crate::lock_manager::memory::MemoryLockManager;
 use crate::round::{RoundFlowState, RoundParticipation, RoundState};
@@ -98,6 +98,9 @@ macro_rules! bark_persister_tests {
 			test_wallet_action_checkpoint_get_all,
 			test_wallet_action_checkpoint_remove,
 			test_wallet_action_checkpoint_remove_missing_is_noop,
+			test_board_store_and_get,
+			test_board_store_is_idempotent,
+			test_board_get_missing,
 			test_paid_invoice_record_and_get,
 			test_paid_invoice_record_is_idempotent,
 			test_paid_invoice_get_missing,
@@ -907,6 +910,53 @@ pub async fn test_wallet_action_checkpoint_remove_missing_is_noop(db: &impl Bark
 	let id = "never-existed".to_string();
 	db.remove_wallet_action_checkpoint(&id).await
 		.expect("remove of missing id should not error");
+}
+
+fn test_board(action_id: &str, movement_id: MovementId) -> StoredBoard {
+	let secp = Secp256k1::new();
+	let key = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[0x11; 32]).unwrap());
+	let funding_tx = Transaction {
+		output: vec![bitcoin::TxOut { value: Amount::from_sat(10_000), script_pubkey: ScriptBuf::new() }],
+		..empty_tx()
+	};
+	StoredBoard {
+		action_id: action_id.to_string(),
+		funding_psbt: bitcoin::Psbt::from_unsigned_tx(funding_tx).unwrap(),
+		movement_id,
+		user_pubkey: key.public_key(),
+		server_pubkey: key.public_key(),
+		ephemeral_server_pubkey: key.public_key(),
+		expiry_height: BlockHeight::new(500),
+		exit_delta: BlockDelta::new(12),
+		vtxo_amount: Amount::from_sat(9_000),
+		funding_vout: 0,
+		exit_sig: secp.sign_schnorr_no_aux_rand(
+			&bitcoin::secp256k1::Message::from_digest([7; 32]), &key,
+		),
+		cosign_attestation: vec![5; 64],
+	}
+}
+
+pub async fn test_board_store_and_get(db: &impl BarkPersister) {
+	let board = test_board("board.a", MovementId::new(3));
+	db.store_board(&board).await.unwrap();
+
+	let stored = db.get_board(&board.action_id).await.unwrap().expect("board stored");
+	assert_eq!(stored, board);
+}
+
+pub async fn test_board_store_is_idempotent(db: &impl BarkPersister) {
+	let board = test_board("board.b", MovementId::new(3));
+	db.store_board(&board).await.unwrap();
+	db.store_board(&test_board("board.b", MovementId::new(4))).await.unwrap();
+
+	let stored = db.get_board(&board.action_id).await.unwrap().expect("board stored");
+	assert_eq!(stored, board, "the first board stays");
+}
+
+pub async fn test_board_get_missing(db: &impl BarkPersister) {
+	let stored = db.get_board(&"board.missing".to_string()).await.unwrap();
+	assert!(stored.is_none());
 }
 
 pub async fn test_paid_invoice_record_and_get(db: &impl BarkPersister) {

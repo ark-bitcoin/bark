@@ -1,0 +1,22 @@
+
+syntax = "proto3";
+
+package internal_server;
+
+import "core.proto";
+
+// Calls from watchmand to captaind.
+//
+// The service is unauthenticated. Bind it to a local address and never
+// expose it to the public internet.
+service InternalService {
+	// A message for this mailbox is in the database. captaind wakes the
+	// clients that subscribe to the mailbox. The request carries no message
+	// content, so a caller can only cause extra reads.
+	rpc NotifyMailbox(NotifyMailboxRequest) returns (core.Empty) {}
+}
+
+message NotifyMailboxRequest {
+	bytes mailbox_id = 1;
+	uint64 checkpoint = 2;
+}

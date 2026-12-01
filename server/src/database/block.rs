@@ -1,4 +1,5 @@
 use anyhow::Context;
+use bitcoin::BlockHash;
 use bitcoin_ext::{BlockHeight, BlockRef};
 
 use crate::database::Tx;
@@ -120,5 +121,23 @@ impl<'t> Tx<'t> {
 			}
 			None => Ok(None),
 		}
+	}
+}
+
+/// Returns the block with the given hash, if the table has it.
+pub async fn get_block_by_hash(
+	tx: &Tx<'_>,
+	table: BlockTable,
+	hash: BlockHash,
+) -> anyhow::Result<Option<BlockRef>> {
+	let query = format!("SELECT height FROM {} WHERE hash = $1", table.as_str());
+	let stmt = tx.prepare(&query).await?;
+
+	match tx.query_opt(&stmt, &[&hash.to_string()]).await? {
+		Some(row) => {
+			let height = u32::try_from(row.get::<_, i64>("height")).context("invalid block height")?;
+			Ok(Some(BlockRef { height: BlockHeight::new(height), hash }))
+		},
+		None => Ok(None),
 	}
 }

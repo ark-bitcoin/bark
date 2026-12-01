@@ -96,6 +96,12 @@ pub struct Rpc {
 	pub admin_address: Option<SocketAddr>,
 	/// The socket to bind to for the integrations gRPC.
 	pub integration_address: Option<SocketAddr>,
+	/// The socket to bind to for the gRPC that watchmand calls.
+	///
+	/// Unauthenticated. Bind it to a local address and never expose it to the
+	/// public internet.
+	#[serde(default)]
+	pub internal_address: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -184,6 +190,15 @@ pub struct Postgres {
 }
 
 mod defaults {
+	pub fn board_tick_interval() -> std::time::Duration { std::time::Duration::from_secs(10) }
+
+	/// 10 minutes.
+	pub fn board_cosign_session_timeout() -> std::time::Duration {
+		std::time::Duration::from_secs(10 * 60)
+	}
+
+	pub fn max_board_cosign_sessions() -> usize { 10_000 }
+
 	/// 10 seconds — short enough to fail fast on zombie connections,
 	/// long enough for normal pool contention.
 	pub fn connection_timeout_secs() -> u64 { 10 }
@@ -238,6 +253,11 @@ pub struct Config {
 	/// Unset means no limit. Zero disables boards.
 	#[serde(default, with = "utils::serde::string::opt")]
 	pub max_board_amount: Option<Amount>,
+	/// Maximum amount for a legacy board.
+	///
+	/// Unset means `max_board_amount` applies. Zero disables legacy boards.
+	#[serde(default, with = "utils::serde::string::opt")]
+	pub max_legacy_board_amount: Option<Amount>,
 	/// Maximum total input amount for an offboard or send-onchain.
 	///
 	/// Unset means no limit. Zero disables offboards.
@@ -275,8 +295,24 @@ pub struct Config {
 	pub max_vtxo_exit_depth: u16,
 	/// The maximum number of outputs per input of an arkoor tx
 	pub max_arkoor_fanout: usize,
-	/// Number of confirmations needed for board vtxos to be spend in rounds.
-	pub required_board_confirmations: usize,
+	/// Confirmations the board funding tx needs before the server accepts a
+	/// registration. 0 accepts it while the tx is in the mempool. Raise it when
+	/// people flood registrations.
+	#[serde(default)]
+	pub board_register_confirmations: usize,
+	/// Confirmations the board funding tx needs before the server creates the
+	/// board vtxo. This is the depth at which the server trusts the funding.
+	#[serde(alias = "required_board_confirmations")]
+	pub board_trust_confirmations: usize,
+	/// How long a board cosign session waits for its cosign request. The
+	/// funding address of a board stops working when its session is gone.
+	#[serde(default = "defaults::board_cosign_session_timeout", with = "utils::serde::duration")]
+	pub board_cosign_session_timeout: Duration,
+	/// The most board cosign sessions the server holds at once. A full server
+	/// refuses new sessions instead of dropping old ones, so a flood can't
+	/// break boards that are halfway through.
+	#[serde(default = "defaults::max_board_cosign_sessions")]
+	pub max_board_cosign_sessions: usize,
 	/// Minimum number of confirmations for a UTXO to be considered trusted.
 	pub min_trusted_confs: u32,
 	/// Whether server allows spending expired VTXOs in arkoor
@@ -524,6 +560,11 @@ pub struct Config {
 }
 
 impl Config {
+	/// The maximum amount for a legacy board.
+	pub fn legacy_max_board_amount(&self) -> Option<Amount> {
+		self.max_legacy_board_amount.or(self.max_board_amount)
+	}
+
 	fn load_with_custom_env(
 		config_file: impl AsRef<Path>,
 		#[cfg(test)]
@@ -591,6 +632,17 @@ impl Config {
 	pub fn validate(&self) -> anyhow::Result<()> {
 		self.bitcoind.validate()?;
 		self.fees.validate()?;
+
+		if self.board_trust_confirmations == 0 {
+			bail!("Invalid configuration: board_trust_confirmations must be at least 1");
+		}
+
+		if self.board_register_confirmations > self.board_trust_confirmations {
+			bail!("Invalid configuration: board_register_confirmations ({}) may not \
+				exceed board_trust_confirmations ({}).",
+				self.board_register_confirmations, self.board_trust_confirmations,
+			);
+		}
 
 		if self.offboard_check_interval > self.offboard_session_timeout {
 			bail!("Invalid configuration: offboard_check_interval ({:?}) may not \
@@ -709,6 +761,11 @@ pub mod watchmand {
 		#[serde(with = "utils::serde::duration")]
 		pub sync_manager_block_poll_interval: Duration,
 
+		/// The interval at which watchmand creates the vtxos of boards registered
+		/// after their trust depth.
+		#[serde(default = "defaults::board_tick_interval", with = "utils::serde::duration")]
+		pub board_tick_interval: Duration,
+
 		pub otel_collector_endpoint: Option<String>,
 		/// <=0 -> Tracing always disabled,
 		/// 0.5 -> Tracing enabled 50% of the time, and
@@ -733,6 +790,13 @@ pub mod watchmand {
 		///
 		/// Unauthenticated by design, see [crate::rpcserver::admin]. Keep it on loopback.
 		pub admin_address: Option<std::net::SocketAddr>,
+
+		/// The URL of captaind's internal gRPC, see
+		/// [super::Rpc::internal_address]. watchmand tells captaind there about
+		/// new mailbox messages, so captaind can push them to its clients.
+		/// If absent, clients only see the messages on their next read.
+		#[serde(default)]
+		pub captaind_internal_url: Option<String>,
 
 		pub postgres: Postgres,
 
@@ -818,6 +882,16 @@ mod test {
 		concat!(env!("CARGO_MANIFEST_DIR"), "/../.gitlab/images/releases/captaind/captaind.toml");
 
 	#[test]
+	fn legacy_max_board_amount_falls_back_to_max_board_amount() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.max_board_amount = Some(Amount::from_sat(500_000));
+		assert_eq!(cfg.legacy_max_board_amount(), Some(Amount::from_sat(500_000)));
+
+		cfg.max_legacy_board_amount = Some(Amount::ZERO);
+		assert_eq!(cfg.legacy_max_board_amount(), Some(Amount::ZERO));
+	}
+
+	#[test]
 	fn parse_validate_default_captaind_config_file() {
 		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH)
 			.expect("error loading config");
@@ -895,6 +969,54 @@ mod test {
 		std::fs::write(&path, format!("watchman_min_balance = \"1 btc\"\n{}", default)).unwrap();
 		let err = Config::load(&path).expect_err("watchman_min_balance must be rejected");
 		assert!(format!("{}", err).contains("watchman_min_balance"), "unexpected error: {}", err);
+	}
+
+	#[test]
+	fn board_cosign_session_settings_have_defaults() {
+		let dir = std::env::temp_dir().join("captaind-config-test");
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let default = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		let without = default.lines()
+			.filter(|l| !l.starts_with("board_cosign_session_timeout"))
+			.filter(|l| !l.starts_with("max_board_cosign_sessions"))
+			.collect::<Vec<_>>().join("\n");
+		let path = dir.join("no-board-cosign-session-settings.toml");
+		std::fs::write(&path, without).unwrap();
+
+		let cfg = Config::load(&path).unwrap();
+		assert_eq!(cfg.board_cosign_session_timeout, Duration::from_secs(10 * 60));
+		assert_eq!(cfg.max_board_cosign_sessions, 10_000);
+	}
+
+	#[test]
+	fn required_board_confirmations_still_sets_the_board_trust_depth() {
+		let dir = std::env::temp_dir().join("captaind-config-test");
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let default = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		let old_key = default.lines()
+			.filter(|l| !l.starts_with("board_register_confirmations"))
+			.map(|l| match l.starts_with("board_trust_confirmations") {
+				true => "required_board_confirmations = 5",
+				false => l,
+			})
+			.collect::<Vec<_>>().join("\n");
+		let path = dir.join("required-board-confirmations.toml");
+		std::fs::write(&path, old_key).unwrap();
+
+		let cfg = Config::load(&path).unwrap();
+		assert_eq!(cfg.board_trust_confirmations, 5);
+		assert_eq!(cfg.board_register_confirmations, 0);
+	}
+
+	#[test]
+	fn board_register_confirmations_may_not_exceed_the_trust_depth() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.bitcoind.cookie = Some(".cookie".into());
+		cfg.board_register_confirmations = cfg.board_trust_confirmations.saturating_add(1);
+
+		cfg.validate().expect_err("register depth above the trust depth");
 	}
 
 	#[test]
@@ -1050,6 +1172,19 @@ mod test {
 		assert!(err.to_string().contains("min_trusted_confs"), "{}", err);
 
 		cfg.min_trusted_confs = 1;
+		cfg.validate().expect("one confirmation is valid");
+	}
+
+	#[test]
+	fn validate_board_trust_confirmations() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.bitcoind.cookie = Some(".cookie".into());
+
+		cfg.board_trust_confirmations = 0;
+		let err = cfg.validate().expect_err("trusting an unconfirmed board is invalid");
+		assert!(err.to_string().contains("board_trust_confirmations"), "{}", err);
+
+		cfg.board_trust_confirmations = 1;
 		cfg.validate().expect("one confirmation is valid");
 	}
 

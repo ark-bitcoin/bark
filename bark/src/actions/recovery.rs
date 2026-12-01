@@ -440,7 +440,8 @@ async fn read_recovery_page(
 			},
 			Some(Message::RoundParticipationCompleted(_)) |
 			Some(Message::IncomingLightningPayment(_)) |
-			Some(Message::LightningSendFinished(_)) => {},
+			Some(Message::LightningSendFinished(_)) |
+			Some(Message::BoardVtxoCreated(_)) => {},
 			None => {
 				warn!("Mailbox returned a message with no content: {msg:?}");
 			},

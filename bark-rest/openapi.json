@@ -4181,6 +4181,15 @@
             "type": "string",
             "description": "The pubkey used for blinding unified mailbox IDs"
           },
+          "max_board_amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The largest board vtxo amount the server cosigns, if the server sets a\nlimit. Zero means boards are disabled.",
+            "minimum": 0
+          },
           "max_offboard_inputs": {
             "type": "integer",
             "description": "The maximum number of inputs for an offboard",

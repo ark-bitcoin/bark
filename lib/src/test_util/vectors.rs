@@ -16,7 +16,7 @@ use bitcoin_ext::{BlockDelta, BlockHeight};
 use crate::{musig, Vtxo, VtxoPolicy, VtxoRequest, SECP};
 use crate::arkoor::ArkoorDestination;
 use crate::arkoor::package::ArkoorPackageBuilder;
-use crate::board::BoardBuilder;
+use crate::board::legacy::BoardBuilder;
 use crate::encode::ProtocolEncoding;
 use crate::lightning::PaymentHash;
 use crate::tree::signed::{UnlockHash, UnlockPreimage, VtxoLeafSpec, VtxoTreeSpec};

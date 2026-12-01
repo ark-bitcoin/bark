@@ -9,6 +9,8 @@ mod embedded {
 }
 
 mod ban;
+pub mod board;
+pub mod board_legacy;
 pub mod block;
 pub mod data_migrations;
 pub mod hold;
@@ -44,7 +46,7 @@ use ark::vtxo::{Bare, Full};
 use bb8::{ManageConnection, Pool, PooledConnection};
 use bb8_postgres::PostgresConnectionManager;
 use bdk_wallet::{chain::Merge, ChangeSet};
-use bitcoin::{Amount, OutPoint, Script, Transaction, Txid};
+use bitcoin::{Amount, Transaction, Txid};
 use bitcoin::consensus::{serialize, deserialize};
 use bitcoin::secp256k1::{self, PublicKey};
 use chrono::Local;
@@ -106,6 +108,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => MailboxType::LnRecvPendingPayment,
 			MailboxPayload::RecoveryVtxoIds { .. } => MailboxType::RecoveryVtxoId,
 			MailboxPayload::LightningSendFinished { .. } => MailboxType::LnSendFinished,
+			MailboxPayload::BoardVtxoCreated { .. } => MailboxType::BoardVtxoCreated,
 		}
 	}
 
@@ -117,6 +120,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => 1,
 			MailboxPayload::RecoveryVtxoIds { vtxo_ids } => vtxo_ids.len(),
 			MailboxPayload::LightningSendFinished { .. } => 1,
+			MailboxPayload::BoardVtxoCreated { .. } => 1,
 		}
 	}
 }
@@ -142,6 +146,10 @@ pub enum MailboxPayload {
 		preimage: Option<Secret<Preimage>>,
 		/// Why it failed. `None` on success and on pre-V69 rows.
 		failure: Option<LightningFailureKind>,
+	},
+	/// watchmand created the board vtxo.
+	BoardVtxoCreated {
+		vtxo_id: VtxoId,
 	},
 }
 
@@ -666,6 +674,19 @@ impl<'t> Tx<'t> {
 					telemetry::set_mailbox_get_metric(mailbox_type, 1);
 					continue;
 				},
+				MailboxType::BoardVtxoCreated => {
+					ensure!(res.last().map(|e| e.checkpoint) != Some(cp),
+						"corrupt db: incorrect checkpoint {}", cp,
+					);
+					let vtxo_id = VtxoId::from_str(row.get("vtxo_id"))
+						.context("invalid vtxo id in board vtxo created notification")?;
+					res.push(MailboxEntry {
+						checkpoint: cp,
+						payload: MailboxPayload::BoardVtxoCreated { vtxo_id },
+					});
+					telemetry::set_mailbox_get_metric(mailbox_type, 1);
+					continue;
+				},
 				MailboxType::ArkoorReceive |
 					MailboxType::RecoveryVtxoId => {},
 			}
@@ -680,6 +701,7 @@ impl<'t> Tx<'t> {
 						MailboxPayload::RecoveryVtxoIds { vtxo_ids: vec![] }
 					},
 					MailboxType::RoundParticipationCompleted
+						| MailboxType::BoardVtxoCreated
 						| MailboxType::LnRecvPendingPayment
 						| MailboxType::LnSendFinished =>
 					{
@@ -707,7 +729,8 @@ impl<'t> Tx<'t> {
 				}
 				MailboxPayload::RoundParticipationCompleted { .. }
 					| MailboxPayload::LightningReceive { .. }
-					| MailboxPayload::LightningSendFinished { .. } =>
+					| MailboxPayload::LightningSendFinished { .. }
+					| MailboxPayload::BoardVtxoCreated { .. } =>
 				{
 					unreachable!("continued in match above");
 				}
@@ -1010,46 +1033,6 @@ impl<'t> Tx<'t> {
 		self.add_funding_vtxos_to_frontier(offboard_txid, None).await?;
 
 		Ok(())
-	}
-
-	/// Bind a board funding output to `exit_txid`, unless it is bound
-	/// already. Returns the exit txid the output is bound to.
-	pub async fn bind_board_exit(
-		&self,
-		funding_outpoint: OutPoint,
-		funding_spk: &Script,
-		exit_txid: Txid,
-	) -> anyhow::Result<Txid> {
-		let insert = self.prepare_typed(
-			"INSERT INTO board_exit (funding_outpoint, funding_spk, exit_txid)
-			VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;",
-			&[Type::TEXT, Type::BYTEA, Type::TEXT],
-		).await?;
-		let outpoint = funding_outpoint.to_string();
-		let spk = funding_spk.as_bytes();
-		self.execute(&insert, &[&outpoint, &spk, &exit_txid.to_string()]).await?;
-
-		// a separate statement, so it sees a row a concurrent insert committed
-		let select = self.prepare_typed(
-			"SELECT exit_txid FROM board_exit WHERE funding_outpoint = $1 AND funding_spk = $2;",
-			&[Type::TEXT, Type::BYTEA],
-		).await?;
-		let row = self.query_one(&select, &[&outpoint, &spk]).await?;
-		Ok(Txid::from_str(row.get("exit_txid"))?)
-	}
-
-	/// Whether a board funding output is bound to `exit_txid`.
-	pub async fn is_board_exit(
-		&self,
-		funding_outpoint: OutPoint,
-		exit_txid: Txid,
-	) -> anyhow::Result<bool> {
-		let stmt = self.prepare_typed(
-			"SELECT exit_txid FROM board_exit WHERE funding_outpoint = $1 AND exit_txid = $2;",
-			&[Type::TEXT, Type::TEXT],
-		).await?;
-		let rows = self.query(&stmt, &[&funding_outpoint.to_string(), &exit_txid.to_string()]).await?;
-		Ok(!rows.is_empty())
 	}
 
 	/// Flip `wallet_commit` from FALSE to TRUE for the given offboard.

@@ -197,6 +197,9 @@ impl Wallet {
 				WalletActionCheckpoint::Board(a) => {
 					balance.pending_board += held_by(a, &vtxos, &mut counted);
 				},
+				WalletActionCheckpoint::BoardLegacy(a) => {
+					balance.pending_board += held_by(a, &vtxos, &mut counted);
+				},
 				WalletActionCheckpoint::Offboard(a) => {
 					balance.pending_offboard += held_by(a, &vtxos, &mut counted);
 				},

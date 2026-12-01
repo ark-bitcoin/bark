@@ -26,6 +26,10 @@ min_board_amount = "20000 sat"
 # Unset means no limit. Zero disables boards.
 #max_board_amount = "1000000 sat"
 
+# Maximum amount for a legacy board
+# Unset means max_board_amount applies. Zero disables legacy boards.
+#max_legacy_board_amount = "1000000 sat"
+
 # Maximum total input amount for an offboard or send-onchain
 # Unset means no limit. Zero disables offboards.
 #max_offboard_amount = "1000000 sat"
@@ -46,8 +50,22 @@ max_vtxo_exit_depth = 100
 # The maximum number of outputs per input of an arkoor tx
 max_arkoor_fanout = 4
 
-# Number of confirmation required for a board tx to be accepted as a VTXO
-required_board_confirmations = 3
+# Confirmations the board funding tx needs before the server accepts a
+# registration. 0 accepts it while the tx is in the mempool. Raise it when
+# people flood registrations.
+board_register_confirmations = 0
+
+# Confirmations the board funding tx needs before the server creates the
+# board vtxo. This is the depth at which the server trusts the funding.
+board_trust_confirmations = 3
+
+# How long a board cosign session waits for its cosign request. The cosign
+# request must arrive within this time.
+board_cosign_session_timeout = "10m"
+
+# The most board cosign sessions the server holds at once. A full server
+# refuses new sessions.
+max_board_cosign_sessions = 10000
 
 # Minimum number of confirmations for a UTXO to be considered trusted.
 min_trusted_confs = 2
@@ -390,6 +408,10 @@ admin_address = "127.0.0.1:3536"
 # Listen address for the integration manager gRPC API.
 # Keep it reachable only on a trusted network.
 integration_address = "127.0.0.1:3537"
+# Listen address for the gRPC API that watchmand calls.
+# Unauthenticated. Bind it to a local address and never expose it to the
+# public internet.
+internal_address = "127.0.0.1:3539"
 
 
 #################

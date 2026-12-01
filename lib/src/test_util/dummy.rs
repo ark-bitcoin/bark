@@ -10,7 +10,7 @@ use bitcoin_ext::{BlockHeight, BlockDelta};
 
 use crate::Vtxo;
 use crate::vtxo::Full;
-use crate::board::BoardBuilder;
+use crate::board::legacy::BoardBuilder;
 
 lazy_static! {
 	pub static ref DUMMY_USER_KEY: Keypair = Keypair::from_str(

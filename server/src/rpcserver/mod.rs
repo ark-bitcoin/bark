@@ -9,7 +9,9 @@
 
 pub mod admin;
 pub mod ark;
+pub mod board;
 pub mod intman;
+pub mod internal;
 pub mod mailbox;
 mod middleware;
 mod convert;

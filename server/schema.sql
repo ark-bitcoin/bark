@@ -93,7 +93,8 @@ CREATE TYPE public.mailbox_type AS ENUM (
     'round-participation-completed',
     'ln-recv-pending',
     'recovery-vtxo-id',
-    'ln-send-finished'
+    'ln-send-finished',
+    'board-vtxo-created'
 );
 
 
@@ -635,10 +636,58 @@ ALTER SEQUENCE public.arkoor_mailbox_id_seq OWNED BY public.arkoor_mailbox.id;
 
 
 --
--- Name: board_exit; Type: TABLE; Schema: public; Owner: -
+-- Name: board; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.board_exit (
+CREATE TABLE public.board (
+    id bigint NOT NULL,
+    funding_outpoint bytea NOT NULL,
+    unsigned_funding_tx bytea NOT NULL,
+    user_pubkey bytea NOT NULL,
+    ephemeral_server_pubkey bytea NOT NULL,
+    expiry_height integer NOT NULL,
+    exit_delta integer NOT NULL,
+    vtxo_amount_sat bigint NOT NULL,
+    exit_sig bytea NOT NULL,
+    cosign_attestation bytea NOT NULL,
+    blinded_mailbox_id bytea NOT NULL,
+    unblinded_mailbox_id bytea NOT NULL,
+    register_attestation bytea NOT NULL,
+    trust_confirmations integer NOT NULL,
+    funding_confirmed_height integer,
+    funding_looked_up_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL,
+    vtxo_created_at timestamp with time zone,
+    funding_spent_at timestamp with time zone,
+    CONSTRAINT board_outcome_ck CHECK (((vtxo_created_at IS NULL) OR (funding_spent_at IS NULL))),
+    CONSTRAINT board_vtxo_funding_height_ck CHECK (((vtxo_created_at IS NULL) OR (funding_confirmed_height IS NOT NULL)))
+);
+
+
+--
+-- Name: board_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.board_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: board_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.board_id_seq OWNED BY public.board.id;
+
+
+--
+-- Name: board_legacy; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.board_legacy (
     funding_outpoint text NOT NULL,
     funding_spk bytea NOT NULL,
     exit_txid text NOT NULL,
@@ -2159,6 +2208,13 @@ ALTER TABLE ONLY public.arkoor_mailbox ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
+-- Name: board id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.board ALTER COLUMN id SET DEFAULT nextval('public.board_id_seq'::regclass);
+
+
+--
 -- Name: cln_hold id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2307,11 +2363,27 @@ ALTER TABLE ONLY public.arkoor_mailbox
 
 
 --
--- Name: board_exit board_exit_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: board board_funding_outpoint_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.board_exit
-    ADD CONSTRAINT board_exit_pkey PRIMARY KEY (funding_outpoint, funding_spk);
+ALTER TABLE ONLY public.board
+    ADD CONSTRAINT board_funding_outpoint_key UNIQUE (funding_outpoint);
+
+
+--
+-- Name: board_legacy board_legacy_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.board_legacy
+    ADD CONSTRAINT board_legacy_pkey PRIMARY KEY (funding_outpoint, funding_spk);
+
+
+--
+-- Name: board board_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.board
+    ADD CONSTRAINT board_pkey PRIMARY KEY (id);
 
 
 --
@@ -2590,6 +2662,13 @@ CREATE INDEX arkoor_mailbox_pubkey_ix ON public.arkoor_mailbox USING btree (pubk
 --
 
 CREATE UNIQUE INDEX arkoor_mailbox_vtxo_id_uix ON public.arkoor_mailbox USING btree (vtxo_id);
+
+
+--
+-- Name: board_pending_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX board_pending_ix ON public.board USING btree (funding_confirmed_height) WHERE ((vtxo_created_at IS NULL) AND (funding_spent_at IS NULL));
 
 
 --

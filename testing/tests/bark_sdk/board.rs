@@ -8,7 +8,7 @@ use bitcoin::hashes::Hash;
 use bitcoin_ext::{BlockDelta, P2TR_DUST_SAT};
 use bitcoin_ext::rpc::RpcApi;
 
-use bark::{BoardFundingAddress, Wallet};
+use bark::{BoardFundingSession, Wallet};
 use bark::movement::MovementStatus;
 use bark::onchain::OnchainWallet;
 use bark::subsystem::Subsystem;
@@ -76,7 +76,7 @@ async fn failed_board_leaves_the_onchain_wallet_untouched() {
 
 /// Builds a finalised PSBT paying `funding` from the wallet's own on-chain
 /// wallet, standing in for another party such as a payjoin sender.
-async fn funding_psbt(wallet: &Wallet, funding: &BoardFundingAddress, amount: Amount) -> Psbt {
+async fn funding_psbt(wallet: &Wallet, funding: &BoardFundingSession, amount: Amount) -> Psbt {
 	let onchain = wallet.onchain().expect("onchain wallet");
 	let mut onchain = onchain.write().await;
 	let fee_rate = wallet.chain().fee_rates().await.regular;
@@ -120,7 +120,7 @@ fn in_mempool(ctx: &TestContext, txid: Txid) -> bool {
 		.any(|t| t == &txid.to_string())
 }
 
-/// A funding address handed out before `BoardFundingAddress` existed can still be
+/// A funding address handed out before `BoardFundingSession` existed can still be
 /// boarded from the keypair and expiry height stored alongside it.
 #[tokio::test]
 #[allow(deprecated)]
@@ -150,7 +150,7 @@ async fn board_psbt_legacy_funding_address() {
 
 /// The board API end to end: a board from the on-chain wallet with a chosen
 /// expiry, and one funded by another wallet through a persisted
-/// [BoardFundingAddress].
+/// [BoardFundingSession].
 #[tokio::test]
 async fn board_with_expiry_and_external_funding() {
 	let ctx = TestContext::new("bark_sdk/board_with_expiry_and_external_funding").await;
@@ -192,7 +192,7 @@ async fn board_with_expiry_and_external_funding() {
 	// is persisted while waiting for the other party's PSBT.
 	let funding = wallet.board().funding_address().await.expect("funding address");
 	let stored = serde_json::to_string(&funding).unwrap();
-	let funding = serde_json::from_str::<BoardFundingAddress>(&stored).unwrap();
+	let funding = serde_json::from_str::<BoardFundingSession>(&stored).unwrap();
 
 	// Spends the confirmed change of the board above: the server refuses funding
 	// inputs it can't find on-chain.
@@ -240,7 +240,8 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		.cfg(|cfg| cfg.min_board_amount = Amount::ZERO)
 		.create().await;
 
-	// Tear down a board whose funding tx is double-spent by a confirmed tx
+	// Tear down a board whose funding tx is double-spent by a confirmed tx, once
+	// the board expired
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("funding_double_spent", &srv)
 			.cfg(|c| c.daemon_manual_sync = true)
@@ -257,7 +258,11 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 			onchain.sign_psbt(psbt).await.expect("conflict psbt must finalize").extract_tx().unwrap()
 		};
 
-		let board = wallet.board_amount(sat(90_000)).await.unwrap();
+		// A near expiry, so the test can mine up to it.
+		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
+		let tip = wallet.chain().tip().await.unwrap();
+		let expiry = tip + BlockDelta::try_from(min_lifetime + 3).unwrap();
+		let board = wallet.board().expiry(expiry).amount(sat(90_000)).build().await.unwrap();
 
 		// Mine the conflict directly, bypassing mempool policy, which evicts the funding tx.
 		let mining_addr = ctx.bitcoind().get_new_address();
@@ -267,6 +272,12 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		]).expect("failed to mine the conflicting tx");
 		ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
+		wallet.sync_pending_boards().await.unwrap();
+
+		// A reorg can still undo the conflict, so the board waits for its expiry
+		assert_eq!(wallet.pending_boards().await.unwrap().len(), 1);
+		let tip = wallet.chain().tip().await.unwrap();
+		ctx.generate_blocks(expiry.to_u32().checked_sub(tip.to_u32()).unwrap()).await;
 		wallet.sync_pending_boards().await.unwrap();
 
 		let balance = wallet.balance().await.unwrap();
@@ -352,9 +363,37 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 
 		let err = wallet.board_psbt(psbt, &funding).await.unwrap_err();
 		assert!(
-			format!("{err:#}").contains("board amount must be at least"),
+			format!("{err:#}").contains("is less than minimum board amount required by server"),
 			"unexpected error: {err:#}",
 		);
+	}).await;
+
+	// Refuse a PSBT that spends a non-segwit input
+	Box::pin(async {
+		let wallet = ctx.bark_sdk("non_segwit_input", &srv)
+			.cfg(|c| c.daemon_manual_sync = true)
+			.create().await;
+		let funding = wallet.board().funding_address().await.unwrap();
+
+		let mut psbt = Psbt::from_unsigned_tx(Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: LockTime::ZERO,
+			input: vec![TxIn {
+				previous_output: OutPoint::new(Txid::all_zeros(), 0),
+				..Default::default()
+			}],
+			output: vec![TxOut {
+				script_pubkey: funding.address().script_pubkey(),
+				value: sat(100_000),
+			}],
+		}).unwrap();
+		psbt.inputs[0].witness_utxo = Some(TxOut {
+			script_pubkey: ScriptBuf::new_p2pkh(&bitcoin::PubkeyHash::all_zeros()),
+			value: sat(200_000),
+		});
+
+		let err = wallet.board_psbt(psbt, &funding).await.unwrap_err();
+		assert!(format!("{err:#}").contains("isn't native segwit"), "unexpected error: {err:#}");
 	}).await;
 
 	// Find the board output at any index, not only vout 0
@@ -424,6 +463,61 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert!(!in_mempool(&ctx, txid), "no drive may broadcast it either");
 	}).await;
 
+	// Refuse a funding tx that can't be mined in the next block
+	Box::pin(async {
+		let wallet = ctx.bark_sdk("locked_funding", &srv)
+			.cfg(|c| c.daemon_manual_sync = true)
+			.funded(sat(200_000))
+			.create().await;
+		let funding = wallet.board().funding_address().await.unwrap();
+
+		let mut psbt = {
+			let onchain = wallet.onchain().expect("onchain wallet");
+			let mut onchain = onchain.write().await;
+			let fee_rate = wallet.chain().fee_rates().await.regular;
+			onchain.prepare_tx(&[(funding.address().clone(), sat(90_000))], fee_rate).await.unwrap()
+		};
+		let tip = wallet.chain().tip().await.unwrap();
+		psbt.unsigned_tx.lock_time = LockTime::from_height((tip + BlockDelta::new(10)).to_u32()).unwrap();
+
+		let err = wallet.board_psbt(psbt, &funding).await.unwrap_err();
+		assert!(format!("{err:#}").contains("must be final in the next block"),
+			"unexpected error: {err:#}",
+		);
+	}).await;
+
+	// Fail a board whose funding tx isn't on the network by the board funding deadline
+	Box::pin(async {
+		let wallet = ctx.bark_sdk("funding_past_deadline", &srv)
+			.cfg(|c| c.daemon_manual_sync = true)
+			.funded(sat(200_000))
+			.create().await;
+		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
+		let tip = wallet.chain().tip().await.unwrap();
+		let funding = wallet.board()
+			.expiry(tip + BlockDelta::try_from(min_lifetime + 1).unwrap())
+			.funding_address().await.unwrap();
+
+		// Not finished, so bark never broadcasts it.
+		let psbt = {
+			let onchain = wallet.onchain().expect("onchain wallet");
+			let mut onchain = onchain.write().await;
+			let fee_rate = wallet.chain().fee_rates().await.regular;
+			onchain.prepare_tx(&[(funding.address().clone(), sat(90_000))], fee_rate).await.unwrap()
+		};
+		wallet.board_psbt(psbt, &funding).await.unwrap();
+
+		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
+		wallet.sync_pending_boards().await.unwrap();
+
+		assert!(wallet.pending_boards().await.unwrap().is_empty());
+		let history = wallet.history().await.unwrap();
+		let movement = history.iter()
+			.find(|m| m.subsystem.is_subsystem(Subsystem::BOARD))
+			.expect("board movement should exist");
+		assert_eq!(movement.status, MovementStatus::Failed);
+	}).await;
+
 	// Confirm an unfinalised board once the other party broadcasts it
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("other_party_broadcasts", &srv)
@@ -483,14 +577,19 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert_eq!(balance.pending_board, Amount::ZERO, "board should have registered once confirmed");
 	}).await;
 
-	// Tear down an unfinalised board whose input is spent by a confirmed tx
+	// Tear down an unfinalised board whose input is spent by a confirmed tx, once its
+	// board funding deadline passed
 	Box::pin(async {
 		// A single utxo, so the conflicting tx below is forced to spend the same input.
 		let wallet = ctx.bark_sdk("unfinalized_input_double_spent", &srv)
 			.cfg(|c| c.daemon_manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
-		let funding = wallet.board().funding_address().await.unwrap();
+		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
+		let tip = wallet.chain().tip().await.unwrap();
+		let funding = wallet.board()
+			.expiry(tip + BlockDelta::try_from(min_lifetime + 1).unwrap())
+			.funding_address().await.unwrap();
 
 		let psbt = {
 			let onchain = wallet.onchain().expect("onchain wallet");
@@ -517,7 +616,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		};
 		assert_ne!(conflict.compute_txid(), board_txid);
 		ctx.bitcoind().sync_client().send_raw_transaction(&conflict).unwrap();
-		ctx.generate_blocks(1).await;
+		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
 
 		wallet.sync_pending_boards().await.unwrap();
 
@@ -529,7 +628,8 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		assert_eq!(balance.spendable, Amount::ZERO);
 	}).await;
 
-	// Tear down a finalised board whose input is spent before bark broadcasts it
+	// Tear down a finalised board whose input is spent before bark broadcasts it, once
+	// its board funding deadline passed
 	Box::pin(async {
 		// A single utxo, so the conflicting tx below is forced to spend the same input.
 		let wallet = ctx.bark_sdk("input_double_spent_before_broadcast", &srv)
@@ -548,7 +648,11 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		};
 
 		// Finalised, so the funding tx is bark's to broadcast.
-		let funding = wallet.board().funding_address().await.unwrap();
+		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
+		let tip = wallet.chain().tip().await.unwrap();
+		let funding = wallet.board()
+			.expiry(tip + BlockDelta::try_from(min_lifetime + 2).unwrap())
+			.funding_address().await.unwrap();
 		let psbt = funding_psbt(&wallet, &funding, sat(90_000)).await;
 		assert_ne!(psbt.unsigned_tx.compute_txid(), conflict.compute_txid());
 
@@ -557,6 +661,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 		ctx.generate_blocks(1).await;
 
 		wallet.board_psbt(psbt, &funding).await.unwrap();
+		ctx.generate_blocks(BOARD_CONFIRMATIONS + 1).await;
 		wallet.sync_pending_boards().await.unwrap();
 
 		assert_eq!(

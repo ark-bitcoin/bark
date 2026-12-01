@@ -479,7 +479,7 @@ pub use self::fees::FeeEstimate;
 pub use self::lightning::{Bolt11InvoiceBuilder, LightningSendOptions};
 pub use self::import::{ImportVtxoArgs, ImportVtxoError};
 pub use self::notification::{WalletNotification, NotificationStream};
-pub use self::board::{BoardBuilder, BoardFundingAddress};
+pub use self::board::{BoardBuilder, BoardFundingSession};
 pub use self::offboard::OffboardResult;
 pub use self::recovery::{MAX_RECOVERY_ATTEMPTS, RecoveryReport, RecoveryReportEntry, RecoveryStatus};
 pub use self::vtxo::WalletVtxo;
@@ -3004,6 +3004,7 @@ mod tests {
 			required_board_confirmations,
 			max_user_invoice_cltv_delta: BlockDelta::new(100),
 			min_board_amount: Amount::from_sat(1000),
+			max_board_amount: None,
 			vtxo_expiry_delta: BlockDelta::new(vtxo_lifetime),
 			offboard_feerate: FeeRate::ZERO,
 			max_offboard_inputs: 1,

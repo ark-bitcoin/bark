@@ -1,72 +1,56 @@
-//! Board wallet action.
+//! Board wallet action, for boards cosigned through the board service.
 //!
-//! Boarding moves on-chain BTC into the Ark/VTXO world. Server cosign and
-//! vtxo construction need the user keypair and the on-chain wallet, neither of
-//! which is reachable from [`WalletAction::advance`], so those happen
-//! synchronously in [`crate::Wallet::board_psbt`]. This action takes over at the
-//! first point funds become committed (broadcast) and owns the durable part of
-//! the lifecycle: broadcast -> confirm -> register, plus the near-expiry exit
-//! salvage path. Identity (the funding tx, `id`, `vtxo_id`, `amount`,
-//! `movement_id`) lives on [`Board`] as top-level fields; the mutable bit is the
-//! [`Progress`] enum.
+//! [crate::Wallet::board_psbt] cosigns the board and builds its vtxo. This
+//! action takes over from there:
+//!
+//! - `Broadcasting`: store the vtxo locked, broadcast the funding tx if we hold
+//!   its signatures, and wait until it is on the network.
+//! - `Registering`: register the board with the server on every drive until the
+//!   server created the vtxo, which it does once it trusts the funding tx. Then
+//!   unlock the vtxo and finish the movement.
+//!
+//! A board whose funding input is spent by a confirmed conflicting tx fails.
+//! A board near expiry without a vtxo at the server starts an exit.
 
 use anyhow::Context;
-use bitcoin::{Amount, OutPoint, Psbt, SignedAmount, Transaction, Txid};
+use bitcoin::{SignedAmount, Transaction};
 use log::{error, info, warn};
 
-use ark::{ProtocolEncoding, Vtxo};
-use ark::vtxo::{Full, VtxoId};
-use bitcoin_ext::{BlockDelta, TxStatus};
+use ark::board::BoardRegisterAttestation;
+use ark::vtxo::VtxoId;
+use bitcoin_ext::TxStatus;
 use server_rpc::protos;
 
 use crate::Wallet;
 use crate::actions::{
 	Advance, AdvanceError, IntoAdvanceResult, WalletAction, WalletActionCheckpoint, WalletActionId,
 };
+use crate::actions::board_legacy::psbt_is_finalized;
 use crate::chain::BroadcastError;
-use crate::movement::{MovementId, MovementStatus};
+use crate::exit::ExitError;
+use crate::movement::MovementStatus;
 use crate::movement::update::MovementUpdate;
+use crate::persist::models::StoredBoard;
 use crate::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind};
 
-/// Whether every input has a final witness or scriptSig.
-///
-/// [Psbt::extract_tx] fills missing witnesses with empty ones rather than failing,
-/// so finalisation has to be checked before extracting.
-pub(crate) fn psbt_is_finalized(psbt: &Psbt) -> bool {
-	psbt.inputs.iter().all(|i| i.final_script_sig.is_some() || i.final_script_witness.is_some())
-}
-
-/// An in-flight board, persisted as a single checkpoint row and driven across
-/// crashes by the executor.
-///
-/// The funding transaction is carried so (re-)broadcast is re-drivable without the
-/// on-chain wallet, which isn't available inside `advance`. It sits in `funding_tx`
-/// or `funding_psbt`, exactly one of which is set.
+/// An in-flight board. The board itself is in the board table under `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
-	// Immutable state:
 	pub id: WalletActionId,
-	/// The funding transaction of a board checkpointed before `funding_psbt`
-	/// existed. Read, never written: a transaction records its inputs' outpoints but
-	/// not their values, so the `witness_utxo` a PSBT needs cannot be recovered.
-	/// Always finalised, those boards having been broadcast on creation.
-	#[serde(default, skip_serializing_if = "Option::is_none",
-		with = "bitcoin_ext::serde::encodable::opt")]
-	pub funding_tx: Option<Transaction>,
-	/// The funding proposal. Broadcast once finalised, watched for until then.
-	#[serde(default, skip_serializing_if = "Option::is_none",
-		with = "bitcoin_ext::serde::psbt::opt")]
-	pub funding_psbt: Option<Psbt>,
-	/// The board vtxo produced by the cosign, built before this checkpoint
-	/// exists. The full vtxo is reloaded from the db when needed.
 	pub vtxo_id: VtxoId,
-	#[serde(with = "bitcoin::amount::serde::as_sat")]
-	pub amount: Amount,
-	/// Created up front in `board_psbt` so re-driving never duplicates a movement.
-	pub movement_id: MovementId,
-
-	// Mutable state:
 	pub progress: Progress,
+}
+
+/// The phases of an in-flight board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Progress {
+	/// The vtxo isn't stored yet and the funding tx isn't on the network yet.
+	Broadcasting,
+	/// The funding tx is on the network. Register the board until the server
+	/// created the vtxo.
+	Registering {
+		last_park_error: Option<String>,
+	},
 }
 
 impl Board {
@@ -74,69 +58,24 @@ impl Board {
 		self.id.clone()
 	}
 
-	/// The funding transaction, signed or not. For inspection only; broadcasting
-	/// goes through [Board::to_broadcast].
-	pub fn funding(&self) -> anyhow::Result<&Transaction> {
-		self.funding_tx.as_ref()
-			.or(self.funding_psbt.as_ref().map(|psbt| &psbt.unsigned_tx))
-			.context("board checkpoint has no funding transaction")
-	}
-
-	/// The funding txid, which the board cosign commits to and is therefore fixed
-	/// before the signatures exist.
-	pub fn funding_txid(&self) -> anyhow::Result<Txid> {
-		Ok(self.funding()?.compute_txid())
-	}
-
-	/// The funding transaction, but only if we hold the signatures for it. The only
-	/// route from a [Board] to the chain source.
-	pub fn to_broadcast(&self) -> anyhow::Result<Option<Transaction>> {
-		if let Some(tx) = &self.funding_tx {
-			return Ok(Some(tx.clone()));
-		}
-		let psbt = self.funding_psbt.as_ref()
-			.context("board checkpoint has no funding transaction")?;
-		if !psbt_is_finalized(psbt) {
-			return Ok(None);
-		}
-		// `extract_tx` fee-checks, so it needs each input's value; a stored proposal
-		// always carries `witness_utxo`.
-		Ok(Some(psbt.clone().extract_tx().context("failed to extract board funding tx")?))
+	fn park(self, progress: Progress) -> Advance<Board> {
+		Advance::Park { state: Board { progress, ..self }, wake_after: None, error: None }
 	}
 }
 
-/// The phases of an in-flight board.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Progress {
-	/// Vtxo cosigned and built but not yet persisted, and the funding tx not yet
-	/// seen on the network. Store the vtxo (locked under the action id), broadcast
-	/// the funding tx if it is ours to broadcast, and stay here until it shows up.
-	/// Carries the signed vtxo because it isn't in the vtxo table until this step
-	/// stores it.
-	Broadcasting {
-		#[serde(with = "ark::encode::serde")]
-		signed_vtxo: Vtxo<Full>,
-	},
-	/// Funding tx seen in the mempool or a block. Each pass waits for
-	/// `required_board_confirmations`, registers with the server once confirmed, and
-	/// kicks off an exit if the vtxo nears expiry unregistered (salvage). This
-	/// mirrors the pre-action `sync_pending_boards` loop body so registration keeps
-	/// being retried (with the vtxo left Locked) until it succeeds, the board exits,
-	/// or it expires.
-	Confirming {
-		/// Most recent reason the board parked without progress, for
-		/// diagnostics.
-		last_park_error: Option<String>,
-	},
-}
-
-/// Stable action id derived from the funding outpoint. Known before broadcast
-/// and unique because a given funding output can only board once.
-///
-/// Uses `.` rather than the `txid:vout` colon since action ids double as lock
-/// keys, which only permit ASCII alphanumerics, `-`, `_` and `.`.
-pub(crate) fn board_action_id(utxo: OutPoint) -> WalletActionId {
-	format!("board.{}.{}", utxo.txid, utxo.vout)
+/// The funding transaction, but only if we hold the signatures for it.
+fn to_broadcast(stored: &StoredBoard) -> anyhow::Result<Option<Transaction>> {
+	if !psbt_is_finalized(&stored.funding_psbt) {
+		return Ok(None);
+	}
+	// `extract_tx` fee-checks, so it needs each input's value; a stored proposal
+	// always carries `witness_utxo`.
+	let tx = stored.funding_psbt.clone().extract_tx().context("failed to extract board funding tx")?;
+	// The exit tx spends the cosigned txid; a signed tx with another txid funds nothing it can spend.
+	ensure!(tx.compute_txid() == stored.funding_psbt.unsigned_tx.compute_txid(),
+		"signed board funding tx has another txid than the cosigned one",
+	);
+	Ok(Some(tx))
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -149,49 +88,30 @@ impl WalletAction for Board {
 	}
 
 	async fn advance(self, wallet: &Wallet) -> Result<Advance<Self>, AdvanceError> {
+		let stored = wallet.inner.db.get_board(&self.id).await.retry()?
+			.context("board is missing from the board table").abort()?;
 		match self.progress {
-			Progress::Broadcasting { ref signed_vtxo } => {
-				match run_broadcast(wallet, &self, signed_vtxo).await? {
-					BroadcastOutcome::Seen => {
-						record_funding_tx(wallet, &self).await;
-						Ok(Advance::Next(Board {
-							progress: Progress::Confirming { last_park_error: None },
-							..self
-						}))
-					},
-					BroadcastOutcome::Conflicted => fail_dead_board(wallet, &self).await,
-					// Not on the network yet, so there is nothing to confirm.
-					BroadcastOutcome::Waiting =>
-						Ok(Advance::Park { state: self, wake_after: None, error: None }),
-				}
-			},
-			Progress::Confirming { .. } => run_confirm(wallet, self).await,
+			Progress::Broadcasting => advance_broadcasting(wallet, self, &stored).await,
+			Progress::Registering { .. } => advance_registering(wallet, self, &stored).await,
 		}
 	}
 
-	/// The board VTXO once its funding transaction has been seen on the
+	/// The board vtxo once its funding transaction has been seen on the
 	/// network; nothing has moved before that.
 	fn pending_balance_vtxo_ids(&self) -> Vec<VtxoId> {
 		match &self.progress {
-			Progress::Broadcasting { .. } => Vec::new(),
-			Progress::Confirming { .. } => vec![self.vtxo_id],
+			Progress::Broadcasting => Vec::new(),
+			Progress::Registering { .. } => vec![self.vtxo_id],
 		}
 	}
 
-	/// The funding tx may already be on-chain by the time the action
-	/// runs, so we can never safely fail-and-release. Registration
-	/// failures are handled inline in `Confirming` (kept retrying, vtxo
-	/// left Locked), so the only abort that reaches here is a checkpoint
-	/// without a funding transaction, which no re-drive can heal. Park
-	/// with the reason, so the caller hears it and the checkpoint shows
-	/// why the board is stuck. Keep `Broadcasting` so its `signed_vtxo`
-	/// survives for the next drive.
+	/// The funding tx may already be on-chain, so we never fail-and-release.
+	/// Park with the reason and try again on the next drive.
 	async fn on_abort(self, _wallet: &Wallet, error: anyhow::Error) -> Advance<Self> {
+		let reason = Some(format!("{:#}", error));
 		let progress = match self.progress {
-			broadcasting @ Progress::Broadcasting { .. } => broadcasting,
-			Progress::Confirming { .. } => Progress::Confirming {
-				last_park_error: Some(format!("{:#}", error)),
-			},
+			Progress::Broadcasting => Progress::Broadcasting,
+			Progress::Registering { .. } => Progress::Registering { last_park_error: reason },
 		};
 		Advance::Park {
 			state: Board { progress, ..self },
@@ -201,279 +121,254 @@ impl WalletAction for Board {
 	}
 }
 
-/// Store the funding tx in the onchain wallet now that it is on the network,
-/// like `OnchainWallet::drain` does for its own spends: a sync can lag the
-/// mempool, and until one sees the spend the wallet would hand the funding
-/// inputs to the next transaction.
-async fn record_funding_tx(wallet: &Wallet, board: &Board) {
-	let Some(onchain) = wallet.inner.onchain.as_ref() else { return };
-	match board.to_broadcast() {
-		Ok(Some(tx)) => {
-			if let Err(e) = onchain.write().await.register_tx(&tx).await {
-				warn!("Failed to record board {} funding tx in the onchain wallet: {:#}",
-					board.id, e,
-				);
-			}
-		},
-		Ok(None) => {},
-		Err(e) => warn!("Board {} has no funding tx to record: {:#}", board.id, e),
-	}
-}
-
-/// What a `Broadcasting` pass established about the funding tx.
-enum BroadcastOutcome {
-	/// In the mempool or a block.
-	Seen,
-	/// A funding input is spent by a confirmed tx, so it can never confirm.
-	Conflicted,
-	/// Absent, but still able to arrive.
-	Waiting,
-}
-
-/// Store the cosigned vtxo locked under the action and get the funding tx onto the
-/// network if we hold its signatures. Both steps are idempotent: the store no-ops if
-/// the vtxo exists, and a tx already on the network is not pushed again.
-#[allow(deprecated)]
-async fn run_broadcast(
+/// Store the vtxo locked under the board's movement and get the funding tx onto
+/// the network if we hold its signatures.
+async fn advance_broadcasting(
 	wallet: &Wallet,
-	board: &Board,
-	signed_vtxo: &Vtxo<Full>,
-) -> Result<BroadcastOutcome, AdvanceError> {
-	// The server doesn't know this vtxo until `register_board`, so skip the
-	// recovery-mailbox post `store_locked_vtxos` would do (it would fail the
-	// mailbox FK to `vtxo`); `register_board` posts it once accepted.
+	board: Board,
+	stored: &StoredBoard,
+) -> Result<Advance<Board>, AdvanceError> {
+	let params = stored.params().check().context("invalid stored board").abort()?;
+	let signed_vtxo = params.build_vtxo(stored.exit_sig)
+		.context("invalid stored exit signature").abort()?;
+	// The server doesn't know this vtxo yet, so skip the recovery-mailbox post
+	// `store_locked_vtxos` would do.
 	wallet.store_vtxos(
-		[signed_vtxo],
-		&VtxoState::Locked {
-			holder: Some(crate::vtxo::VtxoLockHolder::Movement { id: board.movement_id }),
-		},
+		[&signed_vtxo],
+		&VtxoState::Locked { holder: Some(VtxoLockHolder::Action { id: board.id.clone() }) },
 	).await.retry()?;
 
-	// A checkpoint without a funding transaction can't be fixed by trying again.
-	let funding_txid = board.funding_txid().abort()?;
-
-	// Leave on a positive "already on-chain" signal only. A not-yet-broadcast
-	// funding tx is unknown to the chain source, and some backends report that by
-	// erroring rather than returning `NotFound`, so treat anything but a
-	// confirmed/mempool hit as "still needs broadcasting".
-	if matches!(
-		wallet.inner.chain.tx_status(funding_txid).await,
-		Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)),
-	) {
-		return Ok(BroadcastOutcome::Seen);
+	let funding_txid = stored.funding_psbt.unsigned_tx.compute_txid();
+	// A failed lookup must not read as absent: past the deadline that fails the board.
+	let funding_status = wallet.inner.chain.tx_status(funding_txid).await.retry()?;
+	if matches!(funding_status, TxStatus::Mempool | TxStatus::Confirmed(_)) {
+		record_funding_tx(wallet, stored).await.retry()?;
+		return Ok(Advance::Next(Board {
+			progress: Progress::Registering { last_park_error: None },
+			..board
+		}));
 	}
 
-	// Classify before pushing, the probe doubling as the push: a push that fails on a
-	// spent input is retried rather than fatal, so classifying afterwards would never
-	// reach the teardown. Only valid while the funding tx is absent, since a
-	// confirmed one spends its own inputs.
-	match funding_conflict(wallet, board).await? {
-		// A confirmed funding tx spends its own inputs, which reads as a conflict, and
-		// the probe above cannot rule that out when the chain source errors. Write the
-		// board off on a positive "absent" answer only.
-		FundingConflict::Fatal => match wallet.inner.chain.tx_status(funding_txid).await {
-			Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)) => Ok(BroadcastOutcome::Seen),
-			Ok(TxStatus::NotFound) => Ok(BroadcastOutcome::Conflicted),
-			Err(_) => Ok(BroadcastOutcome::Waiting),
-		},
-		// The probe pushed it for us.
+	// Publishing now would let the funding tx confirm when an exit can't come
+	// back before the server can sweep it.
+	if past_board_funding_deadline(wallet, stored).await? {
+		let reason = "its funding tx wasn't on the network before the board funding deadline";
+		return fail_board(wallet, &board, stored, reason).await;
+	}
+
+	match funding_conflict(wallet, stored).await? {
+		FundingConflict::Fatal => on_conflict(wallet, board, stored, Progress::Broadcasting).await,
 		FundingConflict::None => {
 			info!("Board {} funding tx broadcasted", board.id);
-			Ok(BroadcastOutcome::Seen)
+			record_funding_tx(wallet, stored).await.retry()?;
+			Ok(Advance::Next(Board {
+				progress: Progress::Registering { last_park_error: None },
+				..board
+			}))
 		},
 		FundingConflict::Undecided(reason) => {
 			info!("Board {} funding tx not on the network yet: {}", board.id, reason);
-			Ok(BroadcastOutcome::Waiting)
+			Ok(board.park(Progress::Broadcasting))
 		},
 	}
 }
 
-/// `Confirming`. Mirrors the pre-action `sync_pending_boards` loop body, run
-/// once per drive: tear down if the vtxo has exited, re-broadcast if the funding
-/// tx dropped (or fail the board if it was double-spent), register once
-/// sufficiently confirmed, and kick off an exit near expiry (keeping the board
-/// around so registration can still win while the exit is abortable).
-async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, AdvanceError> {
-	let (_, ark_info) = wallet.require_server().await.retry()?;
-	let current_height = wallet.inner.chain.tip().await.retry()?;
-	let required = BlockDelta::new(ark_info.required_board_confirmations as u16);
+/// Register the board with the server, and finish it once the server created
+/// its vtxo. Registering again is harmless.
+async fn advance_registering(
+	wallet: &Wallet,
+	board: Board,
+	stored: &StoredBoard,
+) -> Result<Advance<Board>, AdvanceError> {
+	if let Some(advance) = check_funding(wallet, &board, stored).await? {
+		return Ok(advance);
+	}
 
+	let trust = match register(wallet, stored).await {
+		Ok(trust) => trust,
+		Err(e) => {
+			let reason = format!("{:#}", e);
+			warn!("Failed to register board {}: {}", board.id, reason);
+			return Ok(board.park(Progress::Registering { last_park_error: Some(reason) }));
+		},
+	};
+	if !trust.trusted {
+		let reason = match trust.expected_trust_height {
+			Some(height) => format!("the server expects to trust the board at height {}", height),
+			None => "waiting for the funding tx to confirm".to_string(),
+		};
+		return Ok(board.park(Progress::Registering { last_park_error: Some(reason) }));
+	}
+
+	// An exit started near expiry must stop before the vtxo is spendable again.
+	match wallet.exit_mgr().cancel_exit(board.vtxo_id).await {
+		Ok(()) | Err(ExitError::NotExiting { .. }) => {},
+		Err(e) => {
+			let reason = format!("the board vtxo is being exited: {}", e);
+			return Ok(board.park(Progress::Registering { last_park_error: Some(reason) }));
+		},
+	}
+
+	// Finish before the unlock: a retry must not find the vtxo already spent by the user.
+	wallet.inner.movements.finish_movement(stored.movement_id, MovementStatus::Successful).await
+		.context("failed to finalize board movement").retry()?;
+
+	// Release only our own lock.
+	wallet.unlock_vtxos(
+		[board.vtxo_id], Some(VtxoLockHolder::Action { id: board.id.clone() }),
+	).await.retry()?;
+
+	// Post vtxo ID for recovery (non-critical, just log errors).
+	if let Err(e) = wallet.post_recovery_vtxo_ids([board.vtxo_id]).await {
+		error!("Failed to post recovery vtxo ID to server: {:#}", e);
+	}
+	info!("Board {} completed", board.vtxo_id);
+	Ok(Advance::Done)
+}
+
+/// Send the board to the server's board service.
+async fn register(
+	wallet: &Wallet,
+	stored: &StoredBoard,
+) -> anyhow::Result<protos::board_server::RegisterBoardResponse> {
+	let (mut srv, ark_info) = wallet.require_server().await?;
+	let (_, user_keypair) = wallet.pubkey_keypair(&stored.user_pubkey).await?
+		.context("board user key is not from this wallet")?;
+
+	let params = stored.params();
+	let utxo = params.clone().check().context("invalid stored board")?.utxo();
+	let blinded_mailbox_id = wallet.mailbox_identifier()
+		.to_blinded(ark_info.mailbox_pubkey, &user_keypair)
+		.context("failed to blind the mailbox id")?;
+	let signed_funding_tx = match to_broadcast(stored)? {
+		Some(tx) => tx,
+		// Another party signed it, so take it from the network.
+		None => wallet.inner.chain.get_tx(&utxo.txid).await?
+			.context("board funding tx not found on the network")?,
+	};
+	let resp = srv.board_client.register_board(protos::board_server::RegisterBoardRequest {
+		board: Some((&params).into()),
+		exit_sig: stored.exit_sig.serialize().to_vec(),
+		cosign_attestation: stored.cosign_attestation.clone(),
+		blinded_mailbox_id: <[u8; 33]>::from(blinded_mailbox_id).to_vec(),
+		register_attestation: BoardRegisterAttestation::new(utxo, blinded_mailbox_id, &user_keypair)
+			.signature().serialize().to_vec(),
+		signed_funding_tx: bitcoin::consensus::serialize(&signed_funding_tx),
+	}).await.context("error registering board with the Ark server")?;
+	Ok(resp.into_inner())
+}
+
+/// The on-chain checks of a board that is on the network: tear it down if its
+/// vtxo exited or its funding was double-spent, and start an exit near expiry.
+///
+/// Returns the advance that ends the board, if any.
+async fn check_funding(
+	wallet: &Wallet,
+	board: &Board,
+	stored: &StoredBoard,
+) -> Result<Option<Advance<Board>>, AdvanceError> {
 	let vtxo = wallet.get_vtxo_by_id(board.vtxo_id).await.retry()?;
 
-	// If an exit has progressed beyond the abortable stage, server-side
-	// registration can no longer succeed: finish the movement and stop.
 	if vtxo.state.kind() == VtxoStateKind::Exited {
-		wallet.inner.movements.finish_movement(board.movement_id, MovementStatus::Failed).await
+		wallet.inner.movements.finish_movement(stored.movement_id, MovementStatus::Failed).await
 			.context("failed to finalize exited board movement").retry()?;
-		return Ok(Advance::Done);
+		return Ok(Some(Advance::Done));
 	}
 
-	// A previous drive already observed a confirmed double-spend of a funding
-	// tx input and marked the vtxo spent (see the `Fatal` arm below), but was
-	// interrupted before tearing the board down: finish the teardown.
+	// A previous drive marked the vtxo spent after a double-spend, but didn't
+	// finish the teardown.
 	if vtxo.state.kind() == VtxoStateKind::Spent {
 		wallet.inner.movements.finish_movement_with_update(
-			board.movement_id, MovementStatus::Failed,
+			stored.movement_id, MovementStatus::Failed,
 			MovementUpdate::new().effective_balance(SignedAmount::ZERO),
 		).await.context("failed to finalize double-spent board movement").retry()?;
-		return Ok(Advance::Done);
+		return Ok(Some(Advance::Done));
 	}
 
-	let mut last_park_error = None;
-	let anchor = vtxo.chain_anchor();
-	let confs = match wallet.inner.chain.tx_status(anchor.txid).await {
-		Ok(TxStatus::Confirmed(block_ref)) =>
-			Some(current_height.checked_blocks_since(block_ref.height).unwrap_or(0).saturating_add(1)),
-		Ok(TxStatus::Mempool) => Some(0),
-		// Dropped from the mempool before confirming. Probe for a conflicting
-		// spend of the funding inputs: if one has confirmed the funding tx can
-		// never confirm, so the board is dead and re-broadcasting would strand
-		// it in a park-and-retry loop forever.
-		Ok(TxStatus::NotFound) => {
-			match funding_conflict(wallet, &board).await? {
-				FundingConflict::Fatal => return fail_dead_board(wallet, &board).await,
-				// The funding tx may still confirm: park and re-check next
-				// drive.
-				FundingConflict::Undecided(reason) => {
-					return Ok(Advance::Park {
-						state: Board {
-							progress: Progress::Confirming {
-								last_park_error: Some(reason),
-							},
-							..board
-						},
-						wake_after: None,
-						error: None,
-					});
-				},
-				// Nothing conflicts: the probe already put the funding tx back
-				// in the mempool, so a single eviction doesn't strand the board
-				// forever (the old flow never did).
-				FundingConflict::None => Some(0),
-			}
-		},
-		Err(_) => None,
-	};
-
-	if confs.is_some_and(|c| c >= required.to_u32()) {
-		// Attempt registration inline. A failure here (the server can't see
-		// enough confirmations yet, or refuses) is not terminal: leave the vtxo
-		// Locked and retry next drive, exactly like the old loop. The funding tx
-		// is already on-chain, so we must never fail-and-release.
-		match run_register(wallet, &board).await {
-			Ok(()) => return Ok(Advance::Done),
-			Err(e) => {
-				let reason = format!("{:#}", e);
-				warn!("Failed to register board {}: {}", board.id, reason);
-				last_park_error = Some(reason);
-			},
+	// Dropped from the mempool: probe for a confirmed conflicting spend.
+	let funding_txid = stored.funding_psbt.unsigned_tx.compute_txid();
+	if let Ok(TxStatus::NotFound) = wallet.inner.chain.tx_status(funding_txid).await {
+		if let FundingConflict::Fatal = funding_conflict(wallet, stored).await? {
+			let progress = Progress::Registering {
+				last_park_error: Some("a confirmed tx spends a funding input".to_string()),
+			};
+			return on_conflict(wallet, board.clone(), stored, progress).await.map(Some);
 		}
 	}
 
-	// Near expiry without registration: kick off an exit so the funds at least
-	// come back on-chain, but keep retrying registration while the exit is still
-	// abortable. The top-of-function `Exited` check tears the action down once
-	// the exit commits.
-	//
-	// I know this if is collapsible, but it reads better like this...
-	let exit_margin = wallet.config().vtxo_exit_margin;
-	if vtxo.expiry_height() <= current_height + exit_margin {
+	// Near expiry without a vtxo at the server: start an exit so the funds come
+	// back on-chain. The board stays, so the server can still create the vtxo
+	// while the exit is abortable.
+	if past_board_funding_deadline(wallet, stored).await? {
 		if !wallet.exit_mgr().is_exiting(vtxo.id()).await {
-			warn!("Board {} expired before confirmation, marking VTXO for exit", board.id);
+			warn!("Board {} expired before the server created its vtxo, marking it for exit",
+				board.id,
+			);
 			wallet.inner.exit.start_exit_for_vtxos(&[vtxo.vtxo.clone()]).await.retry()?;
 		}
-		// Record unconditionally (idempotent): a crash after `start_exit_for_vtxos`
-		// would otherwise leave `is_exiting` true and never record the exit.
+		// Record unconditionally (idempotent): a crash after
+		// `start_exit_for_vtxos` would otherwise never record the exit.
 		wallet.inner.movements.update_movement(
-			board.movement_id, MovementUpdate::new().exited_vtxo(board.vtxo_id),
+			stored.movement_id, MovementUpdate::new().exited_vtxo(board.vtxo_id),
 		).await.context("failed to record board exit on movement").retry()?;
 	}
 
-	Ok(Advance::Park {
-		state: Board { progress: Progress::Confirming { last_park_error }, ..board },
-		wake_after: None,
-		error: None,
-	})
+	Ok(None)
 }
 
-/// Register the board with the server, mark the vtxo spendable and finalize the
-/// movement. All steps are idempotent: the server tolerates an already-registered
-/// board and the state update is gated on the unspent states.
-#[allow(deprecated)]
-async fn run_register(wallet: &Wallet, board: &Board) -> anyhow::Result<()> {
-	let (mut srv, _) = wallet.require_server().await?;
-
-	// Get the full vtxo (including the genesis chain) since we send the
-	// serialized bytes to the server.
-	let vtxo = wallet.get_full_vtxo(board.vtxo_id).await
-		.with_context(|| format!("board vtxo doesn't exist: {}", board.vtxo_id))?;
-
-	srv.client.register_board_vtxo(protos::BoardVtxoRequest {
-		board_vtxo: vtxo.serialize(),
-	}).await.context("error registering board with the Ark server")?;
-
-	// Release only our own lock: an idempotent re-register must not steal a
-	// lock that another operation has since acquired.
-	wallet.unlock_vtxos(
-		[vtxo.id()], Some(VtxoLockHolder::Movement { id: board.movement_id }),
-	).await?;
-
-	// Post vtxo ID for recovery (non-critical, just log errors). Done here
-	// rather than in `store_locked_vtxos` because the server only has the
-	// vtxo row after `register_board_vtxo` above, so the mailbox FK would
-	// otherwise fail.
-	if let Err(e) = wallet.post_recovery_vtxo_ids([vtxo.id()]).await {
-		error!("Failed to post recovery vtxo ID to server: {:#}", e);
+/// Store the funding tx in the onchain wallet now that it is on the network,
+/// so the wallet doesn't hand its inputs to the next transaction.
+async fn record_funding_tx(wallet: &Wallet, stored: &StoredBoard) -> anyhow::Result<()> {
+	let Some(onchain) = wallet.inner.onchain.as_ref() else { return Ok(()) };
+	if let Some(tx) = to_broadcast(stored)? {
+		onchain.write().await.register_tx(&tx).await
+			.context("failed to store the board funding tx in the onchain wallet")?;
 	}
-
-	// TODO(pc): Cancel any pending exits for the VTXO once we support doing so.
-	wallet.inner.movements.finish_movement(board.movement_id, MovementStatus::Successful).await
-		.context("failed to finalize board movement")?;
-
-	info!("Registered board {}", vtxo.id());
 	Ok(())
 }
 
-/// How the board funding tx fares after being dropped from the mempool.
+/// How the board funding tx fares while it isn't on the network.
 enum FundingConflict {
-	/// Nothing conflicts: the re-broadcast probe put the funding tx back into
-	/// the mempool.
+	/// Nothing conflicts: the re-broadcast probe put the funding tx into the
+	/// mempool.
 	None,
-	/// The outcome is still open (a parent tx isn't visible yet, a competing
-	/// unconfirmed spend is in the way, or the node rejected the re-broadcast
-	/// transiently), so the funding tx may still confirm. Carries the park
-	/// reason.
+	/// The funding tx may still confirm. Carries the park reason.
 	Undecided(String),
-	/// A funding input was spent by a confirmed conflicting tx, so the funding
-	/// tx can never confirm: the board is dead.
+	/// A confirmed tx other than the funding tx spends a funding input.
 	Fatal,
 }
 
-/// Classify the board funding tx after it dropped out of the mempool, without
-/// scanning the chain (a full block scan from the vtxo's creation height is
-/// prohibitively slow against Bitcoin Core).
+/// Classify the board funding tx while it isn't in the mempool or a block.
 ///
-/// First confirm every funding input's parent tx is visible on-chain or in the
-/// mempool. A missing parent is not fatal: an evicted ancestor can re-enter the
-/// mempool once a cluster/package limit clears, so we park and wait. An input
-/// whose parent is confirmed is then checked for a confirmed spend, which the
-/// funding tx can never outrace. Finally, re-broadcasting the funding tx reveals
-/// whether its inputs are still spendable: a `missing or spent inputs` rejection
-/// means a confirmed conflict consumed one of them and the board is dead. Any
-/// other rejection (a competing unconfirmed spend, an RBF fee shortfall, or a
-/// transient node error) leaves the outcome open, so we park. A chain source
-/// error on either probe is likewise left open rather than propagated: it says
-/// nothing about the funding tx itself.
+/// A confirmed spend of a funding input is also what the funding tx itself
+/// looks like once it confirmed, so a conflict is only fatal while the funding
+/// tx is still not found after the probes.
 async fn funding_conflict(
 	wallet: &Wallet,
-	board: &Board,
+	stored: &StoredBoard,
 ) -> Result<FundingConflict, AdvanceError> {
-	for input in &board.funding().abort()?.input {
+	let conflict = probe_funding_conflict(wallet, stored).await?;
+	if !matches!(conflict, FundingConflict::Fatal) {
+		return Ok(conflict);
+	}
+	let funding_txid = stored.funding_psbt.unsigned_tx.compute_txid();
+	match wallet.inner.chain.tx_status(funding_txid).await {
+		Ok(TxStatus::NotFound) => Ok(FundingConflict::Fatal),
+		Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)) => Ok(FundingConflict::None),
+		Err(e) => Ok(FundingConflict::Undecided(format!(
+			"failed to recheck the status of funding tx {}: {:#}", funding_txid, e,
+		))),
+	}
+}
+
+/// See the legacy board action for the reasoning behind each probe.
+async fn probe_funding_conflict(
+	wallet: &Wallet,
+	stored: &StoredBoard,
+) -> Result<FundingConflict, AdvanceError> {
+	for input in &stored.funding_psbt.unsigned_tx.input {
 		let parent = input.previous_output.txid;
 		match wallet.inner.chain.tx_status(parent).await {
-			// The caller only reaches here while the funding tx itself is absent
-			// from chain and mempool, so a confirmed spend of one of its inputs
-			// belongs to another transaction and this board can never confirm.
 			Ok(TxStatus::Confirmed(_)) => {
 				match wallet.inner.chain.outpoint_spent_confirmed(input.previous_output).await {
 					Ok(true) => return Ok(FundingConflict::Fatal),
@@ -494,11 +389,7 @@ async fn funding_conflict(
 		}
 	}
 
-	let Some(tx) = board.to_broadcast().abort()? else {
-		// Without the signatures there is nothing to probe with: a transaction we
-		// cannot complete would be rejected on its own merits and tell us nothing
-		// about its inputs. No input is spent by a confirmed tx, so the outcome is
-		// still open and the party holding the signatures may yet broadcast.
+	let Some(tx) = to_broadcast(stored).abort()? else {
 		return Ok(FundingConflict::Undecided("awaiting external funding broadcast".into()));
 	};
 	match wallet.inner.chain.broadcast_package(std::slice::from_ref(&tx)).await {
@@ -510,174 +401,48 @@ async fn funding_conflict(
 	}
 }
 
-#[cfg(test)]
-mod test {
-	use bitcoin::{ScriptBuf, Sequence, TxIn, TxOut, Witness, consensus};
-	use bitcoin::locktime::absolute::LockTime;
-	use bitcoin::transaction::Version;
-
-	use super::*;
-
-	fn unsigned_tx() -> Transaction {
-		Transaction {
-			version: Version::TWO,
-			lock_time: LockTime::ZERO,
-			input: vec![TxIn {
-				previous_output: OutPoint::null(),
-				script_sig: ScriptBuf::new(),
-				sequence: Sequence::MAX,
-				witness: Witness::new(),
-			}],
-			output: vec![TxOut {
-				value: Amount::from_sat(1_000_000),
-				script_pubkey: ScriptBuf::new_op_return(&[0u8; 4]),
-			}],
-		}
+/// A confirmed tx spends a funding input. A reorg can undo that, so the board
+/// only fails once it expired: from then on the server can sweep the funding
+/// output anyway.
+async fn on_conflict(
+	wallet: &Wallet,
+	board: Board,
+	stored: &StoredBoard,
+	progress: Progress,
+) -> Result<Advance<Board>, AdvanceError> {
+	let tip = wallet.inner.chain.tip().await.retry()?;
+	if tip >= stored.expiry_height {
+		let reason = "a confirmed tx spends one of its funding inputs";
+		return fail_board(wallet, &board, stored, reason).await;
 	}
-
-	/// An unfinalised PSBT for [unsigned_tx]. `witness_utxo` is set because
-	/// [Psbt::extract_tx] fee-checks, so it fails without the input value.
-	fn psbt() -> Psbt {
-		let mut psbt = Psbt::from_unsigned_tx(unsigned_tx()).unwrap();
-		psbt.inputs[0].witness_utxo = Some(TxOut {
-			value: Amount::from_sat(1_001_000),
-			script_pubkey: ScriptBuf::new_op_return(&[1u8; 4]),
-		});
-		psbt
-	}
-
-	fn finalized_psbt() -> Psbt {
-		let mut psbt = psbt();
-		psbt.inputs[0].final_script_witness = Some(Witness::from_slice(&[[0u8; 64]]));
-		psbt
-	}
-
-	fn board(funding_tx: Option<Transaction>, funding_psbt: Option<Psbt>) -> Board {
-		Board {
-			id: "board.test.0".to_string(),
-			funding_tx,
-			funding_psbt,
-			vtxo_id: VtxoId::from(OutPoint::null()),
-			amount: Amount::from_sat(1_000_000),
-			movement_id: MovementId(7),
-			progress: Progress::Confirming { last_park_error: None },
-		}
-	}
-
-	/// A board is broadcastable exactly when its proposal is finalised.
-	#[test]
-	fn broadcast_follows_psbt_finalisation() {
-		let unfinalized = board(None, Some(psbt()));
-		assert!(unfinalized.to_broadcast().unwrap().is_none());
-		// Still knows which transaction to watch for.
-		assert_eq!(unfinalized.funding_txid().unwrap(), psbt().unsigned_tx.compute_txid());
-
-		let finalized = board(None, Some(finalized_psbt()));
-		let tx = finalized.to_broadcast().unwrap().expect("finalised proposal is ours to send");
-		assert_eq!(tx.compute_txid(), finalized.funding_txid().unwrap());
-		assert!(!tx.input[0].witness.is_empty(), "extracted tx must carry the witness");
-	}
-
-	/// A checkpoint with neither field has no funding transaction, so it errors
-	/// rather than yielding a board that can never confirm.
-	#[test]
-	fn board_without_funding_is_an_error() {
-		let board = board(None, None);
-		assert!(board.funding().is_err());
-		assert!(board.funding_txid().is_err());
-		assert!(board.to_broadcast().is_err());
-	}
-
-	/// A checkpoint predating `funding_psbt` stays readable and re-broadcastable.
-	#[test]
-	fn legacy_funding_tx_is_read_and_broadcastable() {
-		let tx = {
-			let mut tx = unsigned_tx();
-			tx.input[0].witness = Witness::from_slice(&[[0u8; 64]]);
-			tx
-		};
-		let legacy = serde_json::json!({
-			"id": "board.test.0",
-			"funding_tx": consensus::encode::serialize_hex(&tx),
-			"vtxo_id": VtxoId::from(OutPoint::null()),
-			"amount": 1_000_000,
-			"movement_id": 7,
-			"progress": { "Confirming": { "last_park_error": null } },
-		});
-		let board: Board = serde_json::from_value(legacy).unwrap();
-		assert_eq!(board.funding_tx.as_ref(), Some(&tx));
-		assert_eq!(board.funding_psbt, None);
-		assert_eq!(board.to_broadcast().unwrap(), Some(tx));
-	}
-
-	/// Boards are written with `funding_psbt` only, as BIP-174 hex.
-	#[test]
-	fn checkpoint_writes_only_funding_psbt() {
-		let psbt = psbt();
-		let json = serde_json::to_value(board(None, Some(psbt.clone()))).unwrap();
-		assert_eq!(json["funding_psbt"], psbt.serialize_hex());
-		assert!(json.get("funding_tx").is_none(), "funding_tx is never written: {json}");
-
-		let board: Board = serde_json::from_value(json).unwrap();
-		assert_eq!(board.funding_psbt, Some(psbt));
-		assert_eq!(board.funding_tx, None);
-	}
-
-	/// Both on-disk shapes of a board checkpoint deserialise, into the field each
-	/// names. This is what lets the two coexist without a migration: rows written
-	/// while the funding transaction was a plain [Transaction] keep their `funding_tx`
-	/// key, and rows written since carry `funding_psbt`.
-	#[test]
-	fn both_checkpoint_versions_deserialise() {
-		fn payload(funding_key: &str, funding_hex: String) -> serde_json::Value {
-			serde_json::json!({
-				"id": "board.test.0",
-				funding_key: funding_hex,
-				"vtxo_id": VtxoId::from(OutPoint::null()),
-				"amount": 1_000_000,
-				"movement_id": 7,
-				"progress": { "Confirming": { "last_park_error": null } },
-			})
-		}
-
-		let tx = finalized_psbt().extract_tx().unwrap();
-		let v1: Board = serde_json::from_value(
-			payload("funding_tx", consensus::encode::serialize_hex(&tx)),
-		).expect("a funding_tx checkpoint must still deserialise");
-		assert_eq!(v1.funding_tx, Some(tx.clone()));
-		assert_eq!(v1.funding_psbt, None);
-
-		let psbt = psbt();
-		let v2: Board = serde_json::from_value(
-			payload("funding_psbt", psbt.serialize_hex()),
-		).expect("a funding_psbt checkpoint must deserialise");
-		assert_eq!(v2.funding_psbt, Some(psbt));
-		assert_eq!(v2.funding_tx, None);
-
-		// Both name the same funding transaction, so the rest of the action reads
-		// them identically.
-		assert_eq!(v1.funding_txid().unwrap(), v2.funding_txid().unwrap());
-	}
+	warn!("A confirmed tx spends a funding input of board {}, it fails at height {} unless a reorg \
+		undoes that", board.id, stored.expiry_height);
+	Ok(board.park(progress))
 }
 
-/// Fail a board whose funding tx can never confirm: mark its vtxo spent and close
-/// the movement out at zero. Reached from either phase, since a funding input can
-/// be spent before the transaction is ever seen as well as after.
-///
-/// Re-entrant: a re-drive after a crash between the two writes finds the vtxo
-/// already spent, which is accepted as an old state so the movement still gets
-/// closed.
-async fn fail_dead_board(
+/// Whether an exit started now can no longer confirm before the server can sweep
+/// the funding output at expiry.
+async fn past_board_funding_deadline(wallet: &Wallet, stored: &StoredBoard) -> Result<bool, AdvanceError> {
+	let tip = wallet.inner.chain.tip().await.retry()?;
+	// A tip so high the margin overflows is past any expiry.
+	let margin = wallet.config().vtxo_exit_margin;
+	Ok(tip.checked_add(margin).map_or(true, |h| stored.expiry_height <= h))
+}
+
+/// Fail a board that can no longer get its vtxo: mark the vtxo spent and fail
+/// the movement.
+async fn fail_board(
 	wallet: &Wallet,
 	board: &Board,
+	stored: &StoredBoard,
+	reason: &str,
 ) -> Result<Advance<Board>, AdvanceError> {
-	warn!("Board {} funding input was spent by a confirmed conflicting tx, \
-		failing the board", board.id);
+	warn!("Failing board {}: {}", board.id, reason);
 	wallet.inner.db.update_vtxo_state_checked(
 		board.vtxo_id, VtxoState::Spent, &[VtxoStateKind::Locked, VtxoStateKind::Spent],
 	).await.context("failed to mark double-spent board vtxo as spent").retry()?;
 	wallet.inner.movements.finish_movement_with_update(
-		board.movement_id, MovementStatus::Failed,
+		stored.movement_id, MovementStatus::Failed,
 		MovementUpdate::new().effective_balance(SignedAmount::ZERO),
 	).await.context("failed to finalize double-spent board movement").retry()?;
 	Ok(Advance::Done)

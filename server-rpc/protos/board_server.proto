@@ -1,0 +1,77 @@
+
+syntax = "proto3";
+
+package board_server;
+
+import "core.proto";
+
+// Public boarding service.
+service BoardService {
+	// Creates an ephemeral server key and its nonce. They stay in server
+	// memory until CosignBoard uses them or they expire.
+	rpc StartCosignSession(core.Empty) returns (StartCosignSessionResponse) {}
+
+	// Checks the funding tx and the board policy, then returns the exit
+	// signature and a cosign attestation. Uses up the StartCosignSession session,
+	// also when the request is refused.
+	rpc CosignBoard(CosignBoardRequest) returns (CosignBoardResponse) {}
+
+	// Stores the board. The server creates the board vtxo once it trusts the
+	// funding tx, and announces it in the mailbox.
+	rpc RegisterBoard(RegisterBoardRequest) returns (RegisterBoardResponse) {}
+}
+
+message StartCosignSessionResponse {
+	bytes ephemeral_server_pubkey = 1;
+	bytes ephemeral_server_pub_nonce = 2;
+}
+
+// The fields of ark::board::UncheckedBoardParams without the funding tx, which
+// the requests carry. The server key is implied.
+message BoardParams {
+	bytes user_pubkey = 1;
+	bytes ephemeral_server_pubkey = 2;
+	uint32 expiry_height = 3;
+	uint32 exit_delta = 4;
+	// The amount of the board vtxo, the output of the exit tx. The fee anchor
+	// of the exit tx gets the rest of the funding output.
+	uint64 amount_sat = 5;
+	uint32 funding_vout = 6;
+}
+
+message CosignBoardRequest {
+	BoardParams board = 1;
+	// The funding tx before the user signed it. The server refuses a signed
+	// one: the user signs only after it holds the exit signature.
+	bytes unsigned_funding_tx = 2;
+	bytes user_pub_nonce = 3;
+	bytes user_partial_sig = 4;
+}
+
+message CosignBoardResponse {
+	bytes exit_sig = 1;
+	// Opaque to the client, at most MAX_BOARD_COSIGN_ATTESTATION_SIZE bytes.
+	// The client returns it unchanged in RegisterBoard.
+	bytes cosign_attestation = 2;
+}
+
+message RegisterBoardRequest {
+	BoardParams board = 1;
+	// The funding tx with all its signatures. The user registers after it
+	// broadcast the funding tx.
+	bytes signed_funding_tx = 2;
+	bytes exit_sig = 3;
+	// The cosign_attestation from CosignBoard, unchanged.
+	bytes cosign_attestation = 4;
+	bytes blinded_mailbox_id = 5;
+	// Signed by user_pubkey over the funding outpoint and the mailbox id.
+	bytes register_attestation = 6;
+}
+
+message RegisterBoardResponse {
+	// The server created the board vtxo.
+	bool trusted = 1;
+	// The height at which the server expects to create the board vtxo. Set once
+	// the funding tx confirmed, while the board isn't trusted.
+	optional uint32 expected_trust_height = 2;
+}

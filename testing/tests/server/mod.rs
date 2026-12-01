@@ -1,6 +1,7 @@
 mod ban;
 mod blocklist;
 mod board;
+mod board_legacy;
 mod block_index;
 mod forfeit;
 mod lightning;
@@ -655,7 +656,7 @@ async fn max_vtxo_amount() {
 	// for having an input tx the server doesn't know, not for the amount.
 	let err = bark1.try_board(Amount::from_sat(600_000)).await.unwrap_err().to_alt_string();
 	assert!(err.contains(
-		&format!("bad user input: board amount exceeds maximum vtxo amount of {}", cfg_max_amount)
+		&format!("is above the maximum {}", cfg_max_amount)
 	), "err: {err}");
 
 	// then try send in a round
@@ -911,7 +912,7 @@ async fn restart_server_with_payments() {
 	require_bark_version!(> "0.5.0");
 
 	let ctx = TestContext::new("server/restart_server_with_payments").await;
-	let srv = ctx.captaind("server").funded(btc(10)).create_unregistered().await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark1 = ctx.bark("bark1", &srv).create().await;
 	let bark2 = ctx.bark("bark2", &srv).create().await;
 	ctx.fund_bark(&bark1, sat(1_000_000)).await;
@@ -1723,7 +1724,7 @@ async fn captaind_config_change(){
 	let ctx = TestContext::new("server/captaind_config_change").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
 		cfg.vtxo_exit_delta = BlockDelta::new(12);
-	}).create_unregistered().await;
+	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 	let bark1 = ctx.bark("bark1", &srv).create().await;
 	let bark2 = ctx.bark("bark2", &srv).create().await;

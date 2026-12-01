@@ -946,7 +946,7 @@ impl From<BarkPendingBoard> for PendingBoard {
 // ============================================================================
 
 /// Destination for an externally funded board (e.g. a payjoin receive),
-/// mirroring `bark::BoardFundingAddress`.
+/// mirroring `bark::BoardFundingSession`.
 ///
 /// The funding script commits to `user_pubkey` and `expiry_height`, so persist
 /// this record and pass it back unchanged to `board_psbt` once the funding
@@ -972,22 +972,22 @@ pub struct BoardFundingInfo {
 	pub user_pubkey: String,
 }
 
-/// `bark::BoardFundingAddress` keeps its fields private and only exposes them
+/// `bark::BoardFundingSession` keeps its fields private and only exposes them
 /// through serde, so convert through its serialized form.
 #[derive(Serialize, Deserialize)]
-struct BarkBoardFundingAddress {
+struct BarkBoardFundingSession {
 	address: String,
 	user_pubkey: String,
 	expiry_height: u32,
 }
 
-impl TryFrom<&bark::BoardFundingAddress> for BoardFundingInfo {
+impl TryFrom<&bark::BoardFundingSession> for BoardFundingInfo {
 	type Error = crate::error::Error;
 
-	fn try_from(f: &bark::BoardFundingAddress) -> Result<Self, Self::Error> {
+	fn try_from(f: &bark::BoardFundingSession) -> Result<Self, Self::Error> {
 		let value = serde_json::to_value(f)
 			.map_err(|e| format!("failed to encode board funding address: {}", e))?;
-		let raw: BarkBoardFundingAddress = serde_json::from_value(value)
+		let raw: BarkBoardFundingSession = serde_json::from_value(value)
 			.map_err(|e| format!("failed to decode board funding address: {}", e))?;
 		Ok(Self {
 			address: raw.address,
@@ -997,11 +997,11 @@ impl TryFrom<&bark::BoardFundingAddress> for BoardFundingInfo {
 	}
 }
 
-impl TryFrom<BoardFundingInfo> for bark::BoardFundingAddress {
+impl TryFrom<BoardFundingInfo> for bark::BoardFundingSession {
 	type Error = crate::error::Error;
 
 	fn try_from(f: BoardFundingInfo) -> Result<Self, Self::Error> {
-		let raw = BarkBoardFundingAddress {
+		let raw = BarkBoardFundingSession {
 			address: f.address,
 			user_pubkey: f.user_pubkey,
 			expiry_height: f.expiry_height,
@@ -3622,7 +3622,7 @@ mod tests {
 	#[test]
 	fn board_funding_info_round_trips_through_bark() {
 		let (info, address) = board_funding_info();
-		let upstream = bark::BoardFundingAddress::try_from(info.clone()).unwrap();
+		let upstream = bark::BoardFundingSession::try_from(info.clone()).unwrap();
 		assert_eq!(upstream.address(), &address);
 		assert_eq!(upstream.expiry_height().to_u32(), 1_234);
 		assert_eq!(BoardFundingInfo::try_from(&upstream).unwrap(), info);
@@ -3632,7 +3632,7 @@ mod tests {
 	fn board_funding_info_with_a_bad_pubkey_is_refused() {
 		let (mut info, _) = board_funding_info();
 		info.user_pubkey = "not a pubkey".to_owned();
-		let err = bark::BoardFundingAddress::try_from(info)
+		let err = bark::BoardFundingSession::try_from(info)
 			.expect_err("a malformed pubkey should be refused");
 		assert!(err.message().contains("invalid board funding info"), "{}", err.message());
 	}

@@ -8,13 +8,14 @@ use bitcoin::secp256k1::{schnorr, PublicKey};
 use bitcoin::{self, Amount, FeeRate, OutPoint, ScriptBuf, Transaction, Txid};
 
 use ark::{musig, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
-use ark::vtxo::policy::check_block_delta;
+use ark::vtxo::policy::{check_block_delta, check_block_height};
 use ark::arkoor::{ArkoorCosignRequest, ArkoorCosignResponse, ArkoorDestination};
 use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignResponse};
 use ark::attestations::{
 	ArkoorCosignAttestation, DelegatedRoundParticipationAttestation, ForfeitNoncesAttestation, LightningReceiveAttestation, OffboardRequestAttestation, RoundAttemptAttestation, RoundParticipationStatusAttestation, VtxoStatusAttestation
 };
-use ark::board::BoardCosignResponse;
+use ark::board::{BoardRegisterAttestation, UncheckedBoardParams};
+use ark::board::legacy::BoardCosignResponse;
 use ark::fees::PpmFeeRate;
 use ark::forfeit::HashLockedForfeitBundle;
 use ark::lightning::{PaymentHash, Preimage};
@@ -168,6 +169,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			required_board_confirmations: v.required_board_confirmations as u32,
 			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.into(),
 			min_board_amount: v.min_board_amount.to_sat(),
+			max_board_amount: v.max_board_amount.map(|v| v.to_sat()),
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			max_offboard_inputs: v.max_offboard_inputs as u32,
 			max_round_participation_outputs: v.max_round_participation_outputs as u32,
@@ -213,6 +215,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			max_user_invoice_cltv_delta: check_block_delta(v.max_user_invoice_cltv_delta)
 				.map_err(|_| "invalid max_user_invoice_cltv_delta")?,
 			min_board_amount: Amount::from_sat(v.min_board_amount),
+			max_board_amount: v.max_board_amount.map(Amount::from_sat),
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			max_offboard_inputs: v.max_offboard_inputs as usize,
 			// Servers from before this field allowed a whole round.
@@ -798,11 +801,94 @@ impl TryFrom<protos::OffboardRequest> for OffboardRequest {
 	}
 }
 
+impl From<&UncheckedBoardParams> for protos::board_server::BoardParams {
+	fn from(v: &UncheckedBoardParams) -> Self {
+		protos::board_server::BoardParams {
+			user_pubkey: v.user_pubkey.serialize().to_vec(),
+			ephemeral_server_pubkey: v.ephemeral_server_pubkey.serialize().to_vec(),
+			expiry_height: v.expiry_height.into(),
+			exit_delta: v.exit_delta.into(),
+			amount_sat: v.vtxo_amount.to_sat(),
+			funding_vout: v.funding_vout,
+		}
+	}
+}
+
+impl protos::board_server::BoardParams {
+	/// The message doesn't carry the server key, the receiver adds its own. The
+	/// funding tx comes from the request.
+	pub fn into_unchecked(
+		self,
+		server_pubkey: PublicKey,
+		unsigned_funding_tx: Transaction,
+	) -> Result<UncheckedBoardParams, ConvertError> {
+		Ok(UncheckedBoardParams {
+			user_pubkey: PublicKey::from_bytes(&self.user_pubkey)?,
+			server_pubkey,
+			ephemeral_server_pubkey: PublicKey::from_bytes(&self.ephemeral_server_pubkey)?,
+			expiry_height: check_block_height(self.expiry_height)
+				.map_err(|_| "invalid expiry_height")?,
+			exit_delta: check_block_delta(self.exit_delta).map_err(|_| "invalid exit_delta")?,
+			vtxo_amount: Amount::from_sat(self.amount_sat),
+			unsigned_funding_tx,
+			funding_vout: self.funding_vout,
+		})
+	}
+}
+
+impl TryFromBytes for BoardRegisterAttestation {
+	fn from_bytes<T: AsRef<[u8]>>(b: T) -> Result<Self, ConvertError> {
+		Ok(BoardRegisterAttestation::from_signature(schnorr::Signature::from_bytes(b)?))
+	}
+}
+
 #[cfg(test)]
 mod test {
 	use std::str::FromStr;
 	use bitcoin::hex::FromHex;
 	use super::*;
+
+	#[test]
+	fn board_params_take_the_server_key_of_the_receiver() {
+		let user_pubkey = PublicKey::from_str(
+			"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+		).unwrap();
+		let ephemeral_server_pubkey = PublicKey::from_str(
+			"02e4ed0ca35c3b8a2ff675b9b23f4961964b57e130afa607e32a83d2d9a510622b",
+		).unwrap();
+		let sender_server_pubkey = PublicKey::from_str(
+			"020aceb65eed0ee5c512d3718e6f4bd868a7efb58ede7899ffd9bcba09555d4eb8",
+		).unwrap();
+		let receiver_server_pubkey = PublicKey::from_str(
+			"03fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556",
+		).unwrap();
+		let params = UncheckedBoardParams {
+			user_pubkey,
+			server_pubkey: sender_server_pubkey,
+			ephemeral_server_pubkey,
+			expiry_height: check_block_height(100_000_u32).unwrap(),
+			exit_delta: check_block_delta(24_u32).unwrap(),
+			vtxo_amount: Amount::from_sat(100_000),
+			unsigned_funding_tx: Transaction {
+				version: bitcoin::transaction::Version::TWO,
+				lock_time: bitcoin::absolute::LockTime::ZERO,
+				input: vec![],
+				output: vec![],
+			},
+			funding_vout: 1,
+		};
+
+		let proto = protos::board_server::BoardParams::from(&params);
+		let back = proto.into_unchecked(receiver_server_pubkey, params.unsigned_funding_tx.clone()).unwrap();
+
+		assert_eq!(back.server_pubkey, receiver_server_pubkey);
+		assert_eq!(back.user_pubkey, params.user_pubkey);
+		assert_eq!(back.ephemeral_server_pubkey, params.ephemeral_server_pubkey);
+		assert_eq!(back.expiry_height, params.expiry_height);
+		assert_eq!(back.exit_delta, params.exit_delta);
+		assert_eq!(back.vtxo_amount, params.vtxo_amount);
+		assert_eq!(back.funding_vout, params.funding_vout);
+	}
 
 	#[test]
 	fn arkoor_cosign_request_without_checkpoint_is_rejected() {
@@ -850,6 +936,7 @@ mod test {
 			required_board_confirmations: 1,
 			max_user_invoice_cltv_delta: 50,
 			min_board_amount: 0,
+			max_board_amount: None,
 			ln_receive_anti_dos_required: false,
 			#[allow(deprecated)]
 			offboard_feerate_sat_vkb: 1000,

@@ -430,10 +430,14 @@ impl TestContext {
 			max_round_participation_outputs: 4,
 			round_forfeit_nonces_timeout: Duration::from_secs(30),
 			round_withheld_signatures_ban: BlockDelta::new(9),
-			required_board_confirmations: constants::BOARD_CONFIRMATIONS as usize,
+			board_trust_confirmations: constants::BOARD_CONFIRMATIONS as usize,
+			board_register_confirmations: 0,
+			board_cosign_session_timeout: Duration::from_secs(600),
+			max_board_cosign_sessions: 10_000,
 			min_trusted_confs: 1,
 			max_vtxo_amount: None,
 			max_board_amount: None,
+			max_legacy_board_amount: None,
 			max_offboard_amount: None,
 			max_arkoor_amount: None,
 			max_ln_send_amount: None,
@@ -481,6 +485,7 @@ impl TestContext {
 				max_pending_accept_reset_streams: None,
 				admin_address: None,
 				integration_address: None,
+				internal_address: None,
 			},
 			bitcoind: server::config::Bitcoind {
 				url: bitcoind.rpc_url(),
@@ -551,6 +556,7 @@ impl TestContext {
 		srv: &Captaind,
 	) -> server::config::watchmand::Config {
 		let sweep_address = srv.wallet_status().await.rounds.address.assume_checked();
+		let captaind_internal_url = srv.config().rpc.internal_address.map(|a| format!("http://{a}"));
 
 		let name = name.as_ref();
 		let data_dir = self.datadir.join(name);
@@ -572,6 +578,7 @@ impl TestContext {
 			network: Network::Regtest,
 			min_trusted_confs: 1,
 			sync_manager_block_poll_interval: Duration::from_millis(100),
+			board_tick_interval: Duration::from_secs(1),
 			otel_collector_endpoint: None,
 			otel_tracing_sampler: Some(1f64),
 			otel_deployment_name: format!("{}/{}", self.test_name, name),
@@ -592,6 +599,7 @@ impl TestContext {
 			},
 			htlc_settlement_poll_interval: Duration::from_secs(5),
 			admin_address: None,
+			captaind_internal_url,
 			bitcoin_address_blocklist: None,
 			bitcoin_address_blocklist_refresh_interval: None,
 		}
@@ -858,7 +866,20 @@ impl TestContext {
 
 		let height = self.bitcoind().get_block_count().await;
 		info!("New chain tip: {}", height);
-		BlockHeight::new(height as u32)
+		let height = BlockHeight::new(u32::try_from(height).expect("block height fits in u32"));
+		self.await_watchmands_sync(height).await;
+		height
+	}
+
+	/// Waits until the watchmand of every test server reached `tip`. watchmand
+	/// creates board vtxos, so a wallet synced after this sees them.
+	pub async fn await_watchmands_sync(&self, tip: BlockHeight) {
+		let captainds = self.captainds.lock().unwrap().clone();
+		for srv in captainds {
+			if let Some(watchmand) = srv.try_watchmand() {
+				watchmand.wait_for_sync_height(tip).await;
+			}
+		}
 	}
 
 	/// Generated a block using the central bitcoind without waiting for propagation
@@ -894,6 +915,10 @@ impl TestContext {
 		}
 		self.bitcoind().generate(crate::constants::BOARD_CONFIRMATIONS).await;
 		self.await_block_count_sync().await;
+
+		// watchmand creates the board vtxos once the funding txs have the trust depth.
+		let tip = BlockHeight::new(u32::try_from(self.bitcoind().get_block_count().await)?);
+		self.await_watchmands_sync(tip).await;
 
 		wallet.sync().await;
 

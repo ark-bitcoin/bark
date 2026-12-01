@@ -73,7 +73,7 @@ use crate::movement::update::MovementUpdate;
 use crate::persist::BarkPersister;
 use crate::persist::models::{
 	PaidInvoice, RoundStateId, SerdeExitChildTx, SerdeRoundState, SerdeVtxo, SerdeVtxoKey,
-	SettledLightningReceive, StoredExit, StoredRoundState, Unlocked, wallet_vtxo_from_full,
+	SettledLightningReceive, StoredBoard, StoredExit, StoredRoundState, Unlocked, wallet_vtxo_from_full,
 };
 use crate::round::RoundState;
 use crate::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind};
@@ -117,6 +117,8 @@ pub mod partition {
 	/// An index from [WalletActionId] to the movement that action owns, so a
 	/// re-driven action step reuses its movement instead of duplicating it.
 	pub const MOVEMENT_ACTION: u8 = 17;
+	/// Boards of the board service, keyed by [WalletActionId].
+	pub const BOARD: u8 = 18;
 
 	pub const LAST_IDS: u8 = u8::MAX;
 }
@@ -1059,6 +1061,23 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		self.inner.write().await
 			.delete(partition::WALLET_ACTION_CHECKPOINT, id.as_bytes()).await?;
 		Ok(())
+	}
+
+	async fn store_board(&self, board: &StoredBoard) -> anyhow::Result<()> {
+		let key = board.action_id.as_bytes();
+		let mut lock = self.inner.write().await;
+		if lock.get(partition::BOARD, key).await?.is_some() {
+			return Ok(());
+		}
+		let record = Record::from_data(partition::BOARD, key, None, board)?;
+		lock.put(record).await
+	}
+
+	async fn get_board(&self, action_id: &WalletActionId) -> anyhow::Result<Option<StoredBoard>> {
+		match self.inner.read().await.get(partition::BOARD, action_id.as_bytes()).await? {
+			Some(record) => Ok(Some(record.to_data()?)),
+			None => Ok(None),
+		}
 	}
 
 	async fn record_paid_invoice(

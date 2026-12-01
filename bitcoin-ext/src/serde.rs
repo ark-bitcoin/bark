@@ -193,6 +193,33 @@ pub mod psbt {
 	}
 }
 
+pub mod bytes {
+	//! Module to bytes- or hex-encode a byte vector, like [super::psbt].
+
+	use std::borrow::Cow;
+
+	use serde::{de, Deserialize, Deserializer, Serializer};
+
+	use bitcoin::hex::{DisplayHex, FromHex};
+
+	pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+		if s.is_human_readable() {
+			s.serialize_str(&v.to_lower_hex_string())
+		} else {
+			s.serialize_bytes(v)
+		}
+	}
+
+	pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<u8>, D::Error> {
+		if d.is_human_readable() {
+			let hex = <Cow<'d, str>>::deserialize(d)?;
+			Vec::<u8>::from_hex(hex.as_ref()).map_err(de::Error::custom)
+		} else {
+			Ok(<Cow<'d, [u8]>>::deserialize(d)?.into_owned())
+		}
+	}
+}
+
 
 #[cfg(test)]
 mod test {

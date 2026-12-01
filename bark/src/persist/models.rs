@@ -11,12 +11,13 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use bitcoin::{Amount, Transaction};
-use bitcoin::secp256k1::{Keypair, PublicKey};
-use bitcoin_ext::BlockHeight;
+use bitcoin::{Amount, Psbt, Transaction};
+use bitcoin::secp256k1::{schnorr, Keypair, PublicKey};
+use bitcoin_ext::{BlockDelta, BlockHeight};
 use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
+use ark::board::UncheckedBoardParams;
 use ark::vtxo::Full;
 use ark::mailbox::MailboxIdentifier;
 use ark::tree::signed::{UnlockHash, VtxoTreeSpec};
@@ -24,6 +25,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::rounds::RoundSeq;
 
 use crate::WalletVtxo;
+use crate::actions::WalletActionId;
 use crate::exit::{ExitState, ExitTxOrigin, ExitVtxo};
 use crate::movement::MovementId;
 use crate::lock_manager::LockGuard;
@@ -168,6 +170,42 @@ pub struct PendingBoard {
 	pub amount: Amount,
 	/// The [MovementId] associated with this board.
 	pub movement_id: MovementId,
+}
+
+/// A board cosigned through the board service. Written once, never deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredBoard {
+	pub action_id: WalletActionId,
+	#[serde(with = "bitcoin_ext::serde::psbt")]
+	pub funding_psbt: Psbt,
+	pub movement_id: MovementId,
+	pub user_pubkey: PublicKey,
+	pub server_pubkey: PublicKey,
+	pub ephemeral_server_pubkey: PublicKey,
+	pub expiry_height: BlockHeight,
+	pub exit_delta: BlockDelta,
+	#[serde(with = "bitcoin::amount::serde::as_sat")]
+	pub vtxo_amount: Amount,
+	pub funding_vout: u32,
+	pub exit_sig: schnorr::Signature,
+	/// Opaque to bark, returned to the server unchanged.
+	#[serde(with = "bitcoin_ext::serde::bytes")]
+	pub cosign_attestation: Vec<u8>,
+}
+
+impl StoredBoard {
+	pub fn params(&self) -> UncheckedBoardParams {
+		UncheckedBoardParams {
+			user_pubkey: self.user_pubkey,
+			server_pubkey: self.server_pubkey,
+			ephemeral_server_pubkey: self.ephemeral_server_pubkey,
+			expiry_height: self.expiry_height,
+			exit_delta: self.exit_delta,
+			vtxo_amount: self.vtxo_amount,
+			unsigned_funding_tx: self.funding_psbt.unsigned_tx.clone(),
+			funding_vout: self.funding_vout,
+		}
+	}
 }
 
 /// Replay-protection record for a fully-settled outgoing lightning send.

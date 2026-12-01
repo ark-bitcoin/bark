@@ -21,6 +21,10 @@ network = "regtest"
 # The interval at which the SyncManager polls for new blocks
 sync_manager_block_poll_interval = "100ms"
 
+# The interval at which watchmand creates the vtxos of boards registered after
+# their trust depth
+board_tick_interval = "10s"
+
 # Interval at which the settler polls for cross-process HTLC settlements
 htlc_settlement_poll_interval = "60s"
 
@@ -38,6 +42,11 @@ otel_deployment_name = "my_regtest"
 # Unauthenticated by design and as privileged as shell access to this host.
 # Keep it on loopback.
 #admin_address = "127.0.0.1:3538"
+
+# URL of captaind's internal gRPC API (captaind's rpc.internal_address).
+# watchmand tells captaind there about new mailbox messages, so captaind can
+# push them to its clients. Without it, clients see them on their next read.
+captaind_internal_url = "http://127.0.0.1:3539"
 
 ###############
 # BLOCKLIST   #

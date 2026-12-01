@@ -38,6 +38,7 @@ message MailboxMessage {
 		IncomingLightningPaymentMessage incoming_lightning_payment = 5;
 		RecoveryVtxoIdsMessage recovery_vtxo_ids = 6;
 		LightningSendFinishedMessage lightning_send_finished = 7;
+		BoardVtxoCreatedMessage board_vtxo_created = 8;
 	}
 	// Strictly ascending time based number.
 	uint64 checkpoint = 2;
@@ -71,6 +72,11 @@ message LightningSendFinishedMessage {
 	// Why it failed, present only on failure. A failed notification without
 	// it comes from a server that predates this field.
 	optional core.LightningPaymentFailure failure = 3;
+}
+
+// The server created the board vtxo. It trusts the funding tx from here on.
+message BoardVtxoCreatedMessage {
+	bytes vtxo_id = 1;
 }
 
 message MailboxMessages {

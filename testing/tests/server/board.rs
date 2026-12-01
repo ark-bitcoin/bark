@@ -1,69 +1,68 @@
-//! A board takes two gRPC calls:
+//! A board through the board service takes three gRPC calls:
 //!
-//! - `request_board_cosign`: the client sends the board amount, its utxo and the
-//!   funding tx that creates it. The server checks the request and signs the exit
-//!   tx of the board.
-//! - `register_board_vtxo`: once the funding tx has enough confirmations, the
-//!   client sends the signed vtxo. From then on the server knows the vtxo and it
-//!   can be spent.
+//! - `start_cosign_session`: the server makes an ephemeral server key and a nonce.
+//! - `cosign_board`: the client sends the board and the unsigned funding tx with
+//!   its partial signature. The server returns the exit signature and attests
+//!   to the funding outpoint.
+//! - `register_board`: once the funding tx is in the mempool, the client
+//!   registers the board and names the mailbox for its notification.
+//!
+//! watchmand creates the vtxo once the funding tx has the server's trust depth.
 
 use std::collections::HashMap;
 use std::str::FromStr;
 
 use bitcoin::{absolute, transaction, Address, Amount, Network, OutPoint, ScriptBuf, Sequence};
 use bitcoin::{Transaction, TxIn, TxOut, Txid, Witness};
-use bitcoin::secp256k1::{Keypair, PublicKey, rand::thread_rng};
+use bitcoin::secp256k1::{schnorr, Keypair, PublicKey, rand::thread_rng};
 use bitcoincore_rpc::RpcApi;
 use bitcoincore_rpc::json::CreateRawTransactionInput;
-use server::database::Db;
-use server_log::{ArkFeeRecorded, BoardAttemptBlockedAddress};
-use server_rpc::protos;
+use server_log::BoardAttemptBlockedAddress;
+use server_rpc::{protos, TryFromBytes};
 
-use ark::{ProtocolEncoding, SECP};
-use ark::attestations::VtxoStatusAttestation;
-use ark::board::{state, BoardBuilder, BoardCosignResponse};
+use ark::{ProtocolEncoding, Vtxo, SECP};
+use ark::vtxo::Full;
+use ark::board::{
+	funding_script_pubkey, BoardRegisterAttestation, UncheckedBoardParams,
+};
 use ark::fees::{BoardFees, PpmFeeRate};
+use ark::mailbox::{BlindedMailboxIdentifier, MailboxAuthorization, MailboxIdentifier};
 use ark::musig;
 
-use bitcoin_ext::{BlockHeight, P2TR_DUST_SAT};
+use bitcoin_ext::{BlockDelta, BlockHeight};
 
 use ark_testing::{sat, TestContext};
 
 #[tokio::test]
-async fn board_validates_requests_and_replays_retries() {
-	let ctx = TestContext::new("server/board_validates_requests_and_replays_retries").await;
+async fn board_service_validates_requests_and_creates_vtxos() {
+	let ctx = TestContext::new("server/board_service_validates_requests_and_creates_vtxos").await;
 	let blocklist_path = ctx.datadir.join("blocklist.txt");
 	tokio::fs::write(&blocklist_path, "").await.unwrap();
 	// Share the bitcoind, so txs reach the server without waiting for relay.
 	let cfg_blocklist_path = blocklist_path.clone();
-	let srv = ctx.captaind("server").bitcoind(ctx.bitcoind_arc()).no_vtxo_pool().cfg(move |cfg| {
+	let srv = ctx.captaind("server").bitcoind(ctx.bitcoind_arc()).no_vtxo_pool().watchmand().cfg(move |cfg| {
 		cfg.bitcoin_address_blocklist = Some(cfg_blocklist_path);
-		// No minimum of its own, so the dust limit is the minimum.
 		cfg.min_board_amount = Amount::ZERO;
 		cfg.max_board_amount = Some(sat(500_000));
-		// 100 sat + 0.1%, so a board of 100_000 sat pays 200 sat and one of 500_000 sat pays 600 sat.
+		// A flat 1_000 sat, so a funding output of 101_000 sat makes a vtxo of 100_000 sat.
 		cfg.fees.board = BoardFees {
 			min_fee: Amount::ZERO,
-			base_fee: sat(100),
-			ppm: PpmFeeRate(1_000),
+			base_fee: sat(1_000),
+			ppm: PpmFeeRate(0),
 		};
+		cfg.max_board_cosign_sessions = 3;
 	}).create().await;
 	let info = srv.ark_info().await;
-	let mut rpc = srv.get_public_rpc().await;
+	let mut rpc = srv.get_board_public_rpc().await;
+	let mut ark_rpc = srv.get_public_rpc().await;
+	let client = ctx.bitcoind().sync_client();
+	let trust = u32::try_from(srv.config().board_trust_confirmations).unwrap();
 
 	let tip = async || BlockHeight::new(u32::try_from(ctx.bitcoind().get_block_count().await).unwrap());
-	// Mines `n` blocks on top of `txid` and waits until the server has seen them.
-	let confirm = async |txid: Txid, n: u32| {
-		ctx.bitcoind().await_transaction(txid).await;
+	// Mines `n` blocks and waits until watchmand has seen them.
+	let generate = async |n: u32| {
 		ctx.bitcoind().generate(n).await;
-		srv.wait_for_sync_height(tip().await).await;
-	};
-	let new_board = |server_pubkey: PublicKey, expiry: BlockHeight| {
-		let key = Keypair::new(&SECP, &mut thread_rng());
-		let builder = BoardBuilder::new(
-			key.public_key(), expiry, server_pubkey, info.vtxo_exit_delta,
-		).unwrap();
-		(key, builder)
+		srv.watchmand().wait_for_sync_height(tip().await).await;
 	};
 	// Adds the address of `script` to the blocklist.
 	let block = async |script: &ScriptBuf| {
@@ -74,20 +73,27 @@ async fn board_validates_requests_and_replays_retries() {
 		srv.get_blocklist_rpc().await.reload_blocklist(protos::Empty {}).await.unwrap();
 		address
 	};
-	// Pays `amount` to the funding output of `builder`. Returns the funding tx and the board utxo.
-	let fund = async |builder: &BoardBuilder<state::Preparing>, amount: Amount| {
-		let script = builder.funding_script_pubkey();
-		let address = Address::from_script(&script, Network::Regtest).unwrap();
-		let txid = ctx.bitcoind().fund_addr(&address, amount).await;
-		let funding_tx = ctx.bitcoind().await_transaction(txid).await;
-		let vout = funding_tx.output.iter().position(|o| o.script_pubkey == script).unwrap();
-		let utxo = OutPoint::new(txid, u32::try_from(vout).unwrap());
-		(funding_tx, utxo)
+	// Starts a board cosign session. Returns the ephemeral server pubkey and the server nonce.
+	let prepare = async || {
+		let resp = srv.get_board_public_rpc().await.start_cosign_session(protos::Empty {}).await?.into_inner();
+		let ephemeral_server_pubkey = PublicKey::from_bytes(&resp.ephemeral_server_pubkey).unwrap();
+		let pub_nonce = musig::PublicNonce::from_bytes(&resp.ephemeral_server_pub_nonce).unwrap();
+		Ok::<_, tonic::Status>((ephemeral_server_pubkey, pub_nonce))
 	};
-	// Like `fund` for 100_000 sat, but the funding tx spends a utxo of `source`. The
-	// rest of the utxo goes to fees.
-	let fund_from = async |source: &Address, builder: &BoardBuilder<state::Preparing>| {
-		let client = ctx.bitcoind().sync_client();
+	// An unsigned funding tx that pays `value` to `script`, funded by the wallet of bitcoind.
+	let fund = |script: &ScriptBuf, value: Amount| {
+		let address = Address::from_script(script, Network::Regtest).unwrap();
+		let outputs = HashMap::from([(address.to_string(), value)]);
+		let raw_tx = client.create_raw_transaction_hex(&[], &outputs, None, None).unwrap();
+		let funded = client.fund_raw_transaction(&*raw_tx, None, None).unwrap();
+		bitcoin::consensus::deserialize::<Transaction>(&funded.hex).unwrap()
+	};
+	// An unsigned funding tx that pays 101_000 sat to `script` from a new utxo
+	// of `source`. The rest of the utxo goes to fees.
+	//
+	// `source` may be blocked later, so the wallet never spends the utxo
+	// elsewhere.
+	let fund_from = async |source: &Address, script: &ScriptBuf| {
 		let source_txid = ctx.bitcoind().fund_addr(source, sat(110_000)).await;
 		let source_tx = ctx.bitcoind().await_transaction(source_txid).await;
 		let source_vout = source_tx.output.iter()
@@ -97,433 +103,466 @@ async fn board_validates_requests_and_replays_retries() {
 			vout: u32::try_from(source_vout).unwrap(),
 			sequence: None,
 		};
-		let script = builder.funding_script_pubkey();
-		let address = Address::from_script(&script, Network::Regtest).unwrap();
-		let outputs = HashMap::from([(address.to_string(), sat(100_000))]);
-		let raw_tx = client.create_raw_transaction(&[input], &outputs, None, None).unwrap();
-		let signed_tx = client.sign_raw_transaction_with_wallet(&raw_tx, None, None)
-			.unwrap().transaction().unwrap();
-		let txid = client.send_raw_transaction(&signed_tx).unwrap();
-		let funding_tx = ctx.bitcoind().await_transaction(txid).await;
-		let vout = funding_tx.output.iter().position(|o| o.script_pubkey == script).unwrap();
-		(funding_tx, OutPoint::new(txid, u32::try_from(vout).unwrap()))
+		client.lock_unspent(&[OutPoint::new(input.txid, input.vout)]).unwrap();
+		let address = Address::from_script(script, Network::Regtest).unwrap();
+		let outputs = HashMap::from([(address.to_string(), sat(101_000))]);
+		client.create_raw_transaction(&[input], &outputs, None, None).unwrap()
 	};
-	let cosign_request = |key: &Keypair, nonce: &musig::PublicNonce, expiry: BlockHeight, amount: Amount, utxo: OutPoint, funding_tx: &Transaction| {
-		protos::BoardCosignRequest {
-			amount: amount.to_sat(),
-			utxo: utxo.serialize(),
-			expiry_height: expiry.to_u32(),
-			user_pubkey: key.public_key().serialize().to_vec(),
-			pub_nonce: nonce.serialize().to_vec(),
-			funding_tx: bitcoin::consensus::serialize(funding_tx),
+	// The board params of a vtxo of `vtxo_amount` on the output of
+	// `unsigned_funding_tx` that pays to the funding script.
+	let board_params = |
+		user: &Keypair,
+		ephemeral_server_pubkey: PublicKey,
+		expiry: BlockHeight,
+		vtxo_amount: Amount,
+		unsigned_funding_tx: Transaction,
+	| {
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let funding_vout = unsigned_funding_tx.output.iter()
+			.position(|o| o.script_pubkey == script).unwrap();
+		UncheckedBoardParams {
+			user_pubkey: user.public_key(),
+			server_pubkey: info.server_pubkey,
+			ephemeral_server_pubkey,
+			expiry_height: expiry,
+			exit_delta: info.vtxo_exit_delta,
+			vtxo_amount,
+			unsigned_funding_tx,
+			funding_vout: u32::try_from(funding_vout).unwrap(),
 		}
 	};
+	let cosign_request = |unchecked: &UncheckedBoardParams, user: &Keypair, server_nonce| {
+		let params = unchecked.clone().check().unwrap();
+		let (user_pub_nonce, user_partial_sig) = params.user_sign(user, &server_nonce).unwrap();
+		protos::board_server::CosignBoardRequest {
+			board: Some(unchecked.into()),
+			unsigned_funding_tx: bitcoin::consensus::serialize(&unchecked.unsigned_funding_tx),
+			user_pub_nonce: user_pub_nonce.serialize().to_vec(),
+			user_partial_sig: user_partial_sig.serialize().to_vec(),
+		}
+	};
+	// Prepares a session and asks a cosign of a vtxo of `vtxo_amount` on a
+	// funding output of `funding_value`.
+	let try_cosign = async |
+		user: &Keypair,
+		expiry: BlockHeight,
+		exit_delta: BlockDelta,
+		vtxo_amount: Amount,
+		funding_value: Amount,
+	| {
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = UncheckedBoardParams {
+			exit_delta,
+			..board_params(user, ephemeral_server_pubkey, expiry, vtxo_amount, fund(&script, funding_value))
+		};
+		let request = cosign_request(&unchecked, user, server_nonce);
+		let resp = srv.get_board_public_rpc().await.cosign_board(request).await?.into_inner();
+		Ok::<_, tonic::Status>((unchecked, resp))
+	};
+	// Cosigns a board of 100_000 sat that expires after the vtxo lifetime.
+	let cosign = async |user: &Keypair| {
+		let expiry = tip().await + info.vtxo_lifetime;
+		try_cosign(user, expiry, info.vtxo_exit_delta, sat(100_000), sat(101_000)).await.unwrap()
+	};
+	// Signs the funding tx with the wallet of bitcoind and broadcasts it.
+	let send_funding_tx = async |unchecked: &UncheckedBoardParams| {
+		let signed = client.sign_raw_transaction_with_wallet(&unchecked.unsigned_funding_tx, None, None)
+			.unwrap().transaction().unwrap();
+		let txid = client.send_raw_transaction(&signed).unwrap();
+		ctx.bitcoind().await_transaction(txid).await;
+		txid
+	};
+	// The register request of a board, with its notification sent to `mailbox_id`.
+	let register_request = |
+		unchecked: &UncheckedBoardParams,
+		user: &Keypair,
+		resp: &protos::board_server::CosignBoardResponse,
+		mailbox_id: MailboxIdentifier,
+	| {
+		let utxo = unchecked.clone().check().unwrap().utxo();
+		// The wallet can't sign a funding tx whose inputs are spent, so take a sent one from the node.
+		let signed = client.get_raw_transaction(&utxo.txid, None).unwrap_or_else(|_| {
+			client.sign_raw_transaction_with_wallet(&unchecked.unsigned_funding_tx, None, None)
+				.unwrap().transaction().unwrap()
+		});
+		let blinded_mailbox_id = BlindedMailboxIdentifier::new(mailbox_id, info.mailbox_pubkey, user).unwrap();
+		protos::board_server::RegisterBoardRequest {
+			board: Some(unchecked.into()),
+			signed_funding_tx: bitcoin::consensus::serialize(&signed),
+			exit_sig: resp.exit_sig.clone(),
+			cosign_attestation: resp.cosign_attestation.clone(),
+			blinded_mailbox_id: <[u8; 33]>::from(blinded_mailbox_id).to_vec(),
+			register_attestation: BoardRegisterAttestation::new(utxo, blinded_mailbox_id, user)
+				.signature().serialize().to_vec(),
+		}
+	};
+	// The vtxo that a cosigned board creates.
+	let board_vtxo = |unchecked: &UncheckedBoardParams, resp: &protos::board_server::CosignBoardResponse| {
+		let exit_sig = schnorr::Signature::from_bytes(&resp.exit_sig).unwrap();
+		unchecked.clone().check().unwrap().build_vtxo(exit_sig).unwrap()
+	};
+	let vtxo_request = |vtxo: &Vtxo<Full>| protos::GetVtxoRequest { vtxo_id: vtxo.id().to_bytes().to_vec() };
+	let mailbox_id = MailboxIdentifier::from_pubkey(Keypair::new(&SECP, &mut thread_rng()).public_key());
 
 	// Board a utxo and register it
-	let board_vtxo = Box::pin(async {
-		// A board of 500_000 sat, the max_board_amount. The fee leaves a vtxo of 499_400 sat.
-		let tip = tip().await;
-		let expiry = tip + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(500_000)).await;
-		let builder = builder.set_funding_details(sat(500_000), sat(600), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(500_000), utxo, &funding_tx);
-
-		// Below the dust limit
-		let bad = protos::BoardCosignRequest { amount: P2TR_DUST_SAT - 1, ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board amount must be at least 0.00000330 BTC"), "{err}");
+	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let expiry = tip().await + info.vtxo_lifetime;
+		let delta = info.vtxo_exit_delta;
 
 		// Over max_board_amount
-		let bad = protos::BoardCosignRequest { amount: 500_001, ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		let err = try_cosign(&user, expiry, delta, sat(500_001), sat(501_001)).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board amount exceeds limit of 0.00500000 BTC"), "{err}");
+		assert!(err.message().contains("above the maximum"), "{err}");
 
-		// Expires 65_536 blocks after the tip, far beyond the vtxo lifetime
-		let bad = protos::BoardCosignRequest { expiry_height: tip.to_u32() + 65_536, ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		// Pays 500 sat of fee, the server needs 1_000 sat
+		let err = try_cosign(&user, expiry, delta, sat(100_000), sat(100_500)).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("is too high"), "{err}");
+		assert!(err.message().contains("below the required fee"), "{err}");
 
-		// The lifetime is the highest multiple of 65_536 blocks the server accepts as a height
-		let offset = ark::vtxo::policy::MAX_BLOCK_HEIGHT.to_u32() - tip.to_u32();
-		let bad = protos::BoardCosignRequest { expiry_height: tip.to_u32() + (offset - offset % 65_536), ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		// Expires twice the vtxo lifetime after the tip
+		let err = try_cosign(&user, expiry + info.vtxo_lifetime, delta, sat(100_000), sat(101_000)).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("is too high"), "{err}");
+		assert!(err.message().contains("lifetime"), "{err}");
 
-		// Sends no funding tx
-		let bad = protos::BoardCosignRequest { funding_tx: vec![], ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		// Uses another exit delta than the server
+		let err = try_cosign(&user, expiry, delta + BlockDelta::from(1u16), sat(100_000), sat(101_000)).await.unwrap_err();
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+		assert!(err.message().contains("exit delta"), "{err}");
+
+		// Sends a signed funding tx
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), fund(&script, sat(101_000)));
+		let mut request = cosign_request(&unchecked, &user, server_nonce);
+		let signed = client.sign_raw_transaction_with_wallet(&unchecked.unsigned_funding_tx, None, None)
+			.unwrap().transaction().unwrap();
+		request.unsigned_funding_tx = bitcoin::consensus::serialize(&signed);
+		let err = rpc.cosign_board(request).await.unwrap_err();
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+		assert!(err.message().contains("signed"), "{err}");
+
+		// The server cosigns a valid board once
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), fund(&script, sat(101_000)));
+		let params = unchecked.clone().check().unwrap();
+		let request = cosign_request(&unchecked, &user, server_nonce);
+		let resp = rpc.cosign_board(request.clone()).await.unwrap().into_inner();
+		let vtxo = board_vtxo(&unchecked, &resp);
+		vtxo.validate(params.unsigned_funding_tx()).unwrap();
+		let err = rpc.cosign_board(request).await.unwrap_err();
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+		assert!(err.message().contains("no board cosign session"), "{err}");
+
+		let mailbox_key = Keypair::new(&SECP, &mut thread_rng());
+		let mailbox_id = MailboxIdentifier::from_pubkey(mailbox_key.public_key());
+		let register = register_request(&unchecked, &user, &resp, mailbox_id);
+		send_funding_tx(&unchecked).await;
+
+		// A register attestation for another mailbox is refused
+		let other = register_request(&unchecked, &user, &resp, MailboxIdentifier::from_pubkey(
+			Keypair::new(&SECP, &mut thread_rng()).public_key(),
+		));
+		let err = rpc.register_board(protos::board_server::RegisterBoardRequest {
+			blinded_mailbox_id: other.blinded_mailbox_id,
+			..register.clone()
+		}).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 
-		// The funding tx has no output at the utxo's vout
-		let vout = u32::try_from(funding_tx.output.len()).unwrap();
-		let bad = protos::BoardCosignRequest { utxo: OutPoint::new(utxo.txid, vout).serialize(), ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		// A cosign attestation that the server didn't sign is refused
+		let err = rpc.register_board(protos::board_server::RegisterBoardRequest {
+			cosign_attestation: register.register_attestation.clone(),
+			..register.clone()
+		}).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board outpoint does not match funding tx (vout)"), "{err}");
+		assert!(err.message().contains("invalid cosign attestation"), "{err}");
 
-		// The utxo is an output of another tx
-		let other = OutPoint::new(funding_tx.input[0].previous_output.txid, 0);
-		let bad = protos::BoardCosignRequest { utxo: other.serialize(), ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
+		// An unsigned funding tx is refused
+		let err = rpc.register_board(protos::board_server::RegisterBoardRequest {
+			signed_funding_tx: bitcoin::consensus::serialize(&unchecked.unsigned_funding_tx),
+			..register.clone()
+		}).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board outpoint does not match funding tx (txid)"), "{err}");
+		assert!(err.message().contains("funding tx is not signed"), "{err}");
 
-		// Claims a different amount than the funding output pays
-		let bad = protos::BoardCosignRequest { amount: 499_777, ..req.clone() };
-		let err = rpc.request_board_cosign(bad).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("does not match funding tx output value"), "{err}");
+		// The board registers while its funding tx is in the mempool. A client
+		// that lost the first response registers again.
+		let first = rpc.register_board(register.clone()).await.unwrap().into_inner();
+		assert!(!first.trusted);
+		assert_eq!(first.expected_trust_height, None);
+		rpc.register_board(register.clone()).await.unwrap();
 
-		// A client that lost the first response sends the same request again.
-		let cosign = rpc.request_board_cosign(req.clone()).await.unwrap().into_inner();
-		let retry = rpc.request_board_cosign(req).await.unwrap().into_inner();
-		// Both responses sign the client's exit tx.
-		let cosign = BoardCosignResponse::try_from(cosign).unwrap();
-		let retry = BoardCosignResponse::try_from(retry).unwrap();
-		assert!(builder.verify_cosign_response(&cosign));
-		assert!(builder.verify_cosign_response(&retry));
-		let vtxo = builder.build_vtxo(&cosign, &key).unwrap();
-		let register = protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() };
+		// One block short of the trust depth, the board has no vtxo yet
+		generate(trust - 1).await;
+		ark_rpc.get_vtxo(vtxo_request(&vtxo)).await.unwrap_err();
 
-		// Another board on the same utxo with another expiry would have the same
-		// id, as the exit tx doesn't commit to the expiry. Its funding script
-		// does, so the utxo doesn't pay it.
-		let other_builder = BoardBuilder::new(
-			key.public_key(), expiry + 1, info.server_pubkey, info.vtxo_exit_delta,
-		).unwrap()
-			.set_funding_details(sat(500_000), sat(600), utxo).unwrap()
-			.generate_user_nonces();
-		let other_req = cosign_request(
-			&key, other_builder.user_pub_nonce(), expiry + 1, sat(500_000), utxo, &funding_tx,
-		);
-		let err = rpc.request_board_cosign(other_req).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("does not pay the board script"), "{err}");
-		let register_chain = protos::RegisterVtxoTransactionsRequest { vtxos: vec![vtxo.serialize()] };
+		// At the trust depth, watchmand creates the vtxo, and captaind pushes the
+		// announcement to the mailbox's subscribers
+		let mut subscription = srv.get_mailbox_public_rpc().await.subscribe_mailbox(
+			protos::mailbox_server::MailboxRequest {
+				mailbox_id: mailbox_id.serialize(),
+				authorization: Some(MailboxAuthorization::new(
+					&mailbox_key, chrono::Local::now() + std::time::Duration::from_secs(300),
+				).serialize().to_vec()),
+				checkpoint: 0,
+			},
+		).await.unwrap().into_inner();
+		generate(1).await;
+		let stored = ark_rpc.get_vtxo(vtxo_request(&vtxo)).await.unwrap().into_inner().vtxo;
+		assert_eq!(Vtxo::<Full>::deserialize(&stored).unwrap().id(), vtxo.id());
+		let message = tokio::time::timeout(std::time::Duration::from_secs(10), subscription.message())
+			.await.expect("no mailbox message pushed").unwrap().unwrap();
+		let Some(protos::mailbox_server::mailbox_message::Message::BoardVtxoCreated(created)) = message.message else {
+			panic!("expected a board vtxo created message, got {:?}", message.message);
+		};
+		assert_eq!(created.vtxo_id, vtxo.id().to_bytes().to_vec());
 
-		// The server knows the vtxo only once its board is registered
-		let err = rpc.register_vtxo_transactions(register_chain).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::NotFound, "{err}");
-		assert!(err.message().contains("vtxo not found"), "{err}");
+		// Registering a trusted board says so
+		assert!(rpc.register_board(register).await.unwrap().into_inner().trusted);
+	}).await;
 
-		// The funding tx is unconfirmed. The client may retry: the funding tx confirms later.
-		let err = rpc.register_board_vtxo(register.clone()).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::Internal, "{err}");
-		assert!(err.message().contains("unconfirmed"), "{err}");
+	// Register a board whose funding tx isn't on the network: the server submits it
+	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (unchecked, resp) = cosign(&user).await;
+		rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id)).await.unwrap();
+		let txid = unchecked.unsigned_funding_tx.compute_txid();
+		assert!(client.get_raw_mempool().unwrap().contains(&txid));
+	}).await;
 
-		// The funding tx is one confirmation short
-		let required = u32::try_from(srv.config().required_board_confirmations).unwrap();
-		confirm(utxo.txid, required - 1).await;
-		let err = rpc.register_board_vtxo(register.clone()).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::Internal, "{err}");
-		assert!(err.message().contains(&format!("requires {required}")), "{err}");
+	// Register a board after its funding tx confirmed
+	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (unchecked, resp) = cosign(&user).await;
+		send_funding_tx(&unchecked).await;
+		generate(1).await;
 
-		// With enough confirmations the board registers, and the server records its fee.
-		confirm(utxo.txid, 1).await;
-		let mut fees = srv.subscribe_log::<ArkFeeRecorded>();
-		rpc.register_board_vtxo(register.clone()).await.unwrap();
-		let fee = fees.recv().await.unwrap();
-		assert_eq!(fee.op_type, "board");
-		assert_eq!(fee.net_fee_sat, 600);
-		assert_eq!(fee.user_fee_sat, 600);
-		assert_eq!(fee.routing_fee_sat, None);
-		assert_eq!(fee.round_seq, None);
-
-		// A client that lost the first response registers again, a block later.
-		confirm(utxo.txid, 1).await;
-		rpc.register_board_vtxo(register).await.unwrap();
-
-		let status = rpc.get_vtxo_status(protos::GetVtxoStatusRequest {
-			vtxo_id: vtxo.id().to_bytes().to_vec(),
-			attestation: VtxoStatusAttestation::new(vtxo.id(), &key).serialize(),
-		}).await.unwrap().into_inner();
-		assert_eq!(status.spend_state(), protos::VtxoSpendState::Spendable);
-
-		vtxo
+		// The server expects to trust it once the funding tx has the trust depth
+		let funding_height = u32::from(tip().await);
+		let registered = rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id))
+			.await.unwrap().into_inner();
+		assert!(!registered.trusted);
+		assert_eq!(registered.expected_trust_height, Some(funding_height + trust - 1));
+		generate(trust - 1).await;
+		ark_rpc.get_vtxo(vtxo_request(&board_vtxo(&unchecked, &resp))).await.unwrap();
 	}).await;
 
 	// The server only cosigns a funding tx whose inputs spend txs that bitcoind knows
 	Box::pin(async {
-		// One output of 100_000 sat, spending `inputs`. The server never
-		// broadcasts the funding tx, so it needn't be signed.
-		let key = Keypair::new(&SECP, &mut thread_rng());
-		let (_sec_nonce, nonce) = musig::nonce_pair(&key);
+		let user = Keypair::new(&SECP, &mut thread_rng());
 		let expiry = tip().await + info.vtxo_lifetime;
-		let script = BoardBuilder::new(
-			key.public_key(), expiry, info.server_pubkey, info.vtxo_exit_delta,
-		).unwrap().funding_script_pubkey();
-		let funding_tx_spending = |inputs: &[OutPoint]| Transaction {
-			version: transaction::Version::TWO,
-			lock_time: absolute::LockTime::ZERO,
-			input: inputs.iter().map(|p| TxIn {
-				previous_output: *p,
-				script_sig: ScriptBuf::new(),
-				sequence: Sequence::ZERO,
-				witness: Witness::new(),
-			}).collect(),
-			output: vec![TxOut { value: sat(100_000), script_pubkey: script.clone() }],
+		// Asks a cosign of a board on a funding tx that spends `inputs`. The
+		// server never broadcasts the funding tx, so it needn't be signed.
+		let cosign_spending = async |inputs: &[OutPoint]| {
+			let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+			let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+			let funding_tx = Transaction {
+				version: transaction::Version::TWO,
+				lock_time: absolute::LockTime::ZERO,
+				input: inputs.iter().map(|p| TxIn {
+					previous_output: *p,
+					script_sig: ScriptBuf::new(),
+					sequence: Sequence::ZERO,
+					witness: Witness::new(),
+				}).collect(),
+				output: vec![TxOut { value: sat(101_000), script_pubkey: script }],
+			};
+			let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), funding_tx);
+			srv.get_board_public_rpc().await.cosign_board(cosign_request(&unchecked, &user, server_nonce)).await
 		};
 
 		// Spends a tx that bitcoind has never seen
 		let unknown = Txid::from_str("0000000000000000000000000000000000000000000000000000000000000001").unwrap();
-		let funding_tx = funding_tx_spending(&[OutPoint::new(unknown, 0)]);
-		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
-		let req = cosign_request(&key, &nonce, expiry, sat(100_000), utxo, &funding_tx);
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
+		let err = cosign_spending(&[OutPoint::new(unknown, 0)]).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains(&format!("unknown input tx {unknown}")), "{err}");
 
-		// Spends a vtxo, which has no output onchain
-		let funding_tx = funding_tx_spending(&[board_vtxo.id().to_point()]);
-		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
-		let req = cosign_request(&key, &nonce, expiry, sat(100_000), utxo, &funding_tx);
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains(&format!("input is a VTXO: {}", board_vtxo.id())), "{err}");
-
-		// Spends a tx that is still in the mempool, which the server accepts.
+		// Spends a tx that is still in the mempool, which the server accepts
 		let address = ctx.bitcoind().get_new_address();
 		let input_txid = ctx.bitcoind().fund_addr(&address, sat(200_000)).await;
-		let funding_tx = funding_tx_spending(&[OutPoint::new(input_txid, 0)]);
-		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
-		let req = cosign_request(&key, &nonce, expiry, sat(100_000), utxo, &funding_tx);
-		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
-		BoardCosignResponse::try_from(cosign).unwrap();
+		let input_tx = ctx.bitcoind().await_transaction(input_txid).await;
+		let input_vout = input_tx.output.iter()
+			.position(|o| o.script_pubkey == address.script_pubkey()).unwrap();
+		cosign_spending(&[OutPoint::new(input_txid, u32::try_from(input_vout).unwrap())]).await.unwrap();
 	}).await;
 
-	// Register a board cosigned by another server
+	// Exit a board before the server trusts it
 	Box::pin(async {
-		// The client holds both keys, so it could sign a second spend of the board utxo.
-		let other_server = Keypair::new(&SECP, &mut thread_rng());
-		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(other_server.public_key(), expiry);
-		let (_funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(200), utxo).unwrap()
-			.generate_user_nonces();
-		let cosign = BoardBuilder::new_for_cosign(
-			key.public_key(), expiry, other_server.public_key(), info.vtxo_exit_delta,
-			sat(100_000), sat(200), utxo, *builder.user_pub_nonce(),
-		).unwrap().server_cosign(&other_server);
-		let vtxo = builder.build_vtxo(&cosign, &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (registered, registered_resp) = cosign(&user).await;
+		send_funding_tx(&registered).await;
+		let (unregistered, unregistered_resp) = cosign(&user).await;
+		send_funding_tx(&unregistered).await;
+		rpc.register_board(register_request(&registered, &user, &registered_resp, mailbox_id))
+			.await.unwrap();
+		generate(1).await;
 
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
-			.await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("server pubkey"), "{err}");
-	}).await;
+		// The exit txs spend the board utxos
+		let registered_vtxo = board_vtxo(&registered, &registered_resp);
+		ctx.broadcast_cpfp(&registered_vtxo.transactions().next().unwrap().tx).await;
+		let unregistered_vtxo = board_vtxo(&unregistered, &unregistered_resp);
+		ctx.broadcast_cpfp(&unregistered_vtxo.transactions().next().unwrap().tx).await;
 
-	// Exit a board before it is registered
-	Box::pin(async {
-		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(200), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
-		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
-
-		// The exit tx spends the board utxo. It is still in the mempool.
-		let exit_tx = vtxo.transactions().next().unwrap().tx;
-		ctx.broadcast_cpfp(&exit_tx).await;
-
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
+		// A board whose exit tx is in the mempool doesn't register
+		let err = rpc.register_board(register_request(&unregistered, &user, &unregistered_resp, mailbox_id))
 			.await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("already spent"), "{err}");
+
+		// A registered board whose exit confirmed never gets its vtxo
+		generate(trust).await;
+		ark_rpc.get_vtxo(vtxo_request(&registered_vtxo)).await.unwrap_err();
+	}).await;
+
+	// The funding tx of a board is reorged out before the server trusts it
+	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (unchecked, resp) = cosign(&user).await;
+		let funding_txid = send_funding_tx(&unchecked).await;
+		rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id)).await.unwrap();
+		generate(1).await;
+		let vtxo = board_vtxo(&unchecked, &resp);
+
+		// Empty blocks replace the funding block, so the funding tx goes back to
+		// the mempool. The daemons are stopped meanwhile: they refuse a bitcoind
+		// tip that goes backward.
+		srv.watchmand().stop().await.unwrap();
+		srv.stop().await.unwrap();
+		let funding_block = client.get_best_block_hash().unwrap();
+		client.invalidate_block(&funding_block).unwrap();
+		for _ in 0..trust {
+			ctx.mine(Vec::<&Transaction>::new()).await;
+		}
+		srv.start().await.unwrap();
+		srv.watchmand().start().await.unwrap();
+		// A restart reserves new ports, so connect again.
+		rpc = srv.get_board_public_rpc().await;
+		ark_rpc = srv.get_public_rpc().await;
+		srv.watchmand().wait_for_sync_height(tip().await).await;
+		assert!(client.get_raw_mempool().unwrap().contains(&funding_txid));
+		ark_rpc.get_vtxo(vtxo_request(&vtxo)).await.unwrap_err();
+
+		// Once the funding tx confirms again, the board gets its vtxo at the trust depth
+		generate(trust).await;
+		ark_rpc.get_vtxo(vtxo_request(&vtxo)).await.unwrap();
 	}).await;
 
 	// Board with a funding tx that pays to a blocked address
 	Box::pin(async {
+		let user = Keypair::new(&SECP, &mut thread_rng());
 		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(200), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let blocked_addr = block(&builder.funding_script_pubkey()).await;
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), fund(&script, sat(101_000)));
+		let blocked_addr = block(&script).await;
 
 		let mut blocked = srv.subscribe_log::<BoardAttemptBlockedAddress>();
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
+		let err = rpc.cosign_board(cosign_request(&unchecked, &user, server_nonce)).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("blocked"), "{err}");
-		// No vtxo exists yet, so the log has no vtxo id.
 		let log = blocked.recv().await.unwrap();
 		assert_eq!(log.address.assume_checked(), blocked_addr);
 		assert_eq!(log.vtxo, None);
-		assert_eq!(log.amount, sat(100_000));
+		assert_eq!(log.amount, sat(101_000));
 	}).await;
 
 	// Board with a funding tx that spends from a blocked address
 	Box::pin(async {
 		let source = ctx.bitcoind().get_new_address();
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let expiry = tip().await + info.vtxo_lifetime;
 
 		// A board cosigned before its source address is blocked
-		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund_from(&source, &builder).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(200), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
-		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), fund_from(&source, &script).await);
+		let resp = rpc.cosign_board(cosign_request(&unchecked, &user, server_nonce)).await.unwrap().into_inner();
+		send_funding_tx(&unchecked).await;
 
 		block(&source.script_pubkey()).await;
 		let mut blocked = srv.subscribe_log::<BoardAttemptBlockedAddress>();
 
 		// The board is refused at registration
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
+		let err = rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id))
 			.await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("blocked"), "{err}");
 		let log = blocked.recv().await.unwrap();
 		assert_eq!(log.address.assume_checked(), source);
-		assert_eq!(log.vtxo, Some(vtxo.id()));
 
 		// A new board from the blocked address is refused at cosign
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund_from(&source, &builder).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(200), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
+		let (ephemeral_server_pubkey, server_nonce) = prepare().await.unwrap();
+		let script = funding_script_pubkey(user.public_key(), info.server_pubkey, ephemeral_server_pubkey, expiry);
+		let unchecked = board_params(&user, ephemeral_server_pubkey, expiry, sat(100_000), fund_from(&source, &script).await);
+		let err = rpc.cosign_board(cosign_request(&unchecked, &user, server_nonce)).await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
 		assert!(err.message().contains("blocked"), "{err}");
 		let log = blocked.recv().await.unwrap();
 		assert_eq!(log.address.assume_checked(), source);
 		assert_eq!(log.vtxo, None);
-		assert_eq!(log.amount, sat(100_000));
+		assert_eq!(log.amount, sat(101_000));
 	}).await;
 
-	// Cosign a board utxo again after the server changed its fee
+	// Register a board cosigned before the server raised its fee
 	Box::pin(async {
-		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		// Cosigns the board utxo with `fee` taken out.
-		let cosign = async |fee: Amount| {
-			let builder = BoardBuilder::new(key.public_key(), expiry, info.server_pubkey, info.vtxo_exit_delta).unwrap()
-				.set_funding_details(sat(100_000), fee, utxo).unwrap()
-				.generate_user_nonces();
-			let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-			let cosign = srv.get_public_rpc().await.request_board_cosign(req).await?
-				.into_inner();
-			Ok::<_, tonic::Status>(builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap())
-		};
-		let first = cosign(sat(200)).await.unwrap();
+		let user = Keypair::new(&SECP, &mut thread_rng());
+		let (unchecked, resp) = cosign(&user).await;
 
-		// The fee is now 1_000 sat + 0.1%. Boards also need at least 30_000 sat.
 		srv.stop().await.unwrap();
-		srv.config_mut().fees.board.base_fee = sat(1_000);
-		srv.config_mut().min_board_amount = sat(30_000);
+		srv.config_mut().fees.board.base_fee = sat(2_000);
 		srv.start().await.unwrap();
 		// A restart reserves new ports, so connect again.
-		rpc = srv.get_public_rpc().await;
+		rpc = srv.get_board_public_rpc().await;
+		ark_rpc = srv.get_public_rpc().await;
 
-		// Below min_board_amount
-		let key = Keypair::new(&SECP, &mut thread_rng());
-		let (_sec_nonce, nonce) = musig::nonce_pair(&key);
-		let req = cosign_request(&key, &nonce, expiry, sat(29_999), utxo, &funding_tx);
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board amount must be at least 0.00030000 BTC"), "{err}");
+		// The server signed the old fee, so the board registers and gets its vtxo
+		send_funding_tx(&unchecked).await;
+		rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id)).await.unwrap();
+		generate(trust).await;
+		ark_rpc.get_vtxo(vtxo_request(&board_vtxo(&unchecked, &resp))).await.unwrap();
 
-		// The new fee changes the exit tx, but the server signs one exit tx per board utxo
-		let err = cosign(sat(1_100)).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("already cosigned"), "{err}");
-
-		// Servers before this check could sign two exit txs. Deleting the bindings
-		// recreates that, and only one of the two exit txs registers.
-		let db = Db::connect(&srv.config().postgres).await.unwrap();
-		let unbind = async || {
-			db.write(async |t| Ok(t.execute("DELETE FROM board_exit", &[]).await?)).await.unwrap();
-		};
-		unbind().await;
-		let second = cosign(sat(1_100)).await.unwrap();
-		assert_ne!(first.id(), second.id());
-		unbind().await;
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
-		rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: first.serialize() })
-			.await.unwrap();
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: second.serialize() })
-			.await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("already registered"), "{err}");
-	}).await;
-
-	// Register a board whose funding tx pays to an address blocked after the cosign
-	Box::pin(async {
-		// The fee is 1_000 sat + 0.1% since the restart above.
+		// A new board at the old fee is refused
 		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(1_100), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let cosign = rpc.request_board_cosign(req).await.unwrap().into_inner();
-		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-
-		// A board of another key on the same utxo isn't cosigned: the utxo pays
-		// another script.
-		let (decoy_key, decoy_builder) = new_board(info.server_pubkey, expiry);
-		let decoy_builder = decoy_builder.set_funding_details(sat(100_000), sat(1_100), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&decoy_key, decoy_builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("does not pay the board script"), "{err}");
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
-
-		block(&funding_tx.output[utxo.vout as usize].script_pubkey).await;
-
-		let mut blocked = srv.subscribe_log::<BoardAttemptBlockedAddress>();
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
+		let err = try_cosign(&user, expiry, info.vtxo_exit_delta, sat(100_000), sat(101_000))
 			.await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("blocked"), "{err}");
-		// The vtxo exists now, so the log has its id.
-		let log = blocked.recv().await.unwrap();
-		assert_eq!(log.vtxo, Some(vtxo.id()));
+		assert!(err.message().contains("below the required fee"), "{err}");
 	}).await;
 
 	// A max_board_amount of zero disables boards entirely
 	Box::pin(async {
-		// A board cosigned before boards are disabled.
-		// The fee is 1_000 sat + 0.1% since the restart above.
+		// The fee is 2_000 sat since the restart above.
+		let user = Keypair::new(&SECP, &mut thread_rng());
 		let expiry = tip().await + info.vtxo_lifetime;
-		let (key, builder) = new_board(info.server_pubkey, expiry);
-		let (funding_tx, utxo) = fund(&builder, sat(100_000)).await;
-		let builder = builder.set_funding_details(sat(100_000), sat(1_100), utxo).unwrap()
-			.generate_user_nonces();
-		let req = cosign_request(&key, builder.user_pub_nonce(), expiry, sat(100_000), utxo, &funding_tx);
-		let cosign = rpc.request_board_cosign(req.clone()).await.unwrap().into_inner();
-		let vtxo = builder.build_vtxo(&cosign.try_into().unwrap(), &key).unwrap();
-		confirm(utxo.txid, u32::try_from(srv.config().required_board_confirmations).unwrap()).await;
+		let (unchecked, resp) = try_cosign(&user, expiry, info.vtxo_exit_delta, sat(100_000), sat(102_000))
+			.await.unwrap();
 
 		srv.stop().await.unwrap();
 		srv.config_mut().max_board_amount = Some(Amount::ZERO);
 		srv.start().await.unwrap();
-		rpc = srv.get_public_rpc().await;
+		rpc = srv.get_board_public_rpc().await;
 
 		// The cosign is refused
-		let err = rpc.request_board_cosign(req).await.unwrap_err();
-		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board is temporarily disabled"), "{err}");
-
-		// The registration of the board cosigned before is refused
-		let err = rpc.register_board_vtxo(protos::BoardVtxoRequest { board_vtxo: vtxo.serialize() })
+		let err = try_cosign(&user, expiry, info.vtxo_exit_delta, sat(100_000), sat(102_000))
 			.await.unwrap_err();
 		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-		assert!(err.message().contains("board is temporarily disabled"), "{err}");
+		assert!(err.message().contains("boards are disabled"), "{err}");
+
+		// The registration of the board cosigned before is refused
+		send_funding_tx(&unchecked).await;
+		let err = rpc.register_board(register_request(&unchecked, &user, &resp, mailbox_id))
+			.await.unwrap_err();
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+		assert!(err.message().contains("boards are disabled"), "{err}");
 	}).await;
+
+	// A full server refuses new sessions
+	let max_sessions = srv.config().max_board_cosign_sessions;
+	for _ in 0..max_sessions {
+		prepare().await.unwrap();
+	}
+	let err = prepare().await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::Unavailable, "{err}");
 }

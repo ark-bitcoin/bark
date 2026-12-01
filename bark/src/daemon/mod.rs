@@ -434,10 +434,6 @@ impl DaemonProcess {
 				}
 
 				if self.connected.load(Ordering::Relaxed) {
-					if let Err(e) = wallet.sync_pending_boards().await {
-						warn!("An error occured while syncing pending board: {e:#}");
-					}
-
 					if let Err(e) = wallet.sync_pending_offboards().await {
 						warn!("An error occured while syncing pending offboards: {e:#}");
 					}
@@ -467,6 +463,11 @@ impl DaemonProcess {
 
 				if let Err(e) = wallet.sync_onchain().await {
 					warn!("An error occured while syncing onchain: {e:#}");
+				}
+
+				// Without the server a board still has to exit before expiry.
+				if let Err(e) = wallet.sync_pending_boards().await {
+					warn!("An error occured while syncing pending board: {e:#}");
 				}
 
 				if let Err(e) = wallet.sync_pending_rounds().await {

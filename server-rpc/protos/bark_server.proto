@@ -26,8 +26,14 @@ service ArkService {
 
 	// * BOARDING *
 
-	rpc RequestBoardCosign(BoardCosignRequest) returns (BoardCosignResponse) {}
-	rpc RegisterBoardVtxo(BoardVtxoRequest) returns (core.Empty) {}
+	// Deprecated: use board_server.BoardService.CosignBoard.
+	rpc RequestBoardCosign(BoardCosignRequest) returns (BoardCosignResponse) {
+		option deprecated = true;
+	}
+	// Deprecated: use board_server.BoardService.RegisterBoard.
+	rpc RegisterBoardVtxo(BoardVtxoRequest) returns (core.Empty) {
+		option deprecated = true;
+	}
 
 	// Register the signed transaction chains for VTXOs that already exist server-side
 	rpc RegisterVtxoTransactions(RegisterVtxoTransactionsRequest) returns (core.Empty) {}
@@ -144,7 +150,12 @@ message ArkInfo {
 	// disabled.
 	optional uint64 max_round_amount = 25;
 
-	// last index: 25
+	// The largest board vtxo amount the server cosigns. Zero means boards are
+	// disabled. It tells users what the server refuses; the server enforces
+	// it at cosign time.
+	optional uint64 max_board_amount = 26;
+
+	// last index: 26
 }
 
 message OffboardFeeRateResponse {

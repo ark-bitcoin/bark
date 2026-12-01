@@ -10,6 +10,7 @@
 pub mod arkoor_receive;
 pub mod arkoor_send;
 pub mod board;
+pub mod board_legacy;
 pub mod lightning;
 pub mod offboard;
 pub mod recovery;
@@ -28,6 +29,7 @@ use crate::{Wallet, WalletVtxo};
 use crate::actions::arkoor_receive::ArkoorReceive;
 use crate::actions::arkoor_send::ArkoorSend;
 use crate::actions::board::Board;
+use crate::actions::board_legacy::BoardLegacy;
 use crate::actions::lightning::pay::LightningSend;
 use crate::actions::lightning::receive::LightningReceive;
 use crate::actions::offboard::Offboard;
@@ -48,6 +50,9 @@ pub enum WalletActionCheckpoint {
 	LightningReceive(LightningReceive),
 	ArkoorSend(ArkoorSend),
 	ArkoorReceive(ArkoorReceive),
+	#[serde(rename = "Board")]
+	BoardLegacy(BoardLegacy),
+	#[serde(rename = "BoardV2")]
 	Board(Board),
 	Offboard(Offboard),
 	Recovery(Recovery),
@@ -60,6 +65,7 @@ impl WalletActionCheckpoint {
 			WalletActionCheckpoint::LightningReceive(r) => r.id(),
 			WalletActionCheckpoint::ArkoorSend(s) => s.id(),
 			WalletActionCheckpoint::ArkoorReceive(r) => r.id(),
+			WalletActionCheckpoint::BoardLegacy(s) => s.id(),
 			WalletActionCheckpoint::Board(s) => s.id(),
 			WalletActionCheckpoint::Offboard(o) => o.id(),
 			WalletActionCheckpoint::Recovery(r) => r.id(),
@@ -136,6 +142,20 @@ impl WalletActionCheckpoint {
 		}
 	}
 
+	pub fn as_board_legacy(&self) -> Option<&BoardLegacy> {
+		match self {
+			WalletActionCheckpoint::BoardLegacy(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	pub fn into_board_legacy(self) -> Option<BoardLegacy> {
+		match self {
+			WalletActionCheckpoint::BoardLegacy(s) => Some(s),
+			_ => None,
+		}
+	}
+
 	pub fn as_offboard(&self) -> Option<&Offboard> {
 		match self {
 			WalletActionCheckpoint::Offboard(o) => Some(o),
@@ -192,6 +212,12 @@ impl From<ArkoorReceive> for WalletActionCheckpoint {
 impl From<Board> for WalletActionCheckpoint {
 	fn from(s: Board) -> Self {
 		WalletActionCheckpoint::Board(s)
+	}
+}
+
+impl From<BoardLegacy> for WalletActionCheckpoint {
+	fn from(s: BoardLegacy) -> Self {
+		WalletActionCheckpoint::BoardLegacy(s)
 	}
 }
 

@@ -225,3 +225,17 @@ CREATE VIEW most_recent_vtxo_state
 			FROM most_recent JOIN bark_vtxo_state as vs
 				ON vs.id = most_recent.id
 /* most_recent_vtxo_state(id,last_updated_at,vtxo_id,state_kind,state) */;
+CREATE TABLE bark_board (
+				action_id               TEXT PRIMARY KEY,
+				funding_psbt            BLOB NOT NULL,
+				movement_id             INTEGER NOT NULL,
+				user_pubkey             BLOB NOT NULL,
+				server_pubkey           BLOB NOT NULL,
+				ephemeral_server_pubkey BLOB NOT NULL,
+				expiry_height           INTEGER NOT NULL,
+				exit_delta              INTEGER NOT NULL,
+				vtxo_amount_sat         INTEGER NOT NULL,
+				funding_vout            INTEGER NOT NULL,
+				exit_sig                BLOB NOT NULL,
+				cosign_attestation      BLOB NOT NULL
+			);
