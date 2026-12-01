@@ -13,6 +13,7 @@ use bitcoin::{Address, Amount, FeeRate, Psbt, Script, ScriptBuf, Transaction};
 
 use bark::chain::ChainSource;
 use bark::onchain::{CpfpError, MakeCpfpFees, OnchainWalletTrait};
+use bitcoin_ext::TransactionExt;
 
 use crate::error::Error;
 use crate::types::{CpfpParams, Destination};
@@ -197,6 +198,21 @@ fn check_pays(tx: &Transaction, required: &[(ScriptBuf, Amount)]) -> anyhow::Res
 		}
 	}
 
+	Ok(())
+}
+
+/// Check that `child` spends the P2A fee anchor of `parent`. Other inputs,
+/// which fund the child, are allowed.
+fn check_spends_fee_anchor(child: &Transaction, parent: &Transaction) -> Result<(), CpfpError> {
+	let (anchor, _) = parent
+		.fee_anchor()
+		.ok_or_else(|| CpfpError::NoFeeAnchor(parent.compute_txid()))?;
+	if !child.input.iter().any(|i| i.previous_output == anchor) {
+		return Err(CpfpError::CreateError(format!(
+			"returned CPFP transaction does not spend the fee anchor {}",
+			anchor,
+		)));
+	}
 	Ok(())
 }
 
@@ -385,14 +401,7 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		let cpfp_tx: Transaction = bitcoin::consensus::deserialize(&cpfp_tx_bytes)
 			.map_err(|e| CpfpError::InternalError(format!("Invalid transaction: {}", e)))?;
 
-		// A CPFP child that does not spend its parent bumps nothing.
-		let parent = tx.compute_txid();
-		if !cpfp_tx.input.iter().any(|i| i.previous_output.txid == parent) {
-			return Err(CpfpError::CreateError(format!(
-				"returned CPFP transaction does not spend its parent {}",
-				parent,
-			)));
-		}
+		check_spends_fee_anchor(&cpfp_tx, tx)?;
 
 		Ok(cpfp_tx)
 	}
@@ -463,6 +472,39 @@ mod tests {
 
 		let two = tx_paying(&[(spk(1), 1000), (spk(1), 1000)]);
 		check_pays(&two, &required).unwrap();
+	}
+
+	fn child_spending(outpoints: &[bitcoin::OutPoint]) -> Transaction {
+		let mut tx = tx_paying(&[(spk(3), 330)]);
+		tx.input = outpoints
+			.iter()
+			.map(|o| bitcoin::TxIn { previous_output: *o, ..Default::default() })
+			.collect();
+		tx
+	}
+
+	#[test]
+	fn a_cpfp_child_must_spend_the_fee_anchor() {
+		let parent = tx_paying(&[(spk(1), 1000), (bitcoin_ext::fee::P2A_SCRIPT.clone(), 0)]);
+		let txid = parent.compute_txid();
+		let funding = bitcoin::OutPoint::new(tx_paying(&[(spk(5), 5000)]).compute_txid(), 0);
+
+		// Spends the parent, but its regular output instead of the anchor.
+		let wrong = child_spending(&[bitcoin::OutPoint::new(txid, 0), funding]);
+		check_spends_fee_anchor(&wrong, &parent).unwrap_err();
+
+		let right = child_spending(&[funding, bitcoin::OutPoint::new(txid, 1)]);
+		check_spends_fee_anchor(&right, &parent).unwrap();
+	}
+
+	#[test]
+	fn a_parent_without_a_fee_anchor_is_refused() {
+		let parent = tx_paying(&[(spk(1), 1000)]);
+		let child = child_spending(&[bitcoin::OutPoint::new(parent.compute_txid(), 0)]);
+		match check_spends_fee_anchor(&child, &parent) {
+			Err(CpfpError::NoFeeAnchor(_)) => {},
+			other => panic!("unexpected result: {:?}", other),
+		}
 	}
 
 	#[test]
