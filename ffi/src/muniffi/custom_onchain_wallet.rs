@@ -350,6 +350,8 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		if signed_psbt.unsigned_tx != psbt.unsigned_tx {
 			bail!("sign_psbt returned a different transaction than it was given");
 		}
+		crate::core::ensure_psbt_finalized(&signed_psbt)
+			.context("sign_psbt returned a PSBT that is not ready to broadcast")?;
 
 		Ok(signed_psbt)
 	}
