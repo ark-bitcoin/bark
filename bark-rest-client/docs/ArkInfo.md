@@ -10,6 +10,8 @@ Name | Type | Description | Notes
 **ln_receive_anti_dos_required** | **bool** | Indicates whether the Ark server requires clients to either provide a VTXO ownership proof, or a lightning receive token when preparing a lightning claim. | 
 **mailbox_pubkey** | **String** | The pubkey used for blinding unified mailbox IDs | 
 **max_offboard_inputs** | **i32** | The maximum number of inputs for an offboard | 
+**max_round_amount** | Option<**i64**> | The most the outputs of one round participation may add up to, if the server sets a limit. Zero means round participation is disabled. | [optional]
+**max_round_participation_inputs** | Option<**i32**> | The maximum number of input VTXOs of one round participation, if the server advertises it. | [optional]
 **max_round_participation_outputs** | **i32** | The maximum number of outputs of a single round participation | 
 **max_user_invoice_cltv_delta** | **i32** | Maximum CLTV delta server will allow clients to request an invoice generation with. | 
 **max_vtxo_amount** | **i64** | Maximum amount of a VTXO | 

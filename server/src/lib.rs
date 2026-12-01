@@ -320,6 +320,8 @@ impl Server {
 			offboard_feerate: self.offboard_feerate(),
 			max_offboard_inputs: 100,
 			max_round_participation_outputs: self.config.max_round_participation_outputs,
+			max_round_participation_inputs: Some(server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS),
+			max_round_amount: self.config.max_round_amount,
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,

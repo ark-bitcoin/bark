@@ -4186,6 +4186,23 @@
             "description": "The maximum number of inputs for an offboard",
             "minimum": 0
           },
+          "max_round_amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The most the outputs of one round participation may add up to, if the\nserver sets a limit. Zero means round participation is disabled.",
+            "minimum": 0
+          },
+          "max_round_participation_inputs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The maximum number of input VTXOs of one round participation, if the\nserver advertises it.",
+            "minimum": 0
+          },
           "max_round_participation_outputs": {
             "type": "integer",
             "description": "The maximum number of outputs of a single round participation",

@@ -135,7 +135,16 @@ message ArkInfo {
 	// 4 ^ nb_round_nonces.
 	uint32 max_round_participation_outputs = 23;
 
-	// last index: 23
+	// The most input VTXOs one round participation may have, interactive or
+	// delegated. Older servers leave it at 0, and clients fall back to 1000.
+	uint32 max_round_participation_inputs = 24;
+
+	// The most a round participation's outputs may add up to, interactive or
+	// delegated. Unset means no limit, and zero that round participation is
+	// disabled.
+	optional uint64 max_round_amount = 25;
+
+	// last index: 25
 }
 
 message OffboardFeeRateResponse {
@@ -651,7 +660,10 @@ message RoundParticipationStatusResponse {
 	// (provided if status == ROUND_PART_RELEASED)
 	optional bytes unlock_preimage = 4;
 
-	// last index: 5
+	// the block height the participation was scheduled for, if any
+	optional uint32 scheduled_height = 6;
+
+	// last index: 6
 }
 
 message LeafVtxoCosignRequest {

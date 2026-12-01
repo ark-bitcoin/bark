@@ -171,6 +171,8 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			max_offboard_inputs: v.max_offboard_inputs as u32,
 			max_round_participation_outputs: v.max_round_participation_outputs as u32,
+			max_round_participation_inputs: v.max_round_participation_inputs.unwrap_or(0) as u32,
+			max_round_amount: v.max_round_amount.map(|v| v.to_sat()),
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
@@ -218,6 +220,9 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 				0 => 4_usize.saturating_pow(v.nb_round_nonces),
 				n => n as usize,
 			},
+			max_round_participation_inputs: (v.max_round_participation_inputs != 0)
+				.then_some(v.max_round_participation_inputs as usize),
+			max_round_amount: v.max_round_amount.map(Amount::from_sat),
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
 			fees: v.fees.ok_or("missing fees")?.try_into()?,
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
@@ -852,6 +857,8 @@ mod test {
 			max_vtxo_exit_depth: 5,
 			max_offboard_inputs: 10,
 			max_round_participation_outputs: 0,
+			max_round_participation_inputs: 1000,
+			max_round_amount: None,
 			tos_link: None,
 		}
 	}

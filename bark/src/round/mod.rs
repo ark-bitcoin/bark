@@ -2402,7 +2402,8 @@ impl Wallet {
 			);
 			return Ok(());
 		}
-		let state = RoundState::new_delegated(participation, unlock_hash, None, None);
+		let scheduled_height = resp.scheduled_height.map(BlockHeight::new);
+		let state = RoundState::new_delegated(participation, unlock_hash, scheduled_height, None);
 		self.inner.db.store_round_state(&state).await?;
 		Ok(())
 	}
@@ -3137,6 +3138,8 @@ mod test {
 			offboard_feerate: bitcoin::FeeRate::ZERO,
 			max_offboard_inputs: 1,
 			max_round_participation_outputs: 4,
+			max_round_participation_inputs: None,
+			max_round_amount: None,
 			ln_receive_anti_dos_required: false,
 			fees: Default::default(),
 			max_vtxo_exit_depth: 10,

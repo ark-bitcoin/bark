@@ -940,6 +940,7 @@ impl rpc::server::ArkService for Server {
 			))
 			.not_found([unlock_hash], "round participation not found")?;
 		let input_vtxo_ids = part.inputs.iter().map(|i| i.vtxo_id.to_bytes().to_vec()).collect();
+		let scheduled_height = part.scheduled_height.map(|h| h.to_u32());
 
 		let res = if let Some(round_id) = part.round_id {
 			//TODO(stevenroose) consider storing the new vtxos in the participation table
@@ -967,12 +968,14 @@ impl rpc::server::ArkService for Server {
 					status: protos::RoundParticipationStatus::RoundPartReleased.into(),
 					unlock_preimage: Some(part.unlock_preimage.leak_ref().to_vec()),
 					input_vtxo_ids, round_funding_tx, output_vtxos,
+					scheduled_height,
 				}
 			} else {
 				protos::RoundParticipationStatusResponse {
 					status: protos::RoundParticipationStatus::RoundPartIssued.into(),
 					unlock_preimage: None,
 					input_vtxo_ids, round_funding_tx, output_vtxos,
+					scheduled_height,
 				}
 			}
 		} else {
@@ -982,6 +985,7 @@ impl rpc::server::ArkService for Server {
 				round_funding_tx: None,
 				unlock_preimage: None,
 				output_vtxos: vec![],
+				scheduled_height,
 			}
 		};
 
