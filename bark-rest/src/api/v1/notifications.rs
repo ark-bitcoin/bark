@@ -213,8 +213,7 @@ async fn handle_socket(socket: WebSocket, wallet: Wallet) {
 /// Query parameters for the long-poll `wait` endpoint.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WaitNotificationQuery {
-	/// The timestamp to start waiting for notifications from. If not provided,
-	/// returns all notifications in the buffer.
+	/// The timestamp to start waiting for notifications from. Defaults to now.
 	#[schema(value_type = Option<String>, format = DateTime)]
 	pub since: Option<jiff::Timestamp>,
 }
@@ -238,7 +237,7 @@ pub struct WaitNotificationResponse {
 	params(
 		("since" = Option<String>, Query, format = DateTime,
 			description = "The timestamp to start waiting for notifications from. \
-				If not provided, returns all notifications in the buffer."),
+				Defaults to now."),
 	),
 	responses(
 		(status = 200, description = "Returns notifications received during the \
@@ -248,8 +247,8 @@ pub struct WaitNotificationResponse {
 		(status = 500, description = "Internal server error", body = error::InternalServerError),
 	),
 	description = "Long-polls for wallet notifications. Returns all notifications \
-		received since the given timestamp. If no timestamp is provided, returns all \
-		notifications in the buffer. Returned notifications are sorted by timestamp \
+		received since the given timestamp, or since the request arrived if no \
+		timestamp is provided. Returned notifications are sorted by timestamp \
 		in ascending order.",
 	tag = "notifications",
 )]
@@ -262,15 +261,16 @@ pub async fn wait_notification(
 	authenticate_request(&state, &req)?;
 
 	let notif_mngr = state.require_notifications()?;
+	let since = query.since.unwrap_or_else(jiff::Timestamp::now);
 
 	tokio::select! {
 		_ = tokio::time::sleep(Duration::from_secs(NOTIFICATION_WAIT_REQUEST_TIMEOUT_SECONDS)) => {
 			return Ok(Json(WaitNotificationResponse {
 				notifications: Vec::new(),
-				last_pushed_at: query.since,
+				last_pushed_at: Some(since),
 			}));
 		}
-		notif_handle = notif_mngr.wait_notifications(query.since) => {
+		notif_handle = notif_mngr.wait_notifications(since) => {
 			if let Some((last_pushed_at, notifications)) = notif_handle {
 				let notifications = notifications
 					.into_iter()

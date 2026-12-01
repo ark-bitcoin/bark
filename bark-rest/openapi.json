@@ -2022,13 +2022,13 @@
           "notifications"
         ],
         "summary": "Long-poll for wallet notifications",
-        "description": "Long-polls for wallet notifications. Returns all notifications received since the given timestamp. If no timestamp is provided, returns all notifications in the buffer. Returned notifications are sorted by timestamp in ascending order.",
+        "description": "Long-polls for wallet notifications. Returns all notifications received since the given timestamp, or since the request arrived if no timestamp is provided. Returned notifications are sorted by timestamp in ascending order.",
         "operationId": "wait_notification",
         "parameters": [
           {
             "name": "since",
             "in": "query",
-            "description": "The timestamp to start waiting for notifications from. If not provided, returns all notifications in the buffer.",
+            "description": "The timestamp to start waiting for notifications from. Defaults to now.",
             "required": false,
             "schema": {
               "type": "string",

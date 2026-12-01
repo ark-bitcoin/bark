@@ -61,11 +61,6 @@ async fn barkd_long_polls_notification_on_arkoor_received() {
 	sender.board_and_confirm_and_register(&ctx, sat(80_000)).await;
 
 	// Calling wait before any notifications are pushed should return an empty response
-	let resp = receiver.wait_notification(None).await;
-	assert!(resp.notifications.is_empty(), "should not have received any notifications yet");
-	assert!(resp.last_pushed_at.is_none(), "there is no notification in the buffer yet");
-
-	// Calling wait before any notifications are pushed should return an empty response
 	let now = jiff::Timestamp::now();
 	let resp = receiver.wait_notification(Some(now)).await;
 	assert!(resp.notifications.is_empty(), "should not have received any notifications yet");
@@ -122,8 +117,8 @@ async fn barkd_long_polls_notification_on_arkoor_received() {
 	assert!(resp.last_pushed_at.is_some(),
 		"long-poll response missing last_pushed_at timestamp");
 
-	// Calling wait again with no since should return both notifications
-	let resp = receiver.wait_notification(None).ready().await;
+	// Calling wait again with a since from before both should return both notifications
+	let resp = receiver.wait_notification(Some(now)).ready().await;
 	assert_eq!(resp.notifications, vec![notif_1, notif_2]);
 
 	let balance = receiver.bark_balance().await;

@@ -35,14 +35,11 @@ impl NotificationBuffer {
 		lock.retain(|t, _| *t > timestamp);
 	}
 
-	async fn get_since(&self, since: Option<jiff::Timestamp>)
+	async fn get_since(&self, since: jiff::Timestamp)
 		-> Option<(jiff::Timestamp, Vec<WalletNotification>)>
 	{
 		let lock = self.inner.read().await;
-		let notifications = match since {
-			Some(since) => lock.range((Excluded(since), Unbounded)),
-			None => lock.range(..),
-		};
+		let notifications = lock.range((Excluded(since), Unbounded));
 
 		let last_pushed_at = notifications.clone().last()
 			.map(|(timestamp, _)| *timestamp);
@@ -141,7 +138,7 @@ impl NotificationManager {
 		Ok(())
 	}
 
-	pub(crate) async fn wait_notifications(&self, since: Option<jiff::Timestamp>) -> Option<(jiff::Timestamp, Vec<WalletNotification>)> {
+	pub(crate) async fn wait_notifications(&self, since: jiff::Timestamp) -> Option<(jiff::Timestamp, Vec<WalletNotification>)> {
 		if let Some(notifications) = self.0.buffer.get_since(since).await {
 			return Some(notifications);
 		}
