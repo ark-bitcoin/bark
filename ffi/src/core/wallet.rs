@@ -2243,20 +2243,19 @@ impl Wallet {
 	/// already present — so a failed batch can be retried. One VTXO that cannot
 	/// be imported discards the whole batch unless
 	/// [`types::ImportVtxoArgs::allow_partial`] is set, in which case the ones
-	/// that did import are kept and the failures are logged.
+	/// that did import are kept and the failures are logged. That includes an
+	/// encoding that does not decode as a VTXO.
 	pub async fn import_vtxos(
 		&self,
 		encoded_vtxos: Vec<String>,
 		args: Option<types::ImportVtxoArgs>,
 	) -> Result<Vec<String>, Error> {
-		let vtxos = encoded_vtxos
-			.iter()
-			.map(|encoded| parse_vtxo(encoded))
-			.collect::<Result<Vec<_>, _>>()?;
+		let args = args.unwrap_or_default();
+		let vtxos = decode_vtxos(&encoded_vtxos, args.allow_partial)?;
 
 		let ids = self
 			.inner
-			.import_vtxos(&vtxos, args.unwrap_or_default().into())
+			.import_vtxos(&vtxos, args.into())
 			.await
 			.context("Failed to import VTXOs")?;
 
@@ -2525,6 +2524,21 @@ fn parse_vtxo(encoded: &str) -> Result<ark::Vtxo, Error> {
 	Ok(ark::Vtxo::deserialize(&bytes).context("Invalid VTXO data")?)
 }
 
+/// Decode a batch of encoded VTXOs. With `allow_partial`, one that cannot be
+/// decoded is logged and left out, as bark does with one it cannot import;
+/// otherwise it fails the batch.
+fn decode_vtxos(encoded_vtxos: &[String], allow_partial: bool) -> Result<Vec<ark::Vtxo>, Error> {
+	let mut vtxos = Vec::with_capacity(encoded_vtxos.len());
+	for (idx, encoded) in encoded_vtxos.iter().enumerate() {
+		match parse_vtxo(encoded) {
+			Ok(vtxo) => vtxos.push(vtxo),
+			Err(e) if allow_partial => warn!("Not importing VTXO at index {idx}: {}", e.message()),
+			Err(e) => return Err(e),
+		}
+	}
+	Ok(vtxos)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2708,6 +2722,18 @@ mod tests {
 		assert!(!rendered.contains("s3cret-token"), "{rendered}");
 		assert!(rendered.contains("bitcoind_pass: Some(\"<redacted>\")"), "{rendered}");
 		assert!(rendered.contains(&format!("server_address: {:?}", config.server_address)), "{rendered}");
+	}
+
+	#[test]
+	fn a_partial_import_leaves_out_what_does_not_decode() {
+		let batch = vec!["not a vtxo".to_owned(), BOARD_VTXO_HEX.to_owned()];
+
+		let err = decode_vtxos(&batch, false).expect_err("strict decode accepted a malformed VTXO");
+		assert!(err.message().contains("Invalid VTXO"), "{}", err.message());
+
+		let vtxos = decode_vtxos(&batch, true).unwrap();
+		assert_eq!(vtxos.len(), 1);
+		assert_eq!(vtxos[0].serialize_hex(), BOARD_VTXO_HEX);
 	}
 
 	#[test]
