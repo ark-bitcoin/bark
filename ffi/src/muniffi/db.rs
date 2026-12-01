@@ -59,13 +59,14 @@ pub(crate) fn resolve_datadir(datadir: &str) -> anyhow::Result<PathBuf> {
 
 /// The scheme of `s` if it starts like a URI (`<scheme>:/`).
 ///
-/// A one-letter scheme is a Windows drive letter (`C:/wallet`), and a colon
-/// without a slash after it is part of a relative file name (`bark:1`), so
-/// neither makes `s` a URI.
+/// A one-letter scheme followed by a single slash is a Windows drive letter
+/// (`C:/wallet`), and a colon without a slash after it is part of a relative
+/// file name (`bark:1`), so neither makes `s` a URI. A one-letter scheme
+/// followed by `//` (`x://wallet`) does.
 fn uri_scheme(s: &str) -> Option<&str> {
 	let (scheme, rest) = s.split_once(':')?;
 	let mut chars = scheme.chars();
-	let is_scheme = scheme.len() > 1
+	let is_scheme = (scheme.len() > 1 || rest.starts_with("//"))
 		&& chars.next().is_some_and(|c| c.is_ascii_alphabetic())
 		&& chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
 	(is_scheme && rest.starts_with('/')).then_some(scheme)
@@ -313,6 +314,7 @@ mod tests {
 			"content://com.android.externalstorage.documents/tree/primary%3Abark",
 			"https://example.com/bark",
 			"foo:/bark",
+			"x://wallet",
 		] {
 			let err = resolve_datadir(uri).unwrap_err().to_string();
 			assert!(err.contains("unsupported datadir URI scheme"), "{}: {}", uri, err);
