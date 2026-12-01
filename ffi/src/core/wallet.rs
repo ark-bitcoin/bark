@@ -2941,6 +2941,32 @@ mod tests {
 		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
 	}
 
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn a_cancel_reaches_only_an_admitted_wait() {
+		use crate::core::notification::NotificationHolder;
+		use std::time::Duration;
+
+		let w = OfflineWallet::open("cancel-admitted").await;
+		let holder = NotificationHolder::new(w.wallet.inner());
+
+		// With no wait admitted, a cancel has nothing to end.
+		holder.cancel_next_notification_wait();
+		let early = tokio::time::timeout(
+			Duration::from_millis(20),
+			holder.clone().next_notification(),
+		).await;
+		assert!(early.is_err(), "an earlier cancel ended a later wait");
+
+		let wait = spawn_registered_wait(&holder).await;
+		let overlapping = holder.clone().next_notification().await;
+		assert!(overlapping.is_err(), "an overlapping wait was admitted");
+		assert!(holder.has_pending_wait(), "the overlapping call cleared the active wait");
+
+		holder.cancel_next_notification_wait();
+		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
+	}
+
 	/// The FFI `Wallet::open` takes a `file://` URI, as Expo's
 	/// `Directory.uri` hands out, and lands on the same wallet as the plain
 	/// path: same database, same lock.
