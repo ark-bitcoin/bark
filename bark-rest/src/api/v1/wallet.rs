@@ -152,8 +152,8 @@ pub struct WalletApiDoc;
 	description = "Checks whether the wallet has an active connection to the Ark server. \
 		Returns `true` if the wallet can reach the server and retrieve its configuration, \
 		`false` otherwise. While the server is unreachable, the background daemon tries to \
-		reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), \
-		so this reflects the most recent known state.",
+		reconnect at least once per sync interval, set by the `daemon_sync_interval_secs` \
+		config setting, so this reflects the most recent known state.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -533,9 +533,10 @@ pub async fn bip321_uri(
 		available for immediate use, sats pending in an Ark round, sats locked in outgoing \
 		or incoming Lightning payments, sats awaiting board confirmation, and sats in a \
 		pending exit. The balance is computed from local state, which the background daemon \
-		keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs \
-		everything else on each new block and at least once per sync interval, 60 seconds by \
-		default). For the most up-to-date figures, call `sync` before this endpoint.",
+		keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its \
+		sync pass on each new block and at least once per sync interval, set by the \
+		`daemon_sync_interval_secs` config setting). For the most up-to-date figures, call \
+		`sync` before this endpoint.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -1095,8 +1096,8 @@ pub async fn refresh_counterparty(
 		supported. The offboard fee is deducted from the total, and the remaining \
 		amount is sent to the destination. This fee is set by the Ark server: it covers \
 		the on-chain transaction and can include a base fee and a fee that depends on \
-		the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard` \
-		endpoint to estimate it. If no address is specified, the \
+		the amount and on the remaining lifetime of the VTXOs. Use \
+		`POST /fees/offboard` to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1153,8 +1154,8 @@ pub async fn offboard_vtxos(
 		supported. The offboard fee is deducted from the total, and the remaining \
 		amount is sent to the destination. This fee is set by the Ark server: it covers \
 		the on-chain transaction and can include a base fee and a fee that depends on \
-		the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard-all` \
-		endpoint to estimate it. If no address is specified, the \
+		the amount and on the remaining lifetime of the VTXOs. Use \
+		`GET /fees/offboard-all` to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1199,7 +1200,7 @@ pub async fn offboard_all(
 		off-chain Ark balance. The offboard fee is paid on top of the specified \
 		amount. This fee is set by the Ark server: it covers the on-chain transaction \
 		and can include a base fee and a fee that depends on the amount and on the \
-		remaining lifetime of the VTXOs. Use the `fees/send-onchain` endpoint to \
+		remaining lifetime of the VTXOs. Use `GET /fees/send-onchain` to \
 		estimate it. Internally creates an out-of-round transaction to consolidate \
 		VTXOs into the exact amount needed, then cooperatively sends the on-chain \
 		payment via the Ark server. To offboard entire VTXOs without specifying an \
@@ -1239,8 +1240,9 @@ pub async fn send_onchain(
 		on-chain fee rates, processes incoming arkoor payments, resolves outgoing and \
 		incoming Lightning payments, and progresses pending rounds and boards toward \
 		confirmation. The background daemon already runs these operations automatically \
-		(on each new block and at least once per sync interval, 60 seconds by default), but \
-		calling `sync` forces all of them to run immediately.",
+		(on each new block and at least once per sync interval, set by the \
+		`daemon_sync_interval_secs` config setting), but calling `sync` forces all of them \
+		to run immediately.",
 	tag = "wallet"
 )]
 #[debug_handler]

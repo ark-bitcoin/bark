@@ -765,7 +765,7 @@ pub async fn get_live_exit_status(configuration: &configuration::Configuration, 
     }
 }
 
-/// Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.
+/// Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them at the interval set by the `daemon_sync_interval_secs` config setting, and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.
 pub async fn remaining_exit_transactions(configuration: &configuration::Configuration, vtxo_ids: Option<&str>) -> Result<models::RemainingExitTransactions, Error<RemainingExitTransactionsError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_query_vtxo_ids = vtxo_ids;

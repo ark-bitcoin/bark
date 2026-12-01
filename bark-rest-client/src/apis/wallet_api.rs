@@ -382,7 +382,7 @@ pub async fn ark_info(configuration: &configuration::Configuration, ) -> Result<
     }
 }
 
-/// Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs everything else on each new block and at least once per sync interval, 60 seconds by default). For the most up-to-date figures, call `sync` before this endpoint.
+/// Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.
 pub async fn balance(configuration: &configuration::Configuration, ) -> Result<models::Balance, Error<BalanceError>> {
 
     let uri_str = format!("{}/api/v1/wallet/balance", configuration.base_path);
@@ -465,7 +465,7 @@ pub async fn bip321_uri(configuration: &configuration::Configuration, bip321_uri
     }
 }
 
-/// Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), so this reflects the most recent known state.
+/// Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect at least once per sync interval, set by the `daemon_sync_interval_secs` config setting, so this reflects the most recent known state.
 pub async fn connected(configuration: &configuration::Configuration, ) -> Result<models::ConnectedResponse, Error<ConnectedError>> {
 
     let uri_str = format!("{}/api/v1/wallet/connected", configuration.base_path);
@@ -857,7 +857,7 @@ pub async fn next_round(configuration: &configuration::Configuration, ) -> Resul
     }
 }
 
-/// Cooperatively moves all spendable VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard-all` endpoint to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.
+/// Cooperatively moves all spendable VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `GET /fees/offboard-all` to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.
 pub async fn offboard_all(configuration: &configuration::Configuration, offboard_all_request: models::OffboardAllRequest) -> Result<models::OffboardResult, Error<OffboardAllError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_offboard_all_request = offboard_all_request;
@@ -898,7 +898,7 @@ pub async fn offboard_all(configuration: &configuration::Configuration, offboard
     }
 }
 
-/// Cooperatively moves the specified VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard` endpoint to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.
+/// Cooperatively moves the specified VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `POST /fees/offboard` to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.
 pub async fn offboard_vtxos(configuration: &configuration::Configuration, offboard_vtxos_request: models::OffboardVtxosRequest) -> Result<models::OffboardResult, Error<OffboardVtxosError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_offboard_vtxos_request = offboard_vtxos_request;
@@ -1257,7 +1257,7 @@ pub async fn send(configuration: &configuration::Configuration, send_request: mo
     }
 }
 
-/// Sends the specified amount to an on-chain address using the wallet's off-chain Ark balance. The offboard fee is paid on top of the specified amount. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/send-onchain` endpoint to estimate it. Internally creates an out-of-round transaction to consolidate VTXOs into the exact amount needed, then cooperatively sends the on-chain payment via the Ark server. To offboard entire VTXOs without specifying an amount, use `offboard/vtxos` or `offboard/all` instead.
+/// Sends the specified amount to an on-chain address using the wallet's off-chain Ark balance. The offboard fee is paid on top of the specified amount. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `GET /fees/send-onchain` to estimate it. Internally creates an out-of-round transaction to consolidate VTXOs into the exact amount needed, then cooperatively sends the on-chain payment via the Ark server. To offboard entire VTXOs without specifying an amount, use `offboard/vtxos` or `offboard/all` instead.
 pub async fn send_onchain(configuration: &configuration::Configuration, send_onchain_request: models::SendOnchainRequest) -> Result<models::OffboardResult, Error<SendOnchainError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_send_onchain_request = send_onchain_request;
@@ -1298,7 +1298,7 @@ pub async fn send_onchain(configuration: &configuration::Configuration, send_onc
     }
 }
 
-/// Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, 60 seconds by default), but calling `sync` forces all of them to run immediately.
+/// Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.
 pub async fn sync(configuration: &configuration::Configuration, ) -> Result<(), Error<SyncError>> {
 
     let uri_str = format!("{}/api/v1/wallet/sync", configuration.base_path);

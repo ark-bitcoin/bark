@@ -527,7 +527,7 @@
           "exits"
         ],
         "summary": "List remaining exit transactions",
-        "description": "Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.",
+        "description": "Lists every exit transaction of the given VTXOs not yet confirmed on-chain: per VTXO, the transaction ids it needs confirmed in broadcast order, plus each transaction exactly once with parents before children. Read-only: nothing is signed and the wallet is never touched, so this works whether or not an exit has been started. Transaction statuses reflect the last exit sync; the daemon refreshes them at the interval set by the `daemon_sync_interval_secs` config setting, and `POST /exits/progress` forces a refresh. Use `POST /exits/presign` to sign CPFP children for the listed transactions.",
         "operationId": "remaining_exit_transactions",
         "parameters": [
           {
@@ -1595,7 +1595,7 @@
           "lightning"
         ],
         "summary": "List all pending receive statuses",
-        "description": "Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until it has settled or been canceled.",
+        "description": "Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until it settles, fails, is canceled, or its invoice expires unpaid.",
         "operationId": "list_receive_statuses",
         "responses": {
           "200": {
@@ -1797,7 +1797,7 @@
           "lightning"
         ],
         "summary": "Cancel a pending receive",
-        "description": "Cancels a pending Lightning receive identified by its payment hash or invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been granted or when the preimage has been revealed. The cancellation is local: the Ark server no longer cancels a hold invoice on request, so the invoice expires on its own.",
+        "description": "Cancels a pending Lightning receive identified by its payment hash or invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been granted or when the preimage has been revealed. The cancellation is local: the Ark server does not cancel a hold invoice on request, so the invoice expires on its own.",
         "operationId": "cancel_receive",
         "parameters": [
           {
@@ -2951,7 +2951,7 @@
           "wallet"
         ],
         "summary": "Get wallet balance",
-        "description": "Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it syncs everything else on each new block and at least once per sync interval, 60 seconds by default). For the most up-to-date figures, call `sync` before this endpoint.",
+        "description": "Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.",
         "operationId": "balance",
         "responses": {
           "200": {
@@ -3052,7 +3052,7 @@
           "wallet"
         ],
         "summary": "Check server connection",
-        "description": "Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect once per sync interval (`daemon_sync_interval_secs`, 60 seconds by default), so this reflects the most recent known state.",
+        "description": "Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect at least once per sync interval, set by the `daemon_sync_interval_secs` config setting, so this reflects the most recent known state.",
         "operationId": "connected",
         "responses": {
           "200": {
@@ -3413,7 +3413,7 @@
           "wallet"
         ],
         "summary": "Offboard all VTXOs",
-        "description": "Cooperatively moves all spendable VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard-all` endpoint to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.",
+        "description": "Cooperatively moves all spendable VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `GET /fees/offboard-all` to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.",
         "operationId": "offboard_all",
         "requestBody": {
           "content": {
@@ -3458,7 +3458,7 @@
           "wallet"
         ],
         "summary": "Offboard specific VTXOs",
-        "description": "Cooperatively moves the specified VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/offboard` endpoint to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.",
+        "description": "Cooperatively moves the specified VTXOs off the Ark protocol to an on-chain address. Each VTXO is offboarded in full—partial amounts are not supported. The offboard fee is deducted from the total, and the remaining amount is sent to the destination. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `POST /fees/offboard` to estimate it. If no address is specified, the wallet generates a new on-chain address. To send a specific amount on-chain, use `send-onchain` instead.",
         "operationId": "offboard_vtxos",
         "requestBody": {
           "content": {
@@ -3874,7 +3874,7 @@
           "wallet"
         ],
         "summary": "Send on-chain from Ark balance",
-        "description": "Sends the specified amount to an on-chain address using the wallet's off-chain Ark balance. The offboard fee is paid on top of the specified amount. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use the `fees/send-onchain` endpoint to estimate it. Internally creates an out-of-round transaction to consolidate VTXOs into the exact amount needed, then cooperatively sends the on-chain payment via the Ark server. To offboard entire VTXOs without specifying an amount, use `offboard/vtxos` or `offboard/all` instead.",
+        "description": "Sends the specified amount to an on-chain address using the wallet's off-chain Ark balance. The offboard fee is paid on top of the specified amount. This fee is set by the Ark server: it covers the on-chain transaction and can include a base fee and a fee that depends on the amount and on the remaining lifetime of the VTXOs. Use `GET /fees/send-onchain` to estimate it. Internally creates an out-of-round transaction to consolidate VTXOs into the exact amount needed, then cooperatively sends the on-chain payment via the Ark server. To offboard entire VTXOs without specifying an amount, use `offboard/vtxos` or `offboard/all` instead.",
         "operationId": "send_onchain",
         "requestBody": {
           "content": {
@@ -3919,7 +3919,7 @@
           "wallet"
         ],
         "summary": "Sync wallet",
-        "description": "Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, 60 seconds by default), but calling `sync` forces all of them to run immediately.",
+        "description": "Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.",
         "operationId": "sync",
         "responses": {
           "200": {
@@ -5910,7 +5910,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Highest claimable block height among the exits with every transaction confirmed",
+            "description": "Highest claimable height among the exits in the `awaiting-delta`, `claimable`, or `claim-in-progress` state",
             "minimum": 0
           },
           "done": {

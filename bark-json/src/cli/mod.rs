@@ -439,7 +439,7 @@ pub struct ExitProgressResponse {
 	pub exits: Vec<ExitProgressStatus>,
 	/// Whether no exit is still in the `start`, `processing`, or `awaiting-delta` state
 	pub done: bool,
-	/// Highest claimable block height among the exits with every transaction confirmed
+	/// Highest claimable height among the exits in the `awaiting-delta`, `claimable`, or `claim-in-progress` state
 	pub claimable_height: Option<u32>,
 	/// Top-level error that prevented progress from running cleanly this round. Per-exit
 	/// problems live on each `ExitProgressStatus`; this slot is for failures that can't
