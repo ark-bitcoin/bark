@@ -2680,7 +2680,7 @@ mod tests {
 	}
 
 	/// bark wraps the password in a Secret so it stays out of logs; the FFI
-	/// Config derives Debug, so it must not be carrying one back.
+	/// Config prints its credential fields as None when they are unset.
 	#[test]
 	fn a_config_without_credentials_prints_none_of_them() {
 		let mut config = minimal_config();
@@ -2689,6 +2689,18 @@ mod tests {
 		let rendered = format!("{:?}", config);
 		assert!(rendered.contains("bitcoind_pass: None"), "{rendered}");
 		assert!(rendered.contains("server_access_token: None"), "{rendered}");
+	}
+
+	#[test]
+	fn a_config_prints_its_credentials_redacted() {
+		let mut config = minimal_config();
+		config.bitcoind_pass = Some("hunter2".to_owned());
+		config.server_access_token = Some("s3cret-token".to_owned());
+		let rendered = format!("{:?}", config);
+		assert!(!rendered.contains("hunter2"), "{rendered}");
+		assert!(!rendered.contains("s3cret-token"), "{rendered}");
+		assert!(rendered.contains("bitcoind_pass: Some(\"<redacted>\")"), "{rendered}");
+		assert!(rendered.contains(&format!("server_address: {:?}", config.server_address)), "{rendered}");
 	}
 
 	#[test]
