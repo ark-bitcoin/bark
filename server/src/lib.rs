@@ -49,7 +49,7 @@ pub use crate::intman::{CAPTAIND_API_KEY, CAPTAIND_CLI_API_KEY};
 pub use crate::config::Config;
 pub use bark_common::{fs_perms, secret};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::pin::Pin;
 use std::str::FromStr;
@@ -675,19 +675,30 @@ impl Server {
 	/// once the exit delta passed.
 	async fn check_registration_inputs_not_exited(
 		&self,
-		vtxo: &Vtxo<Full>,
+		vtxos: &[Vtxo<Full>],
 	) -> anyhow::Result<()> {
 		let mut spends = Vec::new();
-		for item in vtxo.transactions() {
-			let txid = item.tx.compute_txid();
-			for input in &item.tx.input {
-				spends.push((VtxoId::from(input.previous_output), txid));
+		let mut seen_ids = HashSet::new();
+		let mut ids = Vec::new();
+		for vtxo in vtxos {
+			for item in vtxo.transactions() {
+				let txid = item.tx.compute_txid();
+				for input in &item.tx.input {
+					let input_id = VtxoId::from(input.previous_output);
+					if seen_ids.insert(input_id) {
+						ids.push(input_id);
+					}
+					spends.push((vtxo.id(), input_id, txid));
+				}
 			}
 		}
-		let ids = spends.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+		if ids.is_empty() {
+			return Ok(());
+		}
+
 		let states = self.db.read(async |t| t.get_existing_server_vtxos_by_id(&ids).await).await?;
 
-		for (id, txid) in spends {
+		for (vtxo_id, id, txid) in spends {
 			let exited = states.get(&id).is_some_and(|s| {
 				matches!(s.vtxo.policy(), ServerVtxoPolicy::User(_)) && s.is_exited()
 			});
@@ -697,7 +708,7 @@ impl Server {
 			let signed = self.db.read(async |t| t.get_virtual_transaction_by_txid(txid).await).await?
 				.is_some_and(|vtx| vtx.signed_tx.is_some());
 			if !signed {
-				return badarg!("vtxo {} spends vtxo {} that has exited onchain", vtxo.id(), id);
+				return badarg!("vtxo {} spends vtxo {} that has exited onchain", vtxo_id, id);
 			}
 		}
 		Ok(())
@@ -762,28 +773,44 @@ impl Server {
 
 		let mut signed_txs: Vec<Transaction> = Vec::new();
 		let mut seen_txids: HashSet<Txid> = HashSet::new();
-		let mut registered_ids: Vec<VtxoId> = Vec::new();
+		let mut registered_ids: Vec<VtxoId> = Vec::with_capacity(vtxos.len());
+
+		// Batch stored VTXO and deduplicated chain-anchor lookups in a single
+		// DB read transaction. Check existence and witnesses before querying
+		// each VTXO's anchor so rejected requests avoid unnecessary anchor
+		// queries and preserve NotFound vs BadArgument error codes.
+		let vtxo_ids = vtxos.iter().map(|v| v.id()).collect::<Vec<_>>();
+		let (stored_by_id, anchors_by_txid) = self.db.read(async |t| {
+			let stored_by_id = t.get_existing_user_vtxos_by_id(&vtxo_ids).await?;
+			let mut anchors = HashMap::new();
+			for vtxo in &vtxos {
+				let vtxo_id = vtxo.id();
+				stored_by_id.get(&vtxo_id)
+					.not_found([vtxo_id], "VTXO not found")
+					.context(vtxo_id)
+					.badarg("vtxo not found in database")?;
+				if !vtxo.has_all_witnesses() {
+					return badarg!("vtxo {} is not fully signed", vtxo_id);
+				}
+
+				let anchor_txid = vtxo.chain_anchor().txid;
+				if !anchors.contains_key(&anchor_txid) {
+					let anchor_vtx = t.get_virtual_transaction_by_txid(anchor_txid).await
+						.context(anchor_txid)
+						.context("failed to query virtual transaction")?
+						.context(anchor_txid)
+						.badarg("chain anchor tx not found")?;
+					anchors.insert(anchor_txid, anchor_vtx);
+				}
+			}
+			Ok((stored_by_id, anchors))
+		}).await?;
 
 		for vtxo in &vtxos {
 			let vtxo_id = vtxo.id();
-
-			// Check vtxo exists in database
-			let stored = self.db.read(async |t| t.get_user_vtxo_by_id(vtxo_id).await).await
-				.context(vtxo_id)
-				.badarg("vtxo not found in database")?;
-
-			// Check vtxo is fully signed
-			if !vtxo.has_all_witnesses() {
-				return badarg!("vtxo {} is not fully signed", vtxo_id);
-			}
-
-			// Get chain anchor transaction for validation
+			let stored = &stored_by_id[&vtxo_id];
 			let anchor_txid = vtxo.chain_anchor().txid;
-			let anchor_vtx = self.db.read(async |t| t.get_virtual_transaction_by_txid(anchor_txid).await).await
-				.context(anchor_txid)
-				.context("failed to query virtual transaction")?
-				.context(anchor_txid)
-				.badarg("chain anchor tx not found")?;
+			let anchor_vtx = &anchors_by_txid[&anchor_txid];
 
 			let anchor_tx = anchor_vtx.signed_tx()
 				.context(anchor_txid)
@@ -797,8 +824,6 @@ impl Server {
 			// Only after validation: building the chain of an invalid vtxo panics.
 			Self::check_registration_matches_stored(&stored.vtxo, vtxo)?;
 
-			self.check_registration_inputs_not_exited(vtxo).await?;
-
 			// Collect all signed transactions from the VTXO, deduplicating
 			// by txid since different vtxos can share parent transactions.
 			for item in vtxo.transactions() {
@@ -811,6 +836,8 @@ impl Server {
 
 			registered_ids.push(vtxo_id);
 		}
+
+		self.check_registration_inputs_not_exited(&vtxos).await?;
 
 		// Persist the fully-signed vtxos (so the server can later serve them to
 		// a wallet recovering from seed), upsert the signed chain, and flip the
