@@ -1,12 +1,15 @@
 use std::time::Duration;
 
+use bitcoin::FeeRate;
 use bitcoincore_rpc::RpcApi;
+use serde_json::json;
 
-use bark::WalletNotification;
-use bark::exit::{ExitError, ExitState};
+use ark::VtxoId;
+use bark::{Wallet, WalletNotification};
+use bark::exit::{ExitError, ExitState, ExitTransactionPackage};
 use bark::movement::{Movement, MovementId, MovementStatus};
 use bitcoin_ext::BlockHeight;
-use bitcoin_ext::rpc::BitcoinRpcExt;
+use bitcoin_ext::rpc::{BitcoinRpcExt, MempoolEntryAncestors};
 use futures::StreamExt;
 use server_log::ClaimBroadcast;
 
@@ -404,4 +407,61 @@ async fn exit_remaining_rejects_spent_vtxo() {
 	let err = sender.remaining_exit_transactions(&[spent_id]).await
 		.expect_err("listing a spent VTXO's exit transactions must fail");
 	assert_eq!(err, ExitError::VtxoAlreadySpent { vtxo: spent_id });
+}
+
+/// The exit transaction package of a VTXO with a single exit transaction.
+async fn single_exit_package(wallet: &Wallet, vtxo: VtxoId) -> ExitTransactionPackage {
+	let status = wallet.exit_mgr().get_exit_status(vtxo, false, true).await
+		.expect("exit status").expect("exit is tracked");
+	let [package] = status.transactions.try_into().expect("expected exactly one exit tx");
+	package
+}
+
+/// A progress at a higher fee rate replaces the CPFP child that the wallet
+/// broadcast at a lower fee rate.
+#[tokio::test]
+async fn exit_progress_raises_cpfp_fee_rate() {
+	let ctx = TestContext::new("bark_sdk/exit_progress_raises_cpfp_fee_rate").await;
+	let srv = ctx.captaind("server").create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(400_000))
+		.create().await;
+
+	let [boarded] = wallet.vtxos().await.expect("list vtxos")
+		.try_into().expect("expected exactly one boarded vtxo");
+	let vtxo_id = boarded.vtxo.id();
+	wallet.exit_mgr().start_exit_for_entire_wallet().await.expect("starting the exit");
+
+	// A CPFP child spends only confirmed UTXOs. The change of the board pays for
+	// the first child, this UTXO pays for its replacement.
+	let address = {
+		let onchain = wallet.onchain().expect("onchain wallet");
+		let mut guard = onchain.write().await;
+		guard.address().await.expect("onchain address")
+	};
+	ctx.bitcoind().fund_addr(address, sat(100_000)).await;
+	ctx.generate_blocks(1).await;
+	wallet.sync_onchain().await.expect("onchain sync");
+
+	let low = FeeRate::from_sat_per_vb_u32(2);
+	wallet.exit_mgr().progress_exits_with_cpfp(&wallet, Some(low)).await.expect("progress exits");
+	let first = single_exit_package(&wallet, vtxo_id).await.child.expect("exit tx has a child");
+	ctx.await_transaction(first.info.txid).await;
+
+	// No block is mined, so the first child is still in the mempool.
+	let high = FeeRate::from_sat_per_vb_u32(20);
+	wallet.exit_mgr().progress_exits_with_cpfp(&wallet, Some(high)).await.expect("progress exits");
+	let package = single_exit_package(&wallet, vtxo_id).await;
+	let second = package.child.expect("exit tx has a child");
+	assert_ne!(second.info.txid, first.info.txid, "the wallet should replace the child");
+
+	let entry: MempoolEntryAncestors = ctx.bitcoind().sync_client()
+		.call("getmempoolentry", &[json!(second.info.txid)])
+		.expect("the new child is in the mempool");
+	let package_weight = package.exit.tx.weight() + second.info.tx.weight();
+	let package_fee_rate = entry.fees.ancestor.div_by_weight_floor(package_weight)
+		.expect("fee rate of the package");
+	assert!(package_fee_rate >= high,
+		"package pays {}, expected at least {}", package_fee_rate, high);
 }
