@@ -25,7 +25,9 @@ use crate::types::{CpfpParams, Destination};
 pub trait CustomOnchainWalletCallbacks: Send + Sync {
 	/// Get the wallet balance in satoshis
 	///
-	/// An error falls back to the last value this returned, or 0 if none yet.
+	/// `OnchainWallet::balance` returns an error from this to its caller. Where
+	/// bark needs a balance internally, an error falls back to the last value
+	/// this returned, or 0 if none yet.
 	fn get_balance(&self) -> Result<u64, Error>;
 
 	/// Prepare a transaction to send to given destinations
@@ -143,6 +145,14 @@ impl CallbackWalletAdapter {
 	pub fn new(callbacks: Arc<dyn CustomOnchainWalletCallbacks>) -> Self {
 		Self { callbacks, last_balance: Mutex::new(None) }
 	}
+
+	/// Read the balance from the callback, failing when the callback fails.
+	/// A successful read is kept for [`OnchainWalletTrait::balance`].
+	pub(crate) fn read_balance(&self) -> Result<Amount, Error> {
+		let balance = Amount::from_sat(self.callbacks.get_balance()?);
+		*self.last_balance.lock().unwrap() = Some(balance);
+		Ok(balance)
+	}
 }
 
 /// Convert the parent `tx` and bark's fee target into the FFI-friendly CPFP
@@ -219,12 +229,8 @@ fn check_spends_fee_anchor(child: &Transaction, parent: &Transaction) -> Result<
 #[async_trait]
 impl OnchainWalletTrait for CallbackWalletAdapter {
 	async fn balance(&self) -> Amount {
-		match self.callbacks.get_balance() {
-			Ok(sats) => {
-				let balance = Amount::from_sat(sats);
-				*self.last_balance.lock().unwrap() = Some(balance);
-				balance
-			},
+		match self.read_balance() {
+			Ok(balance) => balance,
 			Err(e) => {
 				error!(
 					"CustomOnchainWalletCallbacks::get_balance failed: {}",
@@ -472,6 +478,64 @@ mod tests {
 
 		let two = tx_paying(&[(spk(1), 1000), (spk(1), 1000)]);
 		check_pays(&two, &required).unwrap();
+	}
+
+	/// Callbacks with a settable balance that count `sync` calls. The other
+	/// callbacks are not used by these tests.
+	#[derive(Default)]
+	pub(crate) struct MockCallbacks {
+		pub(crate) balance: Mutex<Option<u64>>,
+		pub(crate) syncs: std::sync::atomic::AtomicUsize,
+	}
+
+	impl CustomOnchainWalletCallbacks for MockCallbacks {
+		fn get_balance(&self) -> Result<u64, Error> {
+			self.balance.lock().unwrap().ok_or_else(|| Error::from("balance unavailable"))
+		}
+		fn prepare_tx(&self, _: Vec<Destination>, _: u64) -> Result<String, Error> {
+			unimplemented!()
+		}
+		fn prepare_drain_tx(&self, _: String, _: u64) -> Result<String, Error> {
+			unimplemented!()
+		}
+		fn sign_psbt(&self, _: String) -> Result<String, Error> {
+			unimplemented!()
+		}
+		fn is_mine(&self, _: String) -> Result<bool, Error> {
+			unimplemented!()
+		}
+		fn register_tx(&self, _: String) -> Result<(), Error> {
+			unimplemented!()
+		}
+		fn evict_tx(&self, _: String) -> Result<(), Error> {
+			unimplemented!()
+		}
+		fn make_signed_p2a_cpfp(&self, _: CpfpParams) -> Result<String, Error> {
+			unimplemented!()
+		}
+		fn store_signed_p2a_cpfp(&self, _: String) -> Result<(), Error> {
+			unimplemented!()
+		}
+		fn sync(&self) -> Result<(), Error> {
+			self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+			Ok(())
+		}
+	}
+
+	#[tokio::test]
+	async fn a_failed_balance_read_is_an_error_but_balance_reuses_the_last_one() {
+		let callbacks = Arc::new(MockCallbacks::default());
+		let adapter = CallbackWalletAdapter::new(callbacks.clone());
+
+		adapter.read_balance().unwrap_err();
+		assert_eq!(adapter.balance().await, Amount::ZERO);
+
+		*callbacks.balance.lock().unwrap() = Some(1_234);
+		assert_eq!(adapter.read_balance().unwrap(), Amount::from_sat(1_234));
+
+		*callbacks.balance.lock().unwrap() = None;
+		adapter.read_balance().unwrap_err();
+		assert_eq!(adapter.balance().await, Amount::from_sat(1_234));
 	}
 
 	fn child_spending(outpoints: &[bitcoin::OutPoint]) -> Transaction {

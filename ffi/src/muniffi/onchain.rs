@@ -100,8 +100,7 @@ impl OnchainWallet {
 			OnchainWalletInner::Callback(adapter) => {
 				let adapter = adapter.clone();
 				run_async(async move {
-					let a = adapter.read().await;
-					let amount = a.balance().await;
+					let amount = adapter.read().await.read_balance()?;
 					Ok(OnchainBalance {
 						confirmed_sats: amount.to_sat(),
 						pending_sats: 0,
