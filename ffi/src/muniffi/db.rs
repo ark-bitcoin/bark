@@ -72,17 +72,21 @@ fn uri_scheme(s: &str) -> Option<&str> {
 	(is_scheme && rest.starts_with('/')).then_some(scheme)
 }
 
-/// Whether `path` is a file. Only its absence counts as `false`: an error
-/// reading it, such as a directory the app may not traverse, is returned.
+/// Whether the database file `path` exists. Only its absence counts as
+/// `false`: something else at `path`, or an error reading it, such as a
+/// directory the app may not traverse, is an error.
 fn is_existing_file(path: &Path) -> anyhow::Result<bool> {
 	match std::fs::metadata(path) {
-		Ok(m) => Ok(m.is_file()),
+		Ok(m) if m.is_file() => Ok(true),
+		Ok(_) => bail!("{} exists but is not a file", path.display()),
 		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
 		Err(e) => Err(e).with_context(|| format!("failed to inspect {}", path.display())),
 	}
 }
 
-/// The database file an open of `datadir` would use, if one exists.
+/// The database file of the wallet in `datadir`, if one exists. Both the
+/// inspection and the open of a datadir pick the file with this: the legacy
+/// name is used only when the current one is absent.
 fn existing_db_path(datadir: &Path) -> anyhow::Result<Option<PathBuf>> {
 	let db_path = datadir.join(DEFAULT_DB_FILE);
 	if is_existing_file(&db_path)? {
@@ -179,19 +183,15 @@ pub fn open_sqlite_db(datadir_path: &Path) -> anyhow::Result<Arc<SqliteClient>> 
 	std::fs::create_dir_all(datadir_path)
 		.with_context(|| format!("Failed to create datadir {}", datadir_path.display(),))?;
 
-	let db_path = {
-		let db_path = datadir_path.join(DEFAULT_DB_FILE);
-
-		// bark-ffi pre v0.3.0 used bark.sqlite as the db filename,
-		let compat_db_path = datadir_path.join(LEGACY_DB_FILE);
-
-		if !db_path.exists() && compat_db_path.exists() {
-			warn!("You're using the old default filename bark.sqlite for your SQLite DB, \
-				while the new default is db.sqlite. You might want to rename your file.");
-			compat_db_path
-		} else {
-			db_path
-		}
+	let db_path = match existing_db_path(datadir_path)? {
+		Some(path) => {
+			if path.ends_with(LEGACY_DB_FILE) {
+				warn!("You're using the old default filename bark.sqlite for your SQLite DB, \
+					while the new default is db.sqlite. You might want to rename your file.");
+			}
+			path
+		},
+		None => datadir_path.join(DEFAULT_DB_FILE),
 	};
 
 	// Open new connection
@@ -292,6 +292,20 @@ mod tests {
 		let info = read_datadir_info(dir.to_string_lossy().into_owned()).unwrap().unwrap();
 		assert!(matches!(info.network, Network::Bitcoin));
 		assert!(info.db_file.ends_with(LEGACY_DB_FILE));
+	}
+
+	/// A `db.sqlite` that is not a file must not send inspection to the legacy
+	/// database while an open would still pick `db.sqlite`.
+	#[test]
+	fn a_db_file_that_is_not_a_file_is_an_error_for_inspection_and_open() {
+		let dir = tmp_datadir("db-is-dir");
+		std::fs::create_dir(dir.join(DEFAULT_DB_FILE)).unwrap();
+		write_properties(&dir.join(LEGACY_DB_FILE), "signet", "deadbeef");
+
+		let err = read_datadir_info(dir.to_string_lossy().into_owned()).unwrap_err();
+		assert!(err.message().contains("is not a file"), "{}", err.message());
+		let err = open_sqlite_db(&dir).err().expect("opened a datadir whose db.sqlite is a directory");
+		assert!(err.to_string().contains("is not a file"), "{:#}", err);
 	}
 
 	#[test]
