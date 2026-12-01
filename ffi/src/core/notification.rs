@@ -16,9 +16,9 @@ use crate::types::WalletNotification;
 /// Each call to `Wallet::notifications()` creates an independent stream backed
 /// by a new broadcast receiver — existing holders are unaffected.
 ///
-/// This holder is intended for a single consumer loop. Concurrent calls to
-/// `next_notification()` on the same holder are not supported and will return
-/// `None` immediately.
+/// This holder is intended for a single consumer loop. A call to
+/// `next_notification()` while another is pending on the same holder returns
+/// an error, not `None`: the stream has not ended.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct NotificationHolder {
 	/// The bark notification stream. Held in a tokio Mutex because we need to
