@@ -435,6 +435,7 @@ impl TestContext {
 			min_trusted_confs: 1,
 			max_vtxo_amount: None,
 			max_board_amount: None,
+			max_legacy_board_amount: None,
 			max_offboard_amount: None,
 			max_arkoor_amount: None,
 			max_ln_send_amount: None,

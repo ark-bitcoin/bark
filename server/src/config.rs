@@ -238,6 +238,11 @@ pub struct Config {
 	/// Unset means no limit. Zero disables boards.
 	#[serde(default, with = "utils::serde::string::opt")]
 	pub max_board_amount: Option<Amount>,
+	/// Maximum amount for a legacy board.
+	///
+	/// Unset means `max_board_amount` applies. Zero disables legacy boards.
+	#[serde(default, with = "utils::serde::string::opt")]
+	pub max_legacy_board_amount: Option<Amount>,
 	/// Maximum total input amount for an offboard or send-onchain.
 	///
 	/// Unset means no limit. Zero disables offboards.
@@ -531,6 +536,11 @@ pub struct Config {
 }
 
 impl Config {
+	/// The maximum amount for a legacy board.
+	pub fn legacy_max_board_amount(&self) -> Option<Amount> {
+		self.max_legacy_board_amount.or(self.max_board_amount)
+	}
+
 	fn load_with_custom_env(
 		config_file: impl AsRef<Path>,
 		#[cfg(test)]
@@ -834,6 +844,16 @@ mod test {
 		concat!(env!("CARGO_MANIFEST_DIR"), "/watchmand.default.toml");
 	const IMAGE_CAPTAIND_CONFIG_PATH: &str =
 		concat!(env!("CARGO_MANIFEST_DIR"), "/../.gitlab/images/releases/captaind/captaind.toml");
+
+	#[test]
+	fn legacy_max_board_amount_falls_back_to_max_board_amount() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		cfg.max_board_amount = Some(Amount::from_sat(500_000));
+		assert_eq!(cfg.legacy_max_board_amount(), Some(Amount::from_sat(500_000)));
+
+		cfg.max_legacy_board_amount = Some(Amount::ZERO);
+		assert_eq!(cfg.legacy_max_board_amount(), Some(Amount::ZERO));
+	}
 
 	#[test]
 	fn parse_validate_default_captaind_config_file() {

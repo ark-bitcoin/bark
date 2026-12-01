@@ -26,6 +26,10 @@ min_board_amount = "20000 sat"
 # Unset means no limit. Zero disables boards.
 #max_board_amount = "1000000 sat"
 
+# Maximum amount for a legacy board
+# Unset means max_board_amount applies. Zero disables legacy boards.
+#max_legacy_board_amount = "1000000 sat"
+
 # Maximum total input amount for an offboard or send-onchain
 # Unset means no limit. Zero disables offboards.
 #max_offboard_amount = "1000000 sat"

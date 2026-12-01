@@ -31,7 +31,7 @@ impl crate::Server {
 		funding_tx: &Transaction,
 		user_pub_nonce: PublicNonce,
 	) -> anyhow::Result<ark::board::legacy::BoardCosignResponse> {
-		check_max_amount("board", amount, self.config.max_board_amount)?;
+		check_max_amount("board", amount, self.config.legacy_max_board_amount())?;
 
 		let min_amount = self.config.min_board_amount.max(P2TR_DUST);
 
@@ -172,7 +172,7 @@ impl crate::Server {
 	/// - The VTXO is actually a board (not another VTXO type)
 	#[tracing::instrument(skip(self, vtxo))]
 	pub async fn register_board_legacy(&self, vtxo: Vtxo<Full>) -> anyhow::Result<()> {
-		check_max_amount("board", vtxo.amount(), self.config.max_board_amount)?;
+		check_max_amount("board", vtxo.amount(), self.config.legacy_max_board_amount())?;
 
 		// A retry of a registered board needs no bitcoind lookups.
 		if self.is_registered_board(&vtxo).await? {
