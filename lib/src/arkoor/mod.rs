@@ -148,6 +148,8 @@ pub enum ArkoorConstructionError {
 	Overflow,
 	#[error(transparent)]
 	NoUserPubkey(#[from] NoUserPubkeyError),
+	#[error("An output uses the server pubkey as its user pubkey")]
+	ServerKeyAsUserKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -1046,6 +1048,11 @@ impl ArkoorBuilder<state::Initial> {
 		// Do some validation on the amounts
 		Self::validate_amounts(&input, &outputs, &isolated_outputs)?;
 		let input_user_pubkey = input.user_pubkey().ok_or(NoUserPubkeyError)?;
+
+		let server_pubkey = input.server_pubkey();
+		if outputs.iter().chain(&isolated_outputs).any(|o| o.policy.user_pubkey() == Some(server_pubkey)) {
+			return Err(ArkoorConstructionError::ServerKeyAsUserKey);
+		}
 
 		// Compute combined dust amount if dust isolation is needed
 		let combined_dust_amount = if !isolated_outputs.is_empty() {
@@ -2545,6 +2552,29 @@ mod test {
 
 		let result = ArkoorBuilder::new(alice_vtxo, outputs, vec![]);
 		assert_eq!(result.err(), Some(ArkoorConstructionError::Overflow));
+	}
+
+	#[test]
+	fn arkoor_refuses_the_server_key_as_output_user_key() {
+		let alice_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+		let server_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+
+		let (_funding_tx, alice_vtxo) = DummyTestVtxoSpec {
+			amount: Amount::from_sat(10_330),
+			fee: Amount::from_sat(330),
+			expiry_height: BlockHeight::new(1000),
+			exit_delta: BlockDelta::new(128),
+			user_keypair: alice_keypair,
+			server_keypair,
+		}.build();
+
+		let outputs = vec![ArkoorDestination {
+			total_amount: Amount::from_sat(10_000),
+			policy: VtxoPolicy::new_pubkey(server_keypair.public_key()),
+		}];
+
+		let result = ArkoorBuilder::new(alice_vtxo, outputs, vec![]);
+		assert_eq!(result.err(), Some(ArkoorConstructionError::ServerKeyAsUserKey));
 	}
 
 	/// This is a test helper. It checks the output placement rules for the

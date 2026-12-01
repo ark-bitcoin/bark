@@ -92,7 +92,7 @@ impl DummyTestVtxoSpec {
 			self.fee,
 			funding_outpoint,
 			*user_pub_nonce,
-		);
+		).unwrap();
 
 		let server_cosign_response = server_builder.server_cosign(&self.server_keypair);
 

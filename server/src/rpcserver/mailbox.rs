@@ -192,6 +192,7 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let mailbox_id = MailboxIdentifier::deserialize(req.mailbox_id.as_slice())
 			.badarg("invalid mailbox id")?;
+		self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
 		let auth_bytes = req.authorization.badarg("mailbox authorization required")?;
 		let auth = MailboxAuthorization::deserialize(auth_bytes.as_slice())
 			.badarg("invalid mailbox authorization")?;
@@ -233,6 +234,7 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let mailbox_id = MailboxIdentifier::deserialize(req.mailbox_id.as_slice())
 			.badarg("invalid mailbox id")?;
+		self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
 		let auth_bytes = req.authorization.badarg("mailbox authorization required")?;
 		let auth = MailboxAuthorization::deserialize(auth_bytes.as_slice())
 			.badarg("invalid mailbox authorization")?;
@@ -322,6 +324,7 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let mailbox_id = MailboxIdentifier::deserialize(req.mailbox_id.as_slice())
 			.badarg("invalid mailbox id")?;
+		self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
 
 		let auth_bytes = req.authorization.badarg("mailbox authorization required")?;
 		let auth = MailboxAuthorization::deserialize(auth_bytes.as_slice())

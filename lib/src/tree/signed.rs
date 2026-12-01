@@ -109,6 +109,16 @@ pub fn cosign_taproot(
 		.finalize(&SECP, agg_pk).unwrap()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LeafKeyError {
+	#[error(transparent)]
+	NoUserPubkey(#[from] NoUserPubkeyError),
+	#[error("leaf user pubkey is the server pubkey")]
+	UserKeyIsServerKey,
+	#[error("leaf cosign pubkey is the server pubkey or a global cosign pubkey")]
+	CosignKeyIsServerKey,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VtxoLeafSpec {
 	/// The actual VTXO request.
@@ -124,6 +134,39 @@ pub struct VtxoLeafSpec {
 
 	/// The unlock hash used to lock the VTXO before forfeits are signed
 	pub unlock_hash: UnlockHash,
+}
+
+/// Check that a leaf uses no key the server signs with.
+///
+/// Otherwise the server would sign for key sets it never expects to sign
+/// for, and those signatures could pass in another flow.
+pub fn check_leaf_keys(
+	vtxo: &VtxoRequest,
+	cosign_pubkey: Option<PublicKey>,
+	server_pubkey: PublicKey,
+	global_cosign_pubkeys: &[PublicKey],
+) -> Result<(), LeafKeyError> {
+	let user_pubkey = vtxo.policy.user_pubkey().ok_or(NoUserPubkeyError)?;
+	if user_pubkey == server_pubkey {
+		return Err(LeafKeyError::UserKeyIsServerKey);
+	}
+	if let Some(cosign_pubkey) = cosign_pubkey {
+		if cosign_pubkey == server_pubkey || global_cosign_pubkeys.contains(&cosign_pubkey) {
+			return Err(LeafKeyError::CosignKeyIsServerKey);
+		}
+	}
+	Ok(())
+}
+
+impl VtxoLeafSpec {
+	/// See [check_leaf_keys].
+	pub fn check_keys(
+		&self,
+		server_pubkey: PublicKey,
+		global_cosign_pubkeys: &[PublicKey],
+	) -> Result<(), LeafKeyError> {
+		check_leaf_keys(&self.vtxo, self.cosign_pubkey, server_pubkey, global_cosign_pubkeys)
+	}
 }
 
 impl ProtocolEncoding for VtxoLeafSpec {
@@ -198,10 +241,10 @@ impl VtxoTreeSpec {
 		expiry_height: BlockHeight,
 		exit_delta: BlockDelta,
 		global_cosign_pubkeys: Vec<PublicKey>,
-	) -> Result<VtxoTreeSpec, NoUserPubkeyError> {
+	) -> Result<VtxoTreeSpec, LeafKeyError> {
 		assert_ne!(vtxos.len(), 0);
-		if vtxos.iter().any(|v| v.vtxo.policy.user_pubkey().is_none()) {
-			return Err(NoUserPubkeyError);
+		for leaf in &vtxos {
+			leaf.check_keys(server_pubkey, &global_cosign_pubkeys)?;
 		}
 		Ok(VtxoTreeSpec {
 			vtxos, server_pubkey, expiry_height, exit_delta, global_cosign_pubkeys,
@@ -1404,7 +1447,7 @@ pub mod builder {
 	use crate::{musig, VtxoRequest};
 	use crate::error::IncorrectSigningKeyError;
 
-	use super::{CosignSignatureError, SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
+	use super::{CosignSignatureError, LeafKeyError, SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
 
 	pub mod state {
 		mod sealed {
@@ -1556,7 +1599,10 @@ pub mod builder {
 				// NB we place server last because then it looks closer like
 				// a regular user-signed tree which Vtxo::validate relies on
 				vec![cosign_pubkey, server_cosign_pubkey],
-			).map_err(|_| SignedTreeBuilderError("VTXO policy has no user pubkey"))
+			).map_err(|e| match e {
+				LeafKeyError::NoUserPubkey(_) => SignedTreeBuilderError("VTXO policy has no user pubkey"),
+				_ => SignedTreeBuilderError("a leaf uses a server key"),
+			})
 		}
 
 		/// Create a new [SignedTreeBuilder]
@@ -2238,6 +2284,8 @@ mod test {
 	fn leaf_idxs_for_participation_binds_duplicates_to_distinct_leaves() {
 		let pk: PublicKey = "020aceb65eed0ee5c512d3718e6f4bd868a7efb58ede7899ffd9bcba09555d4eb8"
 			.parse().unwrap();
+		let server_pk: PublicKey = "02e4ed0ca35c3b8a2ff675b9b23f4961964b57e130afa607e32a83d2d9a510622b"
+			.parse().unwrap();
 		let hash1 = sha256::Hash::from_str(
 			"4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
 		).unwrap();
@@ -2257,7 +2305,7 @@ mod test {
 		// another participation's leaf with an identical request first,
 		// then two identical leaves of the same participation
 		let spec = VtxoTreeSpec::new(
-			vec![leaf(hash2), leaf(hash1), leaf(hash1)], pk, BlockHeight::new(100_000), BlockDelta::new(2016), vec![],
+			vec![leaf(hash2), leaf(hash1), leaf(hash1)], server_pk, BlockHeight::new(100_000), BlockDelta::new(2016), vec![],
 		).unwrap();
 
 		// identical requests are bound to the distinct leaves of their
@@ -2273,6 +2321,51 @@ mod test {
 			policy: VtxoPolicy::new_pubkey(pk),
 		};
 		assert_eq!(spec.leaf_idxs_for_participation(hash1, [&other]), None);
+	}
+
+	#[test]
+	fn check_leaf_keys_refuses_the_server_key_as_user_key() {
+		let server_pk: PublicKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+			.parse().unwrap();
+		let vtxo = VtxoRequest {
+			amount: Amount::from_sat(100_000),
+			policy: VtxoPolicy::new_pubkey(server_pk),
+		};
+
+		let result = check_leaf_keys(&vtxo, None, server_pk, &[]);
+		assert_eq!(result, Err(LeafKeyError::UserKeyIsServerKey));
+	}
+
+	#[test]
+	fn check_leaf_keys_refuses_the_server_key_as_cosign_key() {
+		let user_pk: PublicKey = "020aceb65eed0ee5c512d3718e6f4bd868a7efb58ede7899ffd9bcba09555d4eb8"
+			.parse().unwrap();
+		let server_pk: PublicKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+			.parse().unwrap();
+		let vtxo = VtxoRequest {
+			amount: Amount::from_sat(100_000),
+			policy: VtxoPolicy::new_pubkey(user_pk),
+		};
+
+		let result = check_leaf_keys(&vtxo, Some(server_pk), server_pk, &[]);
+		assert_eq!(result, Err(LeafKeyError::CosignKeyIsServerKey));
+	}
+
+	#[test]
+	fn check_leaf_keys_refuses_a_global_cosign_key_as_cosign_key() {
+		let user_pk: PublicKey = "020aceb65eed0ee5c512d3718e6f4bd868a7efb58ede7899ffd9bcba09555d4eb8"
+			.parse().unwrap();
+		let server_pk: PublicKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+			.parse().unwrap();
+		let round_cosign_pk: PublicKey = "02e4ed0ca35c3b8a2ff675b9b23f4961964b57e130afa607e32a83d2d9a510622b"
+			.parse().unwrap();
+		let vtxo = VtxoRequest {
+			amount: Amount::from_sat(100_000),
+			policy: VtxoPolicy::new_pubkey(user_pk),
+		};
+
+		let result = check_leaf_keys(&vtxo, Some(round_cosign_pk), server_pk, &[round_cosign_pk]);
+		assert_eq!(result, Err(LeafKeyError::CosignKeyIsServerKey));
 	}
 
 	#[test]
@@ -2294,7 +2387,11 @@ mod test {
 			cosign_pubkey: Some(pk2),
 			unlock_hash: hash,
 		};
-		let spec = VtxoTreeSpec::new(vec![leaf], pk1, BlockHeight::new(100_000), BlockDelta::new(2016), vec![]).unwrap();
+		let server_pk: PublicKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+			.parse().unwrap();
+		let spec = VtxoTreeSpec::new(
+			vec![leaf], server_pk, BlockHeight::new(100_000), BlockDelta::new(2016), vec![],
+		).unwrap();
 		encoding_roundtrip(&spec);
 
 		// Empty the vtxos and verify decode rejects it.

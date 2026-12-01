@@ -299,6 +299,7 @@ impl rpc::server::ArkService for Server {
 		}
 
 		let xpub = bip32::Xpub::from_bytes(&req.xpub)?;
+		self.refuse_server_pubkey(xpub.public_key)?;
 		if xpub.network != NetworkKind::from(self.config.network) {
 			macros::badarg!("xpub is for a different network");
 		}
@@ -525,6 +526,9 @@ impl rpc::server::ArkService for Server {
 			.map(ark::mailbox::MailboxIdentifier::deserialize)
 			.transpose()
 			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox_id"))?;
+		if let Some(mailbox_id) = mailbox_id {
+			self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
+		}
 
 		let retry_for = req.retry_for_secs.map(|s| Duration::from_secs(s as u64));
 
@@ -613,6 +617,12 @@ impl rpc::server::ArkService for Server {
 		let claim_pubkey = req.claim_pubkey.as_deref()
 			.map(PublicKey::from_bytes)
 			.transpose()?;
+		if let Some(mailbox_id) = mailbox_id {
+			self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
+		}
+		if let Some(claim_pubkey) = claim_pubkey {
+			self.refuse_server_pubkey(claim_pubkey)?;
+		}
 
 		let resp = self.start_lightning_receive(
 			payment_hash,
@@ -897,6 +907,9 @@ impl rpc::server::ArkService for Server {
 		let unblinded_mailbox_id = req.unblinded_mailbox_id
 			.map(|b| MailboxIdentifier::deserialize(&b[..]))
 			.transpose().badarg("invalid unblinded mailbox id")?;
+		if let Some(mailbox_id) = unblinded_mailbox_id {
+			self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
+		}
 		// its status could never be queried, so the wallet couldn't progress it
 		if self.config.round_status_attestation_required && unblinded_mailbox_id.is_none() {
 			macros::badarg!("delegated round participations need an unblinded mailbox id");
