@@ -574,7 +574,7 @@ async fn main() -> anyhow::Result<()>{
 				// Warm up `wallet.server` before spawning the daemon so
 				// that subsequent REST requests don't race with the daemon's
 				// first connection check.
-				if let Err(e) = wallet.refresh_server().await {
+				if let Err(e) = wallet.reconnect_server().await {
 					warn!("Ark server handshake failed on wallet creation: {:#}", e);
 				}
 

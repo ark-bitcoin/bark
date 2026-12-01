@@ -1161,9 +1161,9 @@ impl Wallet {
 	// Server
 	// ------------------------------------------------------------------------
 
-	pub async fn refresh_server(&self) -> Result<(), Error> {
+	pub async fn reconnect_server(&self) -> Result<(), Error> {
 		let core = self.core.clone();
-		run_async(async move { core.refresh_server().await }).await
+		run_async(async move { core.reconnect_server().await }).await
 	}
 
 	// ------------------------------------------------------------------------

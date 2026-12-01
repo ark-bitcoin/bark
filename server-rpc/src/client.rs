@@ -173,13 +173,46 @@ mod transport {
 
 #[cfg(feature = "tonic-web")]
 mod transport {
-	use super::CreateEndpointError;
-	use tonic_web_wasm_client::Client as WasmClient;
+	use std::future::Future;
+	use std::pin::Pin;
+	use std::task::{Context, Poll};
 
-	pub type Transport = WasmClient;
+	use http::{Request, Response};
+	use tonic::body::Body;
+	use tonic::codegen::{Service, StdError};
+	use tonic_web_wasm_client::{Client as WasmClient, ResponseBody};
+
+	use super::{CreateEndpointError, DEFAULT_REQUEST_TIMEOUT};
+
+	/// The grpc-web client, giving up on a request whose
+	/// response has not started within [DEFAULT_REQUEST_TIMEOUT].
+	///
+	/// The native transport enforces each request's `grpc-timeout` header
+	/// itself, while the grpc-web client only sends it to the server, which
+	/// cannot end a request whose connection died. As on native, the timeout
+	/// stops once the response starts, so a stream runs for as long as it lasts.
+	#[derive(Debug, Clone)]
+	pub struct Transport(WasmClient);
 
 	pub async fn connect(address: &str) -> Result<Transport, CreateEndpointError> {
-		Ok(tonic_web_wasm_client::Client::new(address.to_string()))
+		Ok(Transport(WasmClient::new(address.to_string())))
+	}
+
+	impl Service<Request<Body>> for Transport {
+		type Response = Response<ResponseBody>;
+		type Error = StdError;
+		type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>>>>;
+
+		fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+			Poll::Ready(Ok(()))
+		}
+
+		fn call(&mut self, req: Request<Body>) -> Self::Future {
+			let call = self.0.call(req);
+			Box::pin(async move {
+				Ok(bark_runtime::timeout(DEFAULT_REQUEST_TIMEOUT, call).await??)
+			})
+		}
 	}
 }
 

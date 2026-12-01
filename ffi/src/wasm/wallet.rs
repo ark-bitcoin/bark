@@ -1288,9 +1288,9 @@ impl Wallet {
 
 	// -- Server ---------------------------------------------------------------
 
-	#[wasm_bindgen(js_name = refreshServer)]
-	pub async fn refresh_server(&self) -> Result<(), JsError> {
-		Ok(self.core.refresh_server().await?)
+	#[wasm_bindgen(js_name = reconnectServer)]
+	pub async fn reconnect_server(&self) -> Result<(), JsError> {
+		Ok(self.core.reconnect_server().await?)
 	}
 
 	// -- VTXO Expiry & Refresh Scheduling ------------------------------------

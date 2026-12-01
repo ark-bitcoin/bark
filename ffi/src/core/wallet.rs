@@ -2147,8 +2147,8 @@ impl Wallet {
 	// Server
 	// ------------------------------------------------------------------------
 
-	pub async fn refresh_server(&self) -> Result<(), Error> {
-		self.inner.refresh_server().await?;
+	pub async fn reconnect_server(&self) -> Result<(), Error> {
+		self.inner.reconnect_server().await?;
 		Ok(())
 	}
 
