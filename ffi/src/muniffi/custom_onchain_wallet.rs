@@ -153,6 +153,12 @@ impl CallbackWalletAdapter {
 		*self.last_balance.lock().unwrap() = Some(balance);
 		Ok(balance)
 	}
+
+	/// Run the callback's `sync`, then read the balance it reports, in sats.
+	pub(crate) fn sync_and_read_balance(&self) -> Result<u64, Error> {
+		self.callbacks.sync()?;
+		Ok(self.read_balance()?.to_sat())
+	}
 }
 
 /// Convert the parent `tx` and bark's fee target into the FFI-friendly CPFP
@@ -536,6 +542,16 @@ mod tests {
 		*callbacks.balance.lock().unwrap() = None;
 		adapter.read_balance().unwrap_err();
 		assert_eq!(adapter.balance().await, Amount::from_sat(1_234));
+	}
+
+	#[test]
+	fn sync_runs_the_callback_sync_and_returns_its_balance() {
+		let callbacks = Arc::new(MockCallbacks::default());
+		*callbacks.balance.lock().unwrap() = Some(5_000);
+		let adapter = CallbackWalletAdapter::new(callbacks.clone());
+
+		assert_eq!(adapter.sync_and_read_balance().unwrap(), 5_000);
+		assert_eq!(callbacks.syncs.load(std::sync::atomic::Ordering::SeqCst), 1);
 	}
 
 	fn child_spending(outpoints: &[bitcoin::OutPoint]) -> Transaction {
