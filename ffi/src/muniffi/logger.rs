@@ -107,9 +107,14 @@ pub fn set_logger(
 ///
 /// React Native calls this when its JS runtime starts, so a logger left by a
 /// runtime that was reloaded is never called.
+///
+/// When another logger for Rust's `log` crate was installed first, its level
+/// is left as it is: `set_logger` never took over logging.
 #[uniffi::export]
 pub fn clear_logger() {
-	log::set_max_level(LevelFilter::Off);
+	if INSTALLED.get() == Some(&true) {
+		log::set_max_level(LevelFilter::Off);
+	}
 	replace_sink(None);
 }
 
