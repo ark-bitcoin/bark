@@ -12,6 +12,7 @@ use crate::core::onchain::OnchainWallet as CoreOnchainWallet;
 use crate::error::Error;
 use crate::types::OnchainBalance;
 use crate::wasm::db::indexed_db_client;
+use crate::wasm::{amount_sats_from_js, fee_rate_sat_per_vb_from_js};
 use crate::Network;
 
 fn bark_err(e: Error) -> JsError {
@@ -78,8 +79,10 @@ impl OnchainWallet {
 		amountSats: f64,
 		feeRateSatPerVb: f64,
 	) -> Result<String, JsError> {
+		let amount_sats = amount_sats_from_js(amountSats)?;
+		let fee_rate = fee_rate_sat_per_vb_from_js(feeRateSatPerVb)?;
 		self.inner
-			.send(address, amountSats as u64, feeRateSatPerVb as u64)
+			.send(address, amount_sats, fee_rate)
 			.await
 			.map_err(bark_err)
 	}

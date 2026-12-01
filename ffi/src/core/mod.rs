@@ -21,6 +21,20 @@ pub(crate) fn ensure_psbt_finalized(psbt: &bitcoin::Psbt) -> anyhow::Result<()> 
 	Ok(())
 }
 
+/// `v` as a `u64` when it is a whole number from 0 to 2^53 - 1, the largest
+/// integer an f64, and so a JS number, holds exactly. `as u64` would instead
+/// turn NaN and negatives into 0 and infinities into `u64::MAX`, and drop a
+/// fraction.
+#[cfg(any(feature = "wasm-web", test))]
+pub(crate) fn exact_u64(v: f64) -> Option<u64> {
+	const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+	if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= MAX_SAFE_INTEGER {
+		Some(v as u64)
+	} else {
+		None
+	}
+}
+
 /// Parse a Bitcoin address and require it to belong to `network`.
 ///
 /// `assume_checked` would discard the network, and `script_pubkey` derives
@@ -90,6 +104,16 @@ mod tests {
 		let err = parse_address("not-an-address", Network::Bitcoin)
 			.expect_err("a malformed address should be refused");
 		assert!(err.message().contains("invalid bitcoin address"), "{}", err.message());
+	}
+
+	#[test]
+	fn exact_u64_takes_only_whole_numbers_a_js_number_holds_exactly() {
+		assert_eq!(exact_u64(0.0), Some(0));
+		assert_eq!(exact_u64(1_000.0), Some(1_000));
+		assert_eq!(exact_u64(9_007_199_254_740_991.0), Some(9_007_199_254_740_991));
+		for v in [1000.9, 1.9, -1.0, f64::NAN, f64::INFINITY, 9_007_199_254_740_992.0, u64::MAX as f64] {
+			assert_eq!(exact_u64(v), None, "{v}");
+		}
 	}
 
 	fn psbt_with_inputs(n: usize) -> bitcoin::Psbt {

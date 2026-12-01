@@ -22,23 +22,12 @@ use crate::types::{
 	RoundState, Vtxo, VtxoLockHolder, WalletProperties,
 };
 use crate::wasm::db::indexed_db_client;
+use crate::wasm::{amount_sats_from_js, fee_rate_sat_per_vb_from_js};
 use crate::wasm::notification::NotificationHolder;
 use crate::wasm::onchain::OnchainWallet;
 
 fn js_err(e: impl Into<Error>) -> JsError {
 	JsError::new(&e.into().message())
-}
-
-/// Convert a JS fee rate (sat/vB) into `u64`, rejecting anything `as u64`
-/// would silently mangle: NaN and negatives saturate to 0 (a zero fee rate),
-/// infinities to `u64::MAX`, and fractions get truncated.
-fn fee_rate_sat_per_vb_from_js(v: f64) -> Result<u64, JsError> {
-	if !v.is_finite() || v < 0.0 || v.fract() != 0.0 || v > u64::MAX as f64 {
-		return Err(js_err(format!(
-			"Invalid fee rate: {v} (expected a non-negative whole number of sat/vB)"
-		)));
-	}
-	Ok(v as u64)
 }
 
 #[derive(Serialize, Deserialize, Tsify)]
@@ -759,7 +748,7 @@ impl Wallet {
 		arkAddress: String,
 		amountSats: f64,
 	) -> Result<u32, JsError> {
-		Ok(self.core.send_arkoor_payment(arkAddress, amountSats as u64).await?)
+		Ok(self.core.send_arkoor_payment(arkAddress, amount_sats_from_js(amountSats)?).await?)
 	}
 
 	/// Whether this wallet can pay `address` out-of-round: same network and
@@ -775,7 +764,7 @@ impl Wallet {
 	/// an offboard. Returns the offboard txid and its movement id.
 	#[wasm_bindgen(js_name = sendOnchain)]
 	pub async fn send_onchain(&self, address: String, amountSats: f64) -> Result<Ts<OffboardResult>, JsError> {
-		Ok(self.core.send_onchain(address, amountSats as u64).await?.into_ts()?)
+		Ok(self.core.send_onchain(address, amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	// -- Payment requests -----------------------------------------------------
@@ -998,7 +987,7 @@ impl Wallet {
 		amountSats: f64,
 		expiryHeight: Option<u32>,
 	) -> Result<Ts<PendingBoard>, JsError> {
-		Ok(self.core.board_amount(amountSats as u64, expiryHeight).await?.into_ts()?)
+		Ok(self.core.board_amount(amount_sats_from_js(amountSats)?, expiryHeight).await?.into_ts()?)
 	}
 
 	/// Board all funds of the onchain wallet. See `boardAmount` for
@@ -1381,7 +1370,7 @@ impl Wallet {
 
 	#[wasm_bindgen(js_name = estimateBoardFee)]
 	pub async fn estimate_board_fee(&self, amountSats: f64) -> Result<Ts<FeeEstimate>, JsError> {
-		Ok(self.core.estimate_board_fee(amountSats as u64).await?.into_ts()?)
+		Ok(self.core.estimate_board_fee(amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	#[wasm_bindgen(js_name = estimateOffboardFee)]
@@ -1403,7 +1392,7 @@ impl Wallet {
 		&self,
 		amountSats: f64,
 	) -> Result<Ts<FeeEstimate>, JsError> {
-		Ok(self.core.estimate_lightning_send_fee(amountSats as u64).await?.into_ts()?)
+		Ok(self.core.estimate_lightning_send_fee(amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	#[wasm_bindgen(js_name = estimateLightningReceiveFee)]
@@ -1411,7 +1400,7 @@ impl Wallet {
 		&self,
 		amountSats: f64,
 	) -> Result<Ts<FeeEstimate>, JsError> {
-		Ok(self.core.estimate_lightning_receive_fee(amountSats as u64).await?.into_ts()?)
+		Ok(self.core.estimate_lightning_receive_fee(amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	#[wasm_bindgen(js_name = estimateArkoorPaymentFee)]
@@ -1419,7 +1408,7 @@ impl Wallet {
 		&self,
 		amountSats: f64,
 	) -> Result<Ts<FeeEstimate>, JsError> {
-		Ok(self.core.estimate_arkoor_payment_fee(amountSats as u64).await?.into_ts()?)
+		Ok(self.core.estimate_arkoor_payment_fee(amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	#[wasm_bindgen(js_name = estimateOffboardAllFee)]
@@ -1433,7 +1422,7 @@ impl Wallet {
 		address: String,
 		amountSats: f64,
 	) -> Result<Ts<FeeEstimate>, JsError> {
-		Ok(self.core.estimate_send_onchain_fee(address, amountSats as u64).await?.into_ts()?)
+		Ok(self.core.estimate_send_onchain_fee(address, amount_sats_from_js(amountSats)?).await?.into_ts()?)
 	}
 
 	/// Estimate the onchain cost of unilaterally (emergency) exiting VTXOs.
