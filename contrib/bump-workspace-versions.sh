@@ -23,6 +23,7 @@ lockstep="
 	bark-runtime/Cargo.toml
 	bark/Cargo.toml
 	bitcoin-ext/Cargo.toml
+	ffi/Cargo.toml
 	lib/Cargo.toml
 	server-log/Cargo.toml
 	server-rpc/Cargo.toml

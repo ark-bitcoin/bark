@@ -190,6 +190,15 @@ bark-as-libs:
   script:
     - bash contrib/ci-env/ci.sh bash -c "just check-bark-as-libs"
 
+bark-ffi:
+  interruptible: true
+  stage: test
+  extends: .test-rules-no-tags
+  needs:
+    - prechecks
+  script:
+    - bash contrib/ci-env/ci.sh bash -c "just check-ffi test-ffi"
+
 bark-wasm:
   interruptible: true
   stage: test

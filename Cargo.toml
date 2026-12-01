@@ -6,6 +6,7 @@ members = [
   "bark",
   "bark-common",
   "bark-runtime",
+  "ffi",
   "bark-cli",
   "bark-json",
   "bark-nwc",
