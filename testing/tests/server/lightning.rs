@@ -2905,6 +2905,35 @@ async fn should_refuse_over_max_ln_receive_amount_invoice_request() {
 	assert_vtxopool_consistency(&srv).await;
 }
 
+/// The server refuses a payment amount below the amount of the invoice.
+#[tokio::test]
+async fn initiate_lightning_payment_refuses_underpayment() {
+	let ctx = TestContext::new("server/initiate_lightning_payment_refuses_underpayment").await;
+	let srv = ctx.captaind("server").create().await;
+	let bark = ctx.bark("bark", &srv).funded(sat(200_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+
+	// The server refuses before it contacts a lightning node, so the invoice needs no payee.
+	let secp = bitcoin::secp256k1::Secp256k1::new();
+	let payee_key = bitcoin::secp256k1::SecretKey::new(&mut bip39::rand::thread_rng());
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let invoice = InvoiceBuilder::new(Currency::Regtest)
+		.description("underpaid".into())
+		.payment_hash(sha256::Hash::from_byte_array(payment_hash.to_byte_array()))
+		.payment_secret(PaymentSecret([0x11; 32]))
+		.current_timestamp()
+		.min_final_cltv_expiry_delta(18)
+		.amount_milli_satoshis(sat(50_000).to_msat())
+		.build_signed(|hash| secp.sign_ecdsa_recoverable(hash, &payee_key))
+		.unwrap();
+
+	let htlcs = RawHtlcSend::cosign(&ctx, &srv, &client, &input_ids, payment_hash).await;
+	let err = htlcs.initiate(&srv, &invoice.to_string(), sat(49_999)).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+	assert!(err.message().contains("requested payment amount too low for invoice"), "{err}");
+}
+
 #[tokio::test]
 async fn max_ln_send_amount() {
 	let ctx = TestContext::new("server/max_ln_send_amount").await;
