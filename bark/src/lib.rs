@@ -461,7 +461,7 @@ mod mailbox;
 mod notification;
 mod offboard;
 #[cfg(feature = "socks5-proxy")]
-mod proxy;
+pub mod proxy;
 mod recovery;
 mod psbtext;
 mod utils;
