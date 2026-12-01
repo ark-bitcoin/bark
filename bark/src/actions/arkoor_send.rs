@@ -309,10 +309,13 @@ async fn run_cosign(wallet: &Wallet, send: &ArkoorSend) -> Result<Progress, Adva
 		dest, inputs, change_keypair, send.change_pieces.clone(),
 	).await.retry_unless_rejected()?;
 
+	// Record the destination VTXOs on the movement now, before registration
+	// and delivery. The checkpoint drops them when the send finalizes.
 	let initial_update = MovementUpdate::new()
 		.intended_and_effective_balance(neg_amount)
 		.consumed_vtxos(&arkoor.inputs)
-		.sent_to([MovementDestination::ark(send.destination.clone(), send.amount)]);
+		.sent_to([MovementDestination::ark(send.destination.clone(), send.amount)])
+		.metadata(ArkoorMovement::metadata(&arkoor.created));
 
 	// The server has cosigned by now, so from here on only retry: the cosign
 	// replays with the same change key and `abort` would release inputs

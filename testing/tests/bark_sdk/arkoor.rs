@@ -82,7 +82,9 @@ async fn send_to_address_without_delivery_succeeds() {
 }
 
 /// Each arkoor send returns the movement that records it, also when two
-/// payments have the same amount and destination.
+/// payments have the same amount and destination. The movement lists the
+/// VTXOs that the send created for the destination, and the receiver gets
+/// exactly these VTXOs in one receive movement.
 #[tokio::test]
 async fn send_returns_its_movement_id() {
 	let ctx = TestContext::new("bark_sdk/send_returns_its_movement_id").await;
@@ -105,10 +107,29 @@ async fn send_returns_its_movement_id() {
 		.collect::<Vec<_>>();
 	arkoor_ids.sort();
 	assert_eq!(arkoor_ids, vec![first, second]);
+
+	sync(&receiver).await;
+	let receives = receiver.history().await.expect("receiver history");
+	let mut sent = Vec::new();
 	for id in [first, second] {
 		let movement = history.iter().find(|m| m.id == id).unwrap();
 		assert_eq!(movement.status, MovementStatus::Successful);
+
+		let mut destination_vtxos = serde_json::from_value::<Vec<VtxoId>>(
+			movement.metadata.get("destination_vtxos").cloned()
+				.expect("destination_vtxos metadata"),
+		).expect("valid VTXO IDs");
+		destination_vtxos.sort();
+		assert!(!destination_vtxos.is_empty());
+		let matching = receives.iter().filter(|m| {
+			let mut outputs = m.output_vtxos.clone();
+			outputs.sort();
+			outputs == destination_vtxos
+		}).count();
+		assert_eq!(matching, 1, "one receive has the destination VTXOs of send {}", id);
+		sent.push(destination_vtxos);
 	}
+	assert_ne!(sent[0], sent[1]);
 }
 
 /// Refuses VTXO registrations while set, as the server refuses a chain spending an exited input.

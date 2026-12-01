@@ -137,9 +137,17 @@ Sending funds to another ark address offchain.
     }
   ],
   "input_vtxos": ["a1b2c3d4...:0", "e5f6a7b8...:1"],
-  "output_vtxos": ["c9d0e1f2...:0"]
+  "output_vtxos": ["c9d0e1f2...:0"], // Array of change VTXO IDs
+  "metadata": {
+    "destination_vtxos": ["f3a4b5c6...:0", "d7e8f9a0...:0"] // Array of VTXO IDs created for the destination
+  }
 }
 ```
+
+**Notes:**
+- `output_vtxos` contains only the change that stays in the wallet. `metadata.destination_vtxos` lists the VTXOs
+  that the send creates for the destination. A send can create more than one VTXO for the destination.
+- Sends whose movement Bark 0.9.0 or earlier created have no `destination_vtxos`.
 
 #### Kind: `"receive"`
 Receiving funds from another ark user offchain.

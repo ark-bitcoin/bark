@@ -72,6 +72,23 @@ pub(crate) enum ArkoorMovement {
 	Send,
 }
 
+impl ArkoorMovement {
+	/// The metadata of a send: the IDs of the VTXOs that the send creates for
+	/// the destination. The movement lists only the inputs and the change, so
+	/// after the send these IDs are the only record of the destination VTXOs.
+	pub fn metadata(
+		destination_vtxos: impl IntoIterator<Item = impl VtxoRef>,
+	) -> impl IntoIterator<Item = (String, serde_json::Value)> {
+		let destination_vtxos = destination_vtxos.into_iter()
+			.map(|v| v.vtxo_id())
+			.collect::<Vec<_>>();
+		[(
+			"destination_vtxos".into(),
+			serde_json::to_value(&destination_vtxos).expect("vtxo ids can serde"),
+		)]
+	}
+}
+
 impl fmt::Display for ArkoorMovement {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
