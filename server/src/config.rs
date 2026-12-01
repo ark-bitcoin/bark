@@ -404,7 +404,8 @@ pub struct Config {
 	///
 	/// It should be much higher than the sum of:
 	/// - `vtxo_exit_delta` (144) + `htlc_expiry_delta` (40) +
-	/// `vtxo_exit_margin` (12) + `htlc_recv_claim_delta` (18)
+	/// `vtxo_exit_margin` (12) + `htlc_recv_claim_delta` (18) +
+	/// the prepare and post-prepare claim reserves (2 + 2)
 	///
 	/// Note: it is added to [Config::htlc_expiry_delta]
 	/// to set the actual invoice's min final cltv expiry delta.

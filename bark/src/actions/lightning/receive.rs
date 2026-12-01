@@ -41,9 +41,13 @@ use crate::vtxo::{validate_vtxo_tree_params, VtxoLockHolder, VtxoState};
 
 const LN_RECV_NAMESPACE: &str = "ln_recv";
 
-/// Leniency delta to allow claim when blocks were mined between htlc
-/// receive and claim preparation.
+/// Blocks reserved for our tip to be ahead of the sender's when we prepare
+/// the HTLC-recv claim.
 const LIGHTNING_PREPARE_CLAIM_DELTA: BlockDelta = BlockDelta::new(2);
+
+/// Blocks reserved for our tip to advance after the server commits to the
+/// HTLC-recv grant but before we reveal the preimage.
+const LIGHTNING_POST_PREPARE_CLAIM_DELTA: BlockDelta = BlockDelta::new(2);
 
 /// How long to sleep between polls while waiting for an inbound payment
 const AWAITING_PAYMENT_POLL_INTERVAL: Duration = Duration::from_secs(4);
@@ -344,16 +348,9 @@ pub(crate) async fn start_lightning_receive(
 	let fee = ark_info.fees.lightning_receive.calculate(amount).context("fee overflowed")?;
 	validate_and_subtract_fee(amount, fee)?;
 
-	// User needs to enforce the following delta:
-	// - vtxo exit delta + htlc expiry delta (time to exit the vtxo before the htlc expires)
-	// - vtxo exit margin (time to exit the vtxo before the htlc expires)
-	// - htlc recv claim delta (time to claim the htlc before it expires)
-	let requested_min_cltv_delta = ark_info.vtxo_exit_delta
-		.checked_add(ark_info.htlc_expiry_delta)
-		.and_then(|v| v.checked_add(config.vtxo_exit_margin))
-		.and_then(|v| v.checked_add(config.htlc_recv_claim_delta))
-		.and_then(|v| v.checked_add(LIGHTNING_PREPARE_CLAIM_DELTA))
-		.context("HTLC CLTV delta components sum overflows")?;
+	let requested_min_cltv_delta = htlc_recv_requested_cltv_delta(
+		ark_info.vtxo_exit_delta, ark_info.htlc_expiry_delta, config,
+	)?;
 
 	if requested_min_cltv_delta > ark_info.max_user_invoice_cltv_delta {
 		bail!("HTLC CLTV delta ({}) is greater than Server's max HTLC recv CLTV delta: {}",
@@ -484,9 +481,29 @@ fn htlc_recv_exit_blocks_needed(
 		.context("HTLC recv exit delta components sum overflows")
 }
 
+/// The invoice CLTV delta to request for an HTLC receive.
+///
+/// Besides the blocks needed to claim without server cooperation, this also
+/// reserves blocks for two cases: our tip is ahead of the sender's tip when
+/// the server commits to the grant, and our tip advances after that but before
+/// preimage disclosure.
+fn htlc_recv_requested_cltv_delta(
+	exit_delta: BlockDelta,
+	htlc_expiry_delta: BlockDelta,
+	config: &Config,
+) -> anyhow::Result<BlockDelta> {
+	htlc_recv_exit_blocks_needed(exit_delta, htlc_expiry_delta, config)?
+		.checked_add(LIGHTNING_PREPARE_CLAIM_DELTA)
+		.and_then(|v| v.checked_add(LIGHTNING_POST_PREPARE_CLAIM_DELTA))
+		.context("HTLC recv requested CLTV delta overflows")
+}
+
 /// The HTLC-recv expiry to request when claiming. Leaves out
 /// [LIGHTNING_PREPARE_CLAIM_DELTA] so the claim tolerates our tip being
-/// that many blocks ahead of the sender's.
+/// that many blocks ahead of the sender's. Any post-prepare reserve in
+/// `cltv_delta` remains in the expiry for blocks mined before preimage
+/// disclosure. Persisted invoices retain their stored CLTV and do not gain
+/// this reserve.
 fn htlc_recv_expiry(current_height: BlockHeight, cltv_delta: BlockDelta) -> BlockHeight {
 	current_height + cltv_delta.saturating_sub(LIGHTNING_PREPARE_CLAIM_DELTA)
 }
@@ -970,32 +987,26 @@ mod tests {
 		);
 	}
 
-	/// The blocks we ask the server to put between the tip and `htlc_expiry`
-	/// when creating the invoice, see [start_lightning_receive].
-	fn requested_cltv_delta(
-		exit_delta: BlockDelta,
-		htlc_expiry_delta: BlockDelta,
-		config: &Config,
-	) -> BlockDelta {
-		exit_delta + htlc_expiry_delta + config.vtxo_exit_margin
-			+ config.htlc_recv_claim_delta + LIGHTNING_PREPARE_CLAIM_DELTA
-	}
-
 	#[test]
 	fn htlc_recv_exit_blocks_needed_fits_the_requested_cltv_delta() {
 		let config = Config::network_default(bitcoin::Network::Bitcoin);
 
-		// A server granting the deltas it advertised leaves us
-		// LIGHTNING_PREPARE_CLAIM_DELTA to spare.
+		let total_reserve = LIGHTNING_PREPARE_CLAIM_DELTA
+			.checked_add(LIGHTNING_POST_PREPARE_CLAIM_DELTA).unwrap();
+
+		// A server that grants the advertised deltas includes both
+		// independent reserves.
 		for (exit_delta, htlc_expiry_delta) in [(144, 6), (144, 40), (100, 0)] {
 			let (exit_delta, htlc_expiry_delta) =
 				(BlockDelta::new(exit_delta), BlockDelta::new(htlc_expiry_delta));
 			let needed = htlc_recv_exit_blocks_needed(
 				exit_delta, htlc_expiry_delta, &config,
 			).unwrap();
-			let requested = requested_cltv_delta(exit_delta, htlc_expiry_delta, &config);
+			let requested = htlc_recv_requested_cltv_delta(
+				exit_delta, htlc_expiry_delta, &config,
+			).unwrap();
 
-			assert_eq!(requested.saturating_sub(needed), LIGHTNING_PREPARE_CLAIM_DELTA);
+			assert_eq!(requested.saturating_sub(needed), total_reserve);
 		}
 	}
 
@@ -1003,7 +1014,9 @@ mod tests {
 	fn htlc_recv_expiry_tolerates_blocks_mined_since_the_sender_paid() {
 		let config = Config::network_default(bitcoin::Network::Bitcoin);
 		let (exit_delta, htlc_expiry_delta) = (BlockDelta::new(144), BlockDelta::new(6));
-		let cltv_delta = requested_cltv_delta(exit_delta, htlc_expiry_delta, &config);
+		let cltv_delta = htlc_recv_requested_cltv_delta(
+			exit_delta, htlc_expiry_delta, &config,
+		).unwrap();
 		let needed = htlc_recv_exit_blocks_needed(exit_delta, htlc_expiry_delta, &config).unwrap();
 
 		// The invoice delta is ours plus the server's `htlc_expiry_delta`.
@@ -1019,6 +1032,8 @@ mod tests {
 			assert!(tip + needed <= expiry,
 				"vtxo leaves no time to exit {drift} blocks after the sender paid",
 			);
+			assert_eq!(expiry.checked_sub(tip + needed),
+				Some(LIGHTNING_POST_PREPARE_CLAIM_DELTA));
 		}
 
 		let tip = sender_tip + LIGHTNING_PREPARE_CLAIM_DELTA + BlockDelta::new(1);
@@ -1027,18 +1042,103 @@ mod tests {
 	}
 
 	#[test]
-	fn htlc_recv_exit_blocks_needed_exceeds_cltv_delta_when_server_inflates_a_delta() {
-		let config = Config::network_default(bitcoin::Network::Bitcoin);
-		let requested = requested_cltv_delta(BlockDelta::new(144), BlockDelta::new(6), &config);
+	fn htlc_recv_expiry_allows_tip_advance_after_grant() {
+		for claim_delta in [0, 1, 2, 18] {
+			let mut config = Config::network_default(bitcoin::Network::Bitcoin);
+			config.htlc_recv_claim_delta = BlockDelta::new(claim_delta);
 
-		// Inflating either delta past the leniency delta eats the whole window.
+			for (exit_delta, htlc_expiry_delta) in [(144, 6), (144, 40), (100, 0)] {
+				let (exit_delta, htlc_expiry_delta) =
+					(BlockDelta::new(exit_delta), BlockDelta::new(htlc_expiry_delta));
+				let cltv_delta = htlc_recv_requested_cltv_delta(
+					exit_delta, htlc_expiry_delta, &config,
+				).unwrap();
+				let needed = htlc_recv_exit_blocks_needed(
+					exit_delta, htlc_expiry_delta, &config,
+				).unwrap();
+
+				let prepare_tip = BlockHeight::new(977029);
+				let expiry = htlc_recv_expiry(prepare_tip, cltv_delta);
+				for advance in 0..=LIGHTNING_POST_PREPARE_CLAIM_DELTA.to_u16() {
+					let tip = prepare_tip + BlockDelta::new(advance);
+					assert!(tip + needed <= expiry,
+						"claim safety check failed after {advance} blocks with claim delta {claim_delta}");
+				}
+
+				let last_safe_tip = prepare_tip + LIGHTNING_POST_PREPARE_CLAIM_DELTA;
+				assert_eq!(last_safe_tip + needed, expiry,
+					"post-prepare reserve consumed the configured claim margin");
+
+				let tip = last_safe_tip + BlockDelta::new(1);
+				assert!(tip + needed > expiry,
+					"claim safety check succeeded after an advance beyond the post-prepare reserve");
+			}
+		}
+	}
+
+	#[test]
+	fn old_htlc_recv_cltv_has_no_post_prepare_reserve() {
+		let config = Config::network_default(bitcoin::Network::Bitcoin);
+		let needed = htlc_recv_exit_blocks_needed(
+			BlockDelta::new(144), BlockDelta::new(6), &config,
+		).unwrap();
+		let persisted_cltv = needed.checked_add(LIGHTNING_PREPARE_CLAIM_DELTA).unwrap();
+		let prepare_tip = BlockHeight::new(977029);
+		let expiry = htlc_recv_expiry(prepare_tip, persisted_cltv);
+
+		assert_eq!(prepare_tip + needed, expiry);
+
+		let next_tip = prepare_tip + BlockDelta::new(1);
+		assert!(next_tip + needed > expiry,
+			"persisted CLTV unexpectedly gained a post-prepare reserve");
+	}
+
+	#[test]
+	fn htlc_recv_exit_blocks_needed_exceeds_grant_budget_when_server_inflates_a_delta() {
+		let config = Config::network_default(bitcoin::Network::Bitcoin);
+		let prepare_tip = BlockHeight::new(977029);
+		let requested = htlc_recv_requested_cltv_delta(
+			BlockDelta::new(144), BlockDelta::new(6), &config,
+		).unwrap();
+		let grant_expiry = htlc_recv_expiry(prepare_tip, requested);
+
+		// If either delta increases past the post-prepare reserve, the grant is
+		// invalid before our tip advances.
 		let inflated_expiry_delta =
 			htlc_recv_exit_blocks_needed(BlockDelta::new(144), BlockDelta::new(9), &config).unwrap();
-		assert!(inflated_expiry_delta > requested);
+		assert!(prepare_tip + inflated_expiry_delta > grant_expiry);
 
 		let inflated_exit_delta =
 			htlc_recv_exit_blocks_needed(BlockDelta::new(147), BlockDelta::new(6), &config).unwrap();
-		assert!(inflated_exit_delta > requested);
+		assert!(prepare_tip + inflated_exit_delta > grant_expiry);
+	}
+
+	#[test]
+	fn htlc_expiry_delta_change_and_tip_advance_use_post_prepare_reserve() {
+		let config = Config::network_default(bitcoin::Network::Bitcoin);
+		let prepare_tip = BlockHeight::new(977029);
+		let requested = htlc_recv_requested_cltv_delta(
+			BlockDelta::new(144), BlockDelta::new(6), &config,
+		).unwrap();
+		let grant_expiry = htlc_recv_expiry(prepare_tip, requested);
+
+		for (expiry_delta_change, tip_advance, fits) in [
+			(0, 2, true),
+			(1, 1, true),
+			(2, 0, true),
+			(0, 3, false),
+			(1, 2, false),
+			(2, 1, false),
+		] {
+			let needed = htlc_recv_exit_blocks_needed(
+				BlockDelta::new(144), BlockDelta::new(6 + expiry_delta_change), &config,
+			).unwrap();
+			let tip = prepare_tip + BlockDelta::new(tip_advance);
+
+			assert_eq!(tip + needed <= grant_expiry, fits,
+				"unexpected result for HTLC expiry delta change {expiry_delta_change} and tip advance {tip_advance}",
+			);
+		}
 	}
 
 	#[test]
@@ -1047,6 +1147,20 @@ mod tests {
 
 		htlc_recv_exit_blocks_needed(BlockDelta::MAX, BlockDelta::MAX, &config)
 			.expect_err("summing the deltas should overflow");
+	}
+
+	#[test]
+	fn htlc_recv_requested_cltv_delta_rejects_overflowing_reserves() {
+		let mut config = Config::network_default(bitcoin::Network::Bitcoin);
+		config.vtxo_exit_margin = BlockDelta::ZERO;
+		config.htlc_recv_claim_delta = BlockDelta::ZERO;
+
+		let exit_delta = BlockDelta::MAX
+			.checked_sub(LIGHTNING_PREPARE_CLAIM_DELTA)
+			.unwrap();
+
+		htlc_recv_requested_cltv_delta(exit_delta, BlockDelta::ZERO, &config)
+			.expect_err("claim reserve sum must overflow");
 	}
 
 	/// The tree only has to outlive one exit margin, far less than the whole
