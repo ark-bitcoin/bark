@@ -8,7 +8,7 @@ use bitcoin::hashes::Hash;
 use bitcoin_ext::{BlockDelta, P2TR_DUST_SAT};
 use bitcoin_ext::rpc::RpcApi;
 
-use bark::{BoardFundingAddress, Wallet};
+use bark::{BoardFundingSession, Wallet};
 use bark::movement::MovementStatus;
 use bark::onchain::OnchainWallet;
 use bark::subsystem::Subsystem;
@@ -76,7 +76,7 @@ async fn failed_board_leaves_the_onchain_wallet_untouched() {
 
 /// Builds a finalised PSBT paying `funding` from the wallet's own on-chain
 /// wallet, standing in for another party such as a payjoin sender.
-async fn funding_psbt(wallet: &Wallet, funding: &BoardFundingAddress, amount: Amount) -> Psbt {
+async fn funding_psbt(wallet: &Wallet, funding: &BoardFundingSession, amount: Amount) -> Psbt {
 	let onchain = wallet.onchain().expect("onchain wallet");
 	let mut onchain = onchain.write().await;
 	let fee_rate = wallet.chain().fee_rates().await.regular;
@@ -120,7 +120,7 @@ fn in_mempool(ctx: &TestContext, txid: Txid) -> bool {
 		.any(|t| t == &txid.to_string())
 }
 
-/// A funding address handed out before `BoardFundingAddress` existed can still be
+/// A funding address handed out before `BoardFundingSession` existed can still be
 /// boarded from the keypair and expiry height stored alongside it.
 #[tokio::test]
 #[allow(deprecated)]
@@ -150,7 +150,7 @@ async fn board_psbt_legacy_funding_address() {
 
 /// The board API end to end: a board from the on-chain wallet with a chosen
 /// expiry, and one funded by another wallet through a persisted
-/// [BoardFundingAddress].
+/// [BoardFundingSession].
 #[tokio::test]
 async fn board_with_expiry_and_external_funding() {
 	let ctx = TestContext::new("bark_sdk/board_with_expiry_and_external_funding").await;
@@ -192,7 +192,7 @@ async fn board_with_expiry_and_external_funding() {
 	// is persisted while waiting for the other party's PSBT.
 	let funding = wallet.board().funding_address().await.expect("funding address");
 	let stored = serde_json::to_string(&funding).unwrap();
-	let funding = serde_json::from_str::<BoardFundingAddress>(&stored).unwrap();
+	let funding = serde_json::from_str::<BoardFundingSession>(&stored).unwrap();
 
 	// Spends the confirmed change of the board above: the server refuses funding
 	// inputs it can't find on-chain.

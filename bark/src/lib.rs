@@ -479,7 +479,7 @@ pub use self::fees::FeeEstimate;
 pub use self::lightning::{Bolt11InvoiceBuilder, LightningSendOptions};
 pub use self::import::{ImportVtxoArgs, ImportVtxoError};
 pub use self::notification::{WalletNotification, NotificationStream};
-pub use self::board::{BoardBuilder, BoardFundingAddress};
+pub use self::board::{BoardBuilder, BoardFundingSession};
 pub use self::offboard::OffboardResult;
 pub use self::recovery::{MAX_RECOVERY_ATTEMPTS, RecoveryReport, RecoveryReportEntry, RecoveryStatus};
 pub use self::vtxo::WalletVtxo;

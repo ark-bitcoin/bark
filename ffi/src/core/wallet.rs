@@ -1581,7 +1581,7 @@ impl Wallet {
 			.context("Invalid base64")?;
 		let psbt = Psbt::deserialize(&psbt_bytes).context("Invalid PSBT")?;
 
-		let funding = bark::BoardFundingAddress::try_from(funding)?;
+		let funding = bark::BoardFundingSession::try_from(funding)?;
 
 		let pb = self
 			.inner

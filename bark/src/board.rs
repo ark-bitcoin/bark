@@ -38,7 +38,7 @@ use crate::vtxo::VtxoStateKind;
 /// [Wallet::board_psbt] right away, and only once: the server signs one exit
 /// transaction per session. A changed funding transaction needs a new address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoardFundingAddress {
+pub struct BoardFundingSession {
 	address: Address<NetworkUnchecked>,
 	user_pubkey: PublicKey,
 	expiry_height: BlockHeight,
@@ -56,7 +56,7 @@ struct BoardSession {
 	server_pub_nonce: musig::PublicNonce,
 }
 
-impl BoardFundingAddress {
+impl BoardFundingSession {
 	pub fn address(&self) -> &Address {
 		self.address.assume_checked_ref()
 	}
@@ -169,16 +169,16 @@ impl<'a> BoardBuilder<'a> {
 	/// address to fund the board with.
 	///
 	/// Build an unsigned funding transaction paying it and pass both to
-	/// [Wallet::board_psbt]. See [BoardFundingAddress] for when to fund it.
+	/// [Wallet::board_psbt]. See [BoardFundingSession] for when to fund it.
 	/// The funding transaction decides the amount, so setting one is an error.
-	pub async fn funding_address(self) -> anyhow::Result<BoardFundingAddress> {
+	pub async fn funding_address(self) -> anyhow::Result<BoardFundingSession> {
 		ensure!(self.amount.is_none(),
 			"a board funded through funding_address() takes its amount from the funding tx",
 		);
 		self.make_funding_address().await
 	}
 
-	async fn make_funding_address(&self) -> anyhow::Result<BoardFundingAddress> {
+	async fn make_funding_address(&self) -> anyhow::Result<BoardFundingSession> {
 		let (_, ark_info) = self.wallet.require_server().await?;
 		let tip = self.wallet.inner.chain.tip().await?;
 		let expiry_height = self.expiry_height.unwrap_or(
@@ -211,7 +211,7 @@ impl<'a> BoardBuilder<'a> {
 			user_keypair.public_key(), ark_info.server_pubkey, session.ephemeral_server_pubkey, expiry_height,
 		);
 		let address = Address::from_script(&script, properties.network)?;
-		Ok(BoardFundingAddress {
+		Ok(BoardFundingSession {
 			address: address.into_unchecked(),
 			user_pubkey: user_keypair.public_key(),
 			expiry_height,
@@ -240,18 +240,18 @@ impl Wallet {
 		self.board().all().build().await
 	}
 
-	/// Rebuilds the [BoardFundingAddress] of a funding address created before it
-	/// existed, from the user pubkey and expiry height stored alongside it.
+	/// Rebuilds the [BoardFundingSession] of a funding address created before bark
+	/// 0.9.0, from the user pubkey and expiry height stored alongside it.
 	///
 	/// Only for boards funded through the removed `board_funding_address`. If the
 	/// server's key or exit delta changed since, the rebuilt address won't match and
 	/// [Wallet::board_psbt] refuses the PSBT.
-	#[deprecated(note = "only for funding addresses created before BoardFundingAddress")]
+	#[deprecated(note = "only for funding addresses created before bark 0.9.0")]
 	pub async fn legacy_board_funding_address(
 		&self,
 		user_pubkey: PublicKey,
 		expiry_height: BlockHeight,
-	) -> anyhow::Result<BoardFundingAddress> {
+	) -> anyhow::Result<BoardFundingSession> {
 		let (_, ark_info) = self.require_server().await?;
 		self.pubkey_keypair(&user_pubkey).await?
 			.context("board funding address key is not from this wallet")?;
@@ -263,7 +263,7 @@ impl Wallet {
 		ark_info: &ArkInfo,
 		user_pubkey: PublicKey,
 		expiry_height: BlockHeight,
-	) -> anyhow::Result<BoardFundingAddress> {
+	) -> anyhow::Result<BoardFundingSession> {
 		let properties = self.inner.db.read_properties().await?.context("Missing config")?;
 		let builder = board::BoardBuilder::new(
 			user_pubkey,
@@ -274,7 +274,7 @@ impl Wallet {
 
 		let address = Address::from_script(&builder.funding_script_pubkey(), properties.network)?;
 
-		Ok(BoardFundingAddress {
+		Ok(BoardFundingSession {
 			address: address.into_unchecked(),
 			user_pubkey,
 			expiry_height,
@@ -427,7 +427,7 @@ impl Wallet {
 	pub async fn board_psbt(
 		&self,
 		board_psbt: Psbt,
-		funding: &BoardFundingAddress,
+		funding: &BoardFundingSession,
 	) -> anyhow::Result<PendingBoard> {
 		let (mut srv, ark_info) = self.require_server().await?;
 
