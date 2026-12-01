@@ -83,7 +83,7 @@ use std::{fmt, io};
 use std::str::FromStr;
 
 use bitcoin::{
-	taproot, Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Weight, Witness
+	taproot, Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness
 };
 use bitcoin::absolute::LockTime;
 use bitcoin::hashes::{sha256, Hash};
@@ -108,9 +108,6 @@ use crate::tree::signed::{UnlockHash, UnlockPreimage};
 pub const VTXO_DUST_SAT: u64 = P2TR_DUST_SAT;
 /// VTXO dust is the same as [P2TR_DUST] because all outputs are P2TR
 pub const VTXO_DUST: Amount = P2TR_DUST;
-
-/// The total signed tx weight of a exit tx.
-pub const EXIT_TX_WEIGHT: Weight = Weight::from_vb_unchecked(124);
 
 /// The current version of the vtxo encoding.
 const VTXO_ENCODING_VERSION: u16 = 2;
