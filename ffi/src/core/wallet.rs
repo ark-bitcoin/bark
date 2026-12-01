@@ -1682,7 +1682,7 @@ impl Wallet {
 	) -> Result<Vec<types::ExitProgressStatus>, Error> {
 		info!("[EXIT] Progressing exits...");
 
-		let fee_rate = fee_rate_sat_per_vb.and_then(bitcoin::FeeRate::from_sat_per_vb);
+		let fee_rate = checked_fee_rate(fee_rate_sat_per_vb)?;
 
 		let result = self
 			.inner
@@ -1938,7 +1938,7 @@ impl Wallet {
 
 		let addr = parse_address(&address, self.inner.network().await?)?;
 
-		let fee_rate = fee_rate_sat_per_vb.and_then(bitcoin::FeeRate::from_sat_per_vb);
+		let fee_rate = checked_fee_rate(fee_rate_sat_per_vb)?;
 
 		let exit_guard = self.inner.exit_mgr();
 		let claimable = exit_guard.list_claimable().await;
@@ -2689,6 +2689,13 @@ mod tests {
 		let rendered = format!("{:?}", config);
 		assert!(rendered.contains("bitcoind_pass: None"), "{rendered}");
 		assert!(rendered.contains("server_access_token: None"), "{rendered}");
+	}
+
+	#[test]
+	fn an_unrepresentable_fee_rate_is_refused_not_defaulted() {
+		assert!(checked_fee_rate(None).unwrap().is_none());
+		assert_eq!(checked_fee_rate(Some(2)).unwrap(), bitcoin::FeeRate::from_sat_per_vb(2));
+		assert!(checked_fee_rate(Some(u64::MAX)).is_err());
 	}
 
 	#[test]
