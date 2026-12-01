@@ -362,7 +362,7 @@ impl Wallet {
 	/// Check if a VTXO is confirmed on-chain.
 	///
 	/// If it is, we store it as exited and return `true`.
-	/// If we could not confirm the exit status, we consider it is not exited yet and return `false`.
+	/// A failed lookup is an error, so that recovery can retry.
 	async fn check_vtxo_onchain_status(
 		&self,
 		report: &mut RecoveryReport,
@@ -385,9 +385,8 @@ impl Wallet {
 				debug!("Skipping recovery vtxo {}: confirmed on-chain at height {height} (exited)", vtxo.id());
 				Ok(true)
 			},
-			// If we could not confirm the exit status, we consider it is not exited yet.
-			// If it actually is, next wallet sync will handle it properly
-			Ok(None) | Err(_) => Ok(false),
+			Ok(None) => Ok(false),
+			Err(e) => Err(e),
 		}
 	}
 
@@ -655,10 +654,15 @@ impl Wallet {
 					continue;
 				},
 			}
-			if self.check_vtxo_onchain_status(report, &vtxo, holder).await? {
-				continue;
+			match self.check_vtxo_onchain_status(report, &vtxo, holder).await {
+				Ok(true) => continue,
+				Ok(false) => recovered.push(vtxo),
+				// Kept locked below for a retry, like a vtxo without a status.
+				Err(e) => {
+					warn!("Could not check the exit status of recovery VTXO {}: {:#}", vtxo.id(), e);
+					locked.push(vtxo);
+				},
 			}
-			recovered.push(vtxo);
 		}
 		// NB we don't use store_spendable_vtxos to avoid posting the vtxos again
 		if !recovered.is_empty() {
