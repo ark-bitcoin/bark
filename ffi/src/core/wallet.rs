@@ -2821,7 +2821,7 @@ mod tests {
 	/// when opening a wallet. Returns its base URL.
 	#[cfg(feature = "uniffi")]
 	fn stub_esplora() -> String {
-		use std::io::{Read, Write};
+		use std::io::{BufRead, Write};
 
 		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2830,9 +2830,11 @@ mod tests {
 			.to_string();
 		std::thread::spawn(move || {
 			for mut stream in listener.incoming().flatten() {
-				let mut buf = [0u8; 1024];
-				let n = stream.read(&mut buf).unwrap_or(0);
-				let (status, body) = if buf[..n].starts_with(b"GET /block-height/0 ") {
+				// A read can return part of the request, so read the whole request line.
+				let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+				let mut request_line = String::new();
+				let _ = std::io::BufReader::new(&stream).read_line(&mut request_line);
+				let (status, body) = if request_line.starts_with("GET /block-height/0 ") {
 					("200 OK", genesis.as_str())
 				} else {
 					("404 Not Found", "")
