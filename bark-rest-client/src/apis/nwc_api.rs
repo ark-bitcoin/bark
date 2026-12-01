@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum AddRelayError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -30,6 +31,7 @@ pub enum AddRelayError {
 #[serde(untagged)]
 pub enum CreateConnectionError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status422(),
     Status500(models::InternalServerError),
@@ -40,6 +42,7 @@ pub enum CreateConnectionError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ListConnectionsError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -49,6 +52,7 @@ pub enum ListConnectionsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ListRelaysError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -58,6 +62,7 @@ pub enum ListRelaysError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RemoveRelayError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -67,6 +72,7 @@ pub enum RemoveRelayError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RevokeConnectionError {
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),

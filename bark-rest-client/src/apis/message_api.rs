@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum SignMessageError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -29,6 +30,7 @@ pub enum SignMessageError {
 #[serde(untagged)]
 pub enum VerifyMessageError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }

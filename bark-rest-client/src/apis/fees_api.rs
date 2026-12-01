@@ -20,6 +20,7 @@ use super::{Error, configuration, ContentType};
 #[serde(untagged)]
 pub enum BoardFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -29,6 +30,7 @@ pub enum BoardFeeError {
 #[serde(untagged)]
 pub enum LightningReceiveFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -38,6 +40,7 @@ pub enum LightningReceiveFeeError {
 #[serde(untagged)]
 pub enum LightningSendFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -47,6 +50,7 @@ pub enum LightningSendFeeError {
 #[serde(untagged)]
 pub enum OffboardAllFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -56,6 +60,7 @@ pub enum OffboardAllFeeError {
 #[serde(untagged)]
 pub enum OffboardFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -65,6 +70,7 @@ pub enum OffboardFeeError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainFeeRatesError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -74,6 +80,7 @@ pub enum OnchainFeeRatesError {
 #[serde(untagged)]
 pub enum SendOnchainFeeError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }

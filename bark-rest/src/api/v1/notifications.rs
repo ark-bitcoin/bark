@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Query, Request, State, WebSocketUpgrade};
 use axum::response::Response;
@@ -74,12 +75,11 @@ pub fn router() -> Router<Arc<ServerState>> {
 	description = "Creates a single-use ticket that authenticates a websocket connection \
 		at `ws://<host>/api/v1/notifications/ws?ticket=<ticket>`. The ticket must be \
 		used within 10 minutes of creation; the resulting websocket connection is \
-		long-lived. The handshake answers 401 for an unknown, already used or \
-		expired ticket, and 422 when no wallet is loaded. The ticket is consumed \
-		in all of these cases.",
+		long-lived. The handshake answers 401 for a missing, unknown, already used \
+		or expired ticket, and 422 when no wallet is loaded. A ticket that was \
+		sent is consumed in all of these cases.",
 	responses(
-		(status = 200, description = "Returns the websocket ticket. Valid to open a websocket connection in the next 10 minutes.", body = String),
-		(status = 401, description = "Unauthorized", body = String)
+		(status = 200, description = "Returns the websocket ticket. Valid to open a websocket connection in the next 10 minutes.", body = String)
 	),
 	tag = "notifications"
 )]
@@ -141,8 +141,13 @@ async fn consume_websocket_ticket(state: &ServerState, ticket: &str) -> HandlerR
 async fn websocket_handshake(
 	ws: WebSocketUpgrade,
 	State(state): State<Arc<ServerState>>,
-	Query(params): Query<HandshakeParams>,
+	params: Result<Query<HandshakeParams>, QueryRejection>,
 ) -> HandlerResult<Response<Body>> {
+	// The ticket is the credential, so a request without one is unauthorized.
+	let Ok(Query(params)) = params else {
+		unauthorized!("Missing websocket ticket");
+	};
+
 	consume_websocket_ticket(&state, &params.ticket).await?;
 
 	// Check for a wallet before the upgrade, so the client gets an HTTP error
@@ -209,7 +214,8 @@ async fn handle_socket(socket: WebSocket, wallet: Wallet) {
 /// Query parameters for the long-poll `wait` endpoint.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WaitNotificationQuery {
-	/// The timestamp to start waiting for notifications from. Defaults to now.
+	/// The timestamp to start waiting for notifications from. If not provided,
+	/// returns all notifications in the buffer.
 	pub since: Option<DateTime<Utc>>,
 }
 

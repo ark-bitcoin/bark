@@ -206,6 +206,7 @@ docs/SignMessageRequest.md
 docs/SignedMessage.md
 docs/TipResponse.md
 docs/TransactionInfo.md
+docs/UnauthorizedError.md
 docs/UnprocessableEntityError.md
 docs/UtxoInfo.md
 docs/VerifyMessageRequest.md
@@ -437,6 +438,7 @@ src/models/sign_message_request.rs
 src/models/signed_message.rs
 src/models/tip_response.rs
 src/models/transaction_info.rs
+src/models/unauthorized_error.rs
 src/models/unprocessable_entity_error.rs
 src/models/utxo_info.rs
 src/models/verify_message_request.rs

@@ -180,7 +180,7 @@ This endpoint does not need any parameter.
 > models::CreateWalletResponse create_wallet(create_wallet_request)
 Create a wallet
 
-Creates a new wallet with the specified Ark server and chain source configuration. Fails if a wallet already exists. Returns the wallet fingerprint on success.
+Creates a new wallet on the specified network. The Ark server and the chain source are optional when the network has a default: barkd has a default Ark server for mainnet and signet, and a default chain source for mainnet, signet and mutinynet. If the request has no `mnemonic`, barkd generates a 12-word seed phrase. barkd writes the seed phrase to the `mnemonic` file in the datadir. The response contains only the wallet fingerprint, not the seed phrase. `POST /api/v1/wallet` is an alias of this endpoint.
 
 ### Parameters
 
@@ -743,7 +743,7 @@ This endpoint does not need any parameter.
 ### HTTP request headers
 
 - **Content-Type**: Not defined
-- **Accept**: Not defined
+- **Accept**: application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

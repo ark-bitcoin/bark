@@ -25,8 +25,11 @@ use crate::{ServerState, ServerWallet, error};
 use crate::error::{ContextExt, HandlerResult, badarg, not_found, unprocessable};
 
 pub fn router() -> Router<Arc<ServerState>> {
+	// The `allow(deprecated)` is for the `movements` and `history` handlers.
 	#[allow(deprecated)]
 	Router::new()
+		// `POST /` is the same handler as `POST /create`. The OpenAPI spec
+		// lists only `/create`.
 		.route("/", get(wallet_exists).post(create_wallet).delete(wallet_delete))
 		.route("/connected", get(connected))
 		.route("/create", post(create_wallet))
@@ -248,11 +251,16 @@ pub async fn wallet_delete(
 	summary = "Create a wallet",
 	responses(
 		(status = 200, description = "Wallet created successfully", body = bark_json::web::CreateWalletResponse),
+		(status = 400, description = "A wallet already exists, or the seed phrase is invalid", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Creates a new wallet with the specified Ark server and chain source \
-		configuration. Fails if a wallet already exists. Returns the wallet fingerprint \
-		on success.",
+	description = "Creates a new wallet on the specified network. The Ark server and the \
+		chain source are optional when the network has a default: barkd has a default Ark \
+		server for mainnet and signet, and a default chain source for mainnet, signet and \
+		mutinynet. If the request has no `mnemonic`, barkd generates a 12-word seed phrase. \
+		barkd writes the seed phrase to the `mnemonic` file in the datadir. The response \
+		contains only the wallet fingerprint, not the seed phrase. \
+		`POST /api/v1/wallet` is an alias of this endpoint.",
 	tag = "wallet"
 )]
 #[debug_handler]

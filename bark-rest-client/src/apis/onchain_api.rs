@@ -19,6 +19,7 @@ use super::{Error, configuration, ContentType};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainAddressError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -27,6 +28,7 @@ pub enum OnchainAddressError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainBalanceError {
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 
@@ -35,6 +37,7 @@ pub enum OnchainBalanceError {
 #[serde(untagged)]
 pub enum OnchainDrainError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -44,6 +47,7 @@ pub enum OnchainDrainError {
 #[serde(untagged)]
 pub enum OnchainSendError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -53,6 +57,7 @@ pub enum OnchainSendError {
 #[serde(untagged)]
 pub enum OnchainSendManyError {
     Status400(models::BadRequestError),
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -61,6 +66,7 @@ pub enum OnchainSendManyError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainSyncError {
+    Status401(models::UnauthorizedError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -69,6 +75,7 @@ pub enum OnchainSyncError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainTransactionsError {
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 
@@ -76,6 +83,7 @@ pub enum OnchainTransactionsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OnchainUtxosError {
+    Status401(models::UnauthorizedError),
     UnknownValue(serde_json::Value),
 }
 
