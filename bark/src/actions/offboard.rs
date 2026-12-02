@@ -8,21 +8,21 @@
 //! actually has.
 //!
 //! Both entry points share the same skeleton:
-//! - [`start_offboard`] selects inputs and derives the offboard key (both
+//! - `start_offboard` selects inputs and derives the offboard key (both
 //!   for `SendOnchain` only), validates fee and dust constraints, and
-//!   returns the action in [`Progress::Start`]; [`lock_vtxos`] then locks
+//!   returns the action in [`Progress::Start`]; `lock_vtxos` then locks
 //!   the inputs under the action id.
-//! - For `SendOnchain` only, [`arkoor_split_offboard`] runs an arkoor to
+//! - For `SendOnchain` only, `arkoor_split_offboard` runs an arkoor to
 //!   produce an exact-sized offboard vtxo plus change, which
-//!   [`register_arkoor_split`] registers with the server.
-//! - Both kinds converge in [`prepare_offboard`], which has the server
+//!   `register_arkoor_split` registers with the server.
+//! - Both kinds converge in `prepare_offboard`, which has the server
 //!   build the offboard tx and validates it
-//!   ([`Progress::OffboardTxPrepared`]), and [`finish_offboard`], which
+//!   ([`Progress::OffboardTxPrepared`]), and `finish_offboard`, which
 //!   signs our forfeits and trades them for the signed offboard tx
 //!   ([`Progress::ReadyForBroadcast`]).
-//! - [`broadcast_offboard`] publishes the signed tx
+//! - `broadcast_offboard` publishes the signed tx
 //!   ([`Progress::AwaitingConfirmations`]).
-//! - [`settle_offboard`] marks the vtxos spent and finalises the movement
+//! - `settle_offboard` marks the vtxos spent and finalises the movement
 //!   once the tx has enough confirmations.
 
 use std::collections::HashSet;
@@ -90,8 +90,8 @@ impl Offboard {
 
 /// Which flavour of offboard this action drives.
 ///
-/// `OffboardWhole` is reached from [`Wallet::offboard`] / [`Wallet::offboard_all`]
-/// / [`Wallet::offboard_vtxos`]: the inputs are forfeited directly to
+/// `OffboardWhole` is reached from [`Wallet::offboard_all`] /
+/// [`Wallet::offboard_vtxos`]: the inputs are forfeited directly to
 /// the offboard tx, fees come out of the gross amount.
 ///
 /// `SendOnchain` is reached from [`Wallet::send_onchain`]: the user gives an
@@ -211,7 +211,7 @@ pub(crate) enum ConfirmationOutcome {
 	Lost,
 }
 
-/// User-level spec passed to [`start_offboard`] describing which
+/// User-level spec passed to `start_offboard` describing which
 /// flavour of offboard is being launched.
 pub enum StartOffboardSpec {
 	/// Forfeit whole VTXOs as-is. Caller picks the vtxos; fees are

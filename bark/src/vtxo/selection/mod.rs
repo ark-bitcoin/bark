@@ -2,7 +2,7 @@
 //!
 //! This module provides reusable filters to select subsets of wallet VTXOs for various workflows.
 //! The primary interface to facilitate this is the [FilterVtxos] trait, which is accepted by
-//! methods such as [Wallet::vtxos_with] and [Wallet::inround_vtxos_with] to filter VTXOs based on
+//! methods such as [Wallet::vtxos_with] and [Wallet::spendable_vtxos_with] to filter VTXOs based on
 //! custom logic or ready-made builders.
 //!
 //! Provided filters:
@@ -55,7 +55,7 @@
 //!
 //! See also:
 //! - [Wallet::vtxos_with]
-//! - [Wallet::inround_vtxos_with]
+//! - [Wallet::spendable_vtxos_with]
 //!
 //! The intent is to allow users to filter VTXOs based on different parameters.
 

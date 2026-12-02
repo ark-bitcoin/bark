@@ -94,7 +94,7 @@ pub enum VtxoValidationError {
 }
 
 impl Wallet {
-	/// Attempts to lock VTXOs with the given [VtxoId](ark::VtxoId) values.
+	/// Attempts to lock VTXOs with the given [VtxoId] values.
 	///
 	/// Only [VtxoStateKind::Spendable] vtxos can be locked; re-locking a
 	/// vtxo that is already in the exact target state (same holder) is a
@@ -243,11 +243,11 @@ impl Wallet {
 	}
 
 	/// Updates the state set the [VtxoState] of VTXOs corresponding to each given
-	/// [VtxoId](ark::VtxoId) while validating if the transition is allowed based
+	/// [VtxoId] while validating if the transition is allowed based
 	/// on the current state and allowed transitions.
 	///
 	/// # Parameters
-	/// - `vtxos`: The [VtxoId](ark::VtxoId) of each [Vtxo] to update.
+	/// - `vtxos`: The [VtxoId] of each [Vtxo] to update.
 	/// - `state`: A reference to the new [VtxoState] that the VTXOs should be transitioned to.
 	/// - `allowed_states`: A slice of [VtxoStateKind] representing the permissible current states
 	///   from which the VTXOs are allowed to transition to the given `state`. If an empty

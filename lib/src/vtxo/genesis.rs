@@ -23,7 +23,7 @@ use crate::tree::signed::{
 };
 use crate::vtxo::MaybePreimage;
 
-/// Represents the kind of [GenesisTransition]
+/// Represents the kind of `GenesisTransition`
 pub enum TransitionKind {
 	Cosigned,
 	HashLockedCosigned,

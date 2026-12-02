@@ -493,7 +493,7 @@ impl Captaind {
 	///
 	/// Callers wanting to wait for a fresh issuance should capture the baseline
 	/// with this helper before triggering the issuance, then pass it to
-	/// [`wait_for_vtxopool_issuance_after`]. Sampling only after the trigger
+	/// [`Self::wait_for_vtxopool_issuance_after`]. Sampling only after the trigger
 	/// races the issuance path, which since the chain-tip rewire can complete
 	/// before the waiter reads the state.
 	pub fn vtxopool_last_issuance(&self) -> Option<Txid> {

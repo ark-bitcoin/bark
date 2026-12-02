@@ -135,7 +135,7 @@ pub trait LockGuard: Send + Sync + std::fmt::Debug {}
 /// Acquire and release named locks.
 ///
 /// Implementations only need to provide [`try_lock`](Self::try_lock); the
-/// default [`lock`](Self::lock) polls it under a [`bark_runtime::timeout`].
+/// default [`lock`](Self::lock) polls it under a [`bark_runtime::timeout()`].
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 pub trait LockManager: Send + Sync + std::fmt::Debug {

@@ -701,8 +701,8 @@ impl<E: ExtensionHandler> Bip321Uri<E> {
 	/// such that converting to uppercase will not change the meaning.
 	///
 	/// Returns [`None`] if the URI contains any case-sensitive components (see
-	/// [`is_fully_uppercasable`](Self::is_fully_uppercasable)), since uppercasing would change
-	/// the semantics. In that case, callers may fall back to [`Display`](Self::to_string).
+	/// `is_fully_uppercasable`), since uppercasing would change
+	/// the semantics. In that case, callers may fall back to [`Display`](fmt::Display).
 	pub fn checked_uppercase(&self) -> Option<String> {
 		if self.is_fully_uppercasable() {
 			Some(self.to_string().to_uppercase())

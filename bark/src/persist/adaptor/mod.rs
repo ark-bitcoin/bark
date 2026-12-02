@@ -114,7 +114,7 @@ pub mod partition {
 	/// Permanent record of every settled incoming lightning receive,
 	/// keyed by payment hash.
 	pub const SETTLED_LIGHTNING_RECEIVE: u8 = 16;
-	/// An index from [WalletActionId] to the movement that action owns, so a
+	/// An index from [WalletActionId](crate::actions::WalletActionId) to the movement that action owns, so a
 	/// re-driven action step reuses its movement instead of duplicating it.
 	pub const MOVEMENT_ACTION: u8 = 17;
 	/// Boards of the board service, keyed by [WalletActionId].

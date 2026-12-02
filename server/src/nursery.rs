@@ -84,7 +84,7 @@ impl std::fmt::Display for NurseryTxKind {
 pub struct NurseryTxReport {
 	pub tx: NurseryTx,
 	pub in_mempool: bool,
-	/// See [TxNursery::chunk_fee_rate].
+	/// See `TxNursery::chunk_fee_rate`.
 	pub chunk_fee_rate: Option<FeeRate>,
 }
 
