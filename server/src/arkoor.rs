@@ -190,7 +190,7 @@ impl Server {
 		}
 
 		let total_input_amount = input_vtxo_states.iter().map(|v| v.vtxo.amount()).sum();
-		let request = request.set_vtxos(input_vtxo_states.into_iter().map(|v| v.vtxo))?;
+		let request = request.set_vtxos(input_vtxo_states.iter().map(|v| v.vtxo.clone()))?;
 
 		check_max_amount("arkoor send", total_input_amount, self.config.max_arkoor_amount)?;
 
@@ -202,11 +202,10 @@ impl Server {
 			.badarg("invalid cosign request")?;
 
 		// Check spendability now that we have the spending txids from the
-		// builder. We use check_spendable_for_oor which allows a vtxo that&
+		// builder. We use check_spendable_for_oor which allows a vtxo that
 		// is already OOR-spent by the same tx (idempotent retry).
 		let chain_tip = self.chain_tip().height;
 		let spend_map: HashMap<VtxoId, Txid> = builder.spend_info().collect();
-		let input_vtxo_states = self.db.read(async |t| t.get_user_vtxos_by_id(&input_vtxo_ids).await).await?;
 		for v in &input_vtxo_states {
 			// An expired vtxo can only leave the Ark through a round or an
 			// offboard. Passing it on as an arkoor would hand the receiver

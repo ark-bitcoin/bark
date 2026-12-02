@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::Context;
 use bitcoin::{Amount, NetworkKind};
 use bitcoin::hex::DisplayHex;
@@ -206,7 +208,12 @@ impl Wallet {
 		change_pieces: Option<Vec<Amount>>,
 	) -> anyhow::Result<ArkoorCreateResult> {
 		let (mut srv, _) = self.require_server().await?;
-		let input_ids = inputs.into_iter().map(|v| v.id()).collect::<Vec<_>>();
+		let wallet_inputs = inputs.into_iter().collect::<Vec<_>>();
+		let input_ids = wallet_inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
+		let unregistered_ids = wallet_inputs.iter()
+			.filter(|v| !v.registered)
+			.map(|v| v.id())
+			.collect::<HashSet<_>>();
 
 		// Hydrate the inputs to their full form: the arkoor builder needs
 		// the genesis chain and the server registration call sends the
@@ -214,14 +221,19 @@ impl Wallet {
 		let inputs = self.inner.db.get_full_vtxos(&input_ids).await
 			.context("failed to hydrate arkoor input vtxos")?;
 
-		// Pre-register the input chains so the post-cosign register call
-		// for the outputs finds a signed chain anchor:
+		// Pre-register unregistered input chains so the post-cosign register
+		// call for the outputs finds a signed chain anchor:
 		// register_vtxo_transactions validates a vtxo against its anchor's
 		// signed_tx in the DB, and boarded inputs sit unsigned in
 		// virtual_transaction (see register_board) until a
-		// register_vtxo_transactions call backfills them.
-		self.register_vtxo_transactions_with_server(&inputs).await
-			.context("failed to register arkoor input vtxo transactions with server")?;
+		// register_vtxo_transactions call backfills them. Inputs already
+		// marked `registered` skip this extra round trip.
+		if !unregistered_ids.is_empty() {
+			let unregistered_inputs = inputs.iter()
+				.filter(|v| unregistered_ids.contains(&v.id()));
+			self.register_vtxo_transactions_with_server(unregistered_inputs).await
+				.context("failed to register arkoor input vtxo transactions with server")?;
+		}
 
 		let change_pubkey = change_keypair.public_key();
 		if arkoor_dest.policy.user_pubkey() == Some(change_pubkey) {
