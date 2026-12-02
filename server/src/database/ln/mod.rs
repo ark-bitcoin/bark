@@ -1033,7 +1033,7 @@ impl<'t> Tx<'t> {
 
 	/// The sole sanctioned settlement gate for any fund-releasing path
 	/// (revocation, refund, re-issuing sender vtxos): errors with a
-	/// [`BadArgument`](crate::error::BadArgument) if the invoice was already paid.
+	/// `BadArgument` if the invoice was already paid.
 	///
 	/// The `htlc_settlement` table is the single source of truth for
 	/// settlement. A preimage here means the payment completed, regardless of

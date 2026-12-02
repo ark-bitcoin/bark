@@ -1032,7 +1032,7 @@ pub enum BarkVersionClass {
 
 /// Splits decorated strings (e.g. `"bark-ffi/0.2.5-android"`) on
 /// non-`[0-9.]` and matches each token exactly against
-/// [ALLOWED_BARK_VERSIONS], so `"0.2.50"` does not collapse onto
+/// `ALLOWED_BARK_VERSIONS`, so `"0.2.50"` does not collapse onto
 /// `"0.2.5"`.
 pub fn classify_bark_version(client: Option<&str>) -> BarkVersionClass {
 	match client {

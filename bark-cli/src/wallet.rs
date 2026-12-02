@@ -94,7 +94,7 @@ pub struct ConfigOpts {
 	#[arg(long)]
 	pub ark: Option<String>,
 
-	/// [DEPRECATED] The access token for a private server.
+	/// Deprecated: the access token for a private server.
 	/// Access tokens are no longer enforced by the server; this flag will be removed.
 	#[arg(long, hide = true)]
 	pub access_token: Option<String>,
