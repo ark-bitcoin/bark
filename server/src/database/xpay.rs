@@ -22,7 +22,6 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use chrono::{DateTime, Local};
 use postgres_types::{FromSql, ToSql};
 use tokio_postgres::{GenericClient, Row};
 use tokio_postgres::types::Type;
@@ -30,6 +29,7 @@ use tokio_postgres::types::Type;
 use ark::lightning::PaymentHash;
 use bitcoin_ext::BlockHeight;
 
+use crate::database::PgTimestamp;
 use crate::database::ln::LightningNodeId;
 
 
@@ -85,7 +85,7 @@ pub struct ClnXpayRecord {
 	/// this plus [`max_routing_fee_msat`](Self::max_routing_fee_msat).
 	pub payment_amount_msat: u64,
 	pub max_routing_fee_msat: Option<u64>,
-	pub attempt_expiry: DateTime<Local>,
+	pub attempt_expiry: jiff::Timestamp,
 	pub partial_msat: Option<u64>,
 	pub htlc_expiry: Option<BlockHeight>,
 	pub label: Option<String>,
@@ -106,8 +106,8 @@ pub struct ClnXpayRecord {
 	pub routing_fee_msat: Option<i64>,
 	pub error_code: Option<i32>,
 
-	pub created_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
 }
 
 impl TryFrom<Row> for ClnXpayRecord {
@@ -123,7 +123,7 @@ impl TryFrom<Row> for ClnXpayRecord {
 				.map(u64::try_from)
 				.transpose()
 				.context("negative max_routing_fee_msat in db")?,
-			attempt_expiry: row.get("attempt_expiry"),
+			attempt_expiry: row.get::<_, PgTimestamp>("attempt_expiry").0,
 			partial_msat: row.get::<_, Option<i64>>("partial_msat")
 				.map(u64::try_from)
 				.transpose()
@@ -143,8 +143,8 @@ impl TryFrom<Row> for ClnXpayRecord {
 			status: row.get("status"),
 			routing_fee_msat: row.get("routing_fee_msat"),
 			error_code: row.get("error_code"),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 		})
 	}
 }
@@ -160,7 +160,7 @@ pub struct NewClnXpay {
 	/// plus [`max_routing_fee_msat`](Self::max_routing_fee_msat).
 	pub payment_amount_msat: u64,
 	pub max_routing_fee_msat: Option<u64>,
-	pub attempt_expiry: DateTime<Local>,
+	pub attempt_expiry: jiff::Timestamp,
 	pub partial_msat: Option<u64>,
 	pub htlc_expiry: Option<BlockHeight>,
 	pub label: Option<String>,
@@ -215,7 +215,7 @@ pub async fn create_xpay<T: GenericClient>(
 		&new.lightning_node_id,
 		&payment_amount_msat,
 		&max_routing_fee_msat,
-		&new.attempt_expiry,
+		&PgTimestamp(new.attempt_expiry),
 		&partial_msat,
 		&htlc_expiry,
 		&new.label,

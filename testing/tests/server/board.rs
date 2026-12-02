@@ -304,7 +304,7 @@ async fn board_service_validates_requests_and_creates_vtxos() {
 			protos::mailbox_server::MailboxRequest {
 				mailbox_id: mailbox_id.serialize(),
 				authorization: Some(MailboxAuthorization::new(
-					&mailbox_key, chrono::Local::now() + std::time::Duration::from_secs(300),
+					&mailbox_key, jiff::Timestamp::now() + std::time::Duration::from_secs(300),
 				).serialize().to_vec()),
 				checkpoint: 0,
 			},

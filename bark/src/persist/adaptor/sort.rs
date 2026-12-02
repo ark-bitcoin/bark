@@ -1,6 +1,5 @@
 
 use bitcoin::Amount;
-use chrono::{DateTime, Local};
 
 use crate::vtxo::VtxoStateKind;
 
@@ -98,9 +97,9 @@ pub(crate) fn vtxo_sort_key(vtxo_state: VtxoStateKind, expiry_height: u32, amoun
 		.build()
 }
 
-pub(crate) fn movement_sort_key(created_at: &DateTime<Local>) -> SortKey {
+pub(crate) fn movement_sort_key(created_at: &jiff::Timestamp) -> SortKey {
 	// Sort by created_at DESC (most recent first)
-	SortKey::u64_desc(created_at.timestamp_millis() as u64)
+	SortKey::u64_desc(u64::try_from(created_at.as_millisecond()).unwrap_or(0))
 }
 
 #[cfg(test)]

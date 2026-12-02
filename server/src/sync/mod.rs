@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::{Block, Txid};
-use chrono::{DateTime, Local};
 use futures::future::join_all;
 use tokio::sync::watch;
 
@@ -30,7 +29,7 @@ pub struct BlockData {
 pub struct RawMempool {
 	/// Taken before the txids were requested, so a tx seen after it may be
 	/// missing from them.
-	pub observed_at: DateTime<Local>,
+	pub observed_at: jiff::Timestamp,
 	pub txids: Vec<Txid>,
 }
 
@@ -148,7 +147,7 @@ impl Process {
 		// as confirmed. If that finds a block, retake the snapshot: a reorg puts
 		// orphaned txs back in the mempool.
 		let mempool = loop {
-			let observed_at = chrono::Local::now();
+			let observed_at = jiff::Timestamp::now();
 			let txids = self.bitcoind.get_raw_mempool().await?.0;
 			if !self.block_index.sync().await? {
 				break RawMempool { observed_at, txids };

@@ -2,7 +2,6 @@
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use chrono::Local;
 
 use ark::integration::{TokenStatus, TokenType};
 
@@ -63,8 +62,8 @@ impl Server {
 			let mut result = Vec::with_capacity(generate_token_count as usize);
 			for _ in 0..generate_token_count {
 				let token_string = uuid::Uuid::new_v4().to_string();
-				let token_expiry_time = Local::now() +
-					chrono::Duration::seconds(config.active_seconds as i64);
+				let token_expiry_time = jiff::Timestamp::now() +
+					std::time::Duration::from_secs(u64::from(config.active_seconds));
 
 				let filters = Filters::new();
 				let inserted = t.store_integration_token(
@@ -159,7 +158,7 @@ impl Server {
 				if integration_api_key.deleted_at.is_some() {
 					return badarg!("API key is deleted");
 				}
-				if integration_api_key.expires_at.lt(&Local::now()) {
+				if integration_api_key.expires_at.lt(&jiff::Timestamp::now()) {
 					return badarg!("API key is expired");
 				}
 

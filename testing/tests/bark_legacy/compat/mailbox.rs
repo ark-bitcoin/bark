@@ -226,7 +226,7 @@ async fn read_recovery_vtxo_ids(
 	let recovery_mailbox_kp = wallet.recovery_mailbox_keypair();
 	let recovery_mailbox_id = MailboxIdentifier::from_pubkey(recovery_mailbox_kp.public_key());
 
-	let expiry = chrono::Local::now() + Duration::from_secs(60);
+	let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 	let mailbox_auth = MailboxAuthorization::new(&recovery_mailbox_kp, expiry);
 
 	let read_mailbox = protos::mailbox_server::MailboxRequest {

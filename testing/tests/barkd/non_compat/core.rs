@@ -93,7 +93,7 @@ async fn wallet_next_round_barkd() {
 	let barkd = ctx.barkd("barkd1", &srv).create().await;
 
 	let next_round = barkd.next_round().await;
-	let now = chrono::Local::now();
+	let now = jiff::Timestamp::now();
 
 	assert!(
 		next_round.start_time > now,

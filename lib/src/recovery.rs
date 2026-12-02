@@ -39,9 +39,9 @@ impl XpubRecoveryAuthorization {
 	pub fn new(
 		xpriv: &Xpriv,
 		server_pubkey: PublicKey,
-		expiry: chrono::DateTime<chrono::Local>,
+		expiry: jiff::Timestamp,
 	) -> XpubRecoveryAuthorization {
-		let expiry = expiry.timestamp();
+		let expiry = expiry.as_second();
 		let xpub = Xpub::from_priv(&SECP, xpriv);
 		let msg = Self::signable_message(&xpub, server_pubkey, expiry);
 		let keypair = xpriv.to_keypair(&SECP);
@@ -52,10 +52,8 @@ impl XpubRecoveryAuthorization {
 	}
 
 	/// The time at which this authorization expires
-	pub fn expiry(&self) -> chrono::DateTime<chrono::Local> {
-		chrono::DateTime::from_timestamp_secs(self.expiry)
-			.expect("we guarantee valid timestamp")
-			.with_timezone(&chrono::Local)
+	pub fn expiry(&self) -> jiff::Timestamp {
+		crate::util::timestamp_saturating(self.expiry)
 	}
 
 	/// Verify the signature for the xpub and the server
@@ -70,7 +68,7 @@ impl XpubRecoveryAuthorization {
 	/// Allows for 5 seconds of leeway on both ends for clock skew.
 	pub fn is_valid_now(&self) -> bool {
 		const LEEWAY: Duration = Duration::from_secs(5);
-		let now = chrono::Local::now();
+		let now = jiff::Timestamp::now();
 		let expiry = self.expiry();
 		expiry >= now - LEEWAY && expiry <= now + Self::MAX_LIFETIME + LEEWAY
 	}
@@ -85,13 +83,7 @@ impl ProtocolEncoding for XpubRecoveryAuthorization {
 
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
 		Ok(Self {
-			expiry: {
-				let timestamp = i64::from_le_bytes(r.read_byte_array()?);
-				// enforce that timestamp is a valid one
-				let _ = chrono::DateTime::from_timestamp_secs(timestamp)
-					.ok_or_else(|| ProtocolDecodingError::invalid("invalid timestamp"))?;
-				timestamp
-			},
+			expiry: i64::from_le_bytes(r.read_byte_array()?),
 			sig: ProtocolEncoding::decode(r)?,
 		})
 	}
@@ -116,7 +108,7 @@ mod test {
 	fn authorization_verifies_for_its_xpub_and_server_only() {
 		let xpriv = new_xpriv(1);
 		let xpub = Xpub::from_priv(&SECP, &xpriv);
-		let expiry = chrono::Local::now() + Duration::from_secs(60);
+		let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 		let auth = XpubRecoveryAuthorization::new(&xpriv, server_pubkey(2), expiry);
 
 		assert!(auth.verify(&xpub, server_pubkey(2)));
@@ -132,7 +124,7 @@ mod test {
 	#[test]
 	fn authorization_expiry_window() {
 		let xpriv = new_xpriv(1);
-		let now = chrono::Local::now();
+		let now = jiff::Timestamp::now();
 
 		let expired = XpubRecoveryAuthorization::new(&xpriv, server_pubkey(2),
 			now - Duration::from_secs(60));

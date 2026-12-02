@@ -434,7 +434,12 @@ generate-bark-rest-client: dump-bark-rest-openapi-schema
 		--package-name bark-rest-client \
 		--artifact-version "$BARK_REST_VERSION" \
 		--additional-properties packageVersion="$BARK_REST_VERSION" \
+		--type-mappings DateTime=String \
 		--additional-properties reqwestDefaultFeatures="rustls"
+	# The template always lists chrono and serde_with. Nothing uses them: dates
+	# are strings and the models come from bark-json. serde_with pulls chrono
+	# into Cargo.lock.
+	sed -i -e '/^chrono = /d' -e '/^serde_with = /d' {{BARK_REST_CLIENT_DIR}}/Cargo.toml
 	# reqwest's rustls feature brings the aws-lc backend while bark uses ring;
 	# users of this feature install a ring provider themselves. Added before
 	# cargo add, which resolves the workspace and bark-cli needs the feature.

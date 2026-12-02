@@ -217,7 +217,7 @@ impl StoredBoard {
 pub struct PaidInvoice {
 	pub payment_hash: PaymentHash,
 	pub preimage: Preimage,
-	pub paid_at: chrono::DateTime<chrono::Local>,
+	pub paid_at: jiff::Timestamp,
 }
 
 /// Permanent record of a fully-settled incoming lightning receive.
@@ -230,7 +230,7 @@ pub struct SettledLightningReceive {
 	pub preimage: Preimage,
 	pub invoice: Bolt11Invoice,
 	pub amount: Amount,
-	pub settled_at: chrono::DateTime<chrono::Local>,
+	pub settled_at: jiff::Timestamp,
 }
 
 /// Persistable view of an [ExitVtxo].

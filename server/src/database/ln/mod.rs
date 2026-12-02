@@ -9,7 +9,6 @@ use std::time::Duration;
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::secp256k1::PublicKey;
-use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 use tracing::{debug, trace, warn};
 use ark::VtxoId;
@@ -18,6 +17,7 @@ use ark::mailbox::MailboxIdentifier;
 use bitcoin_ext::{AmountExt, BlockHeight};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
+use crate::database::PgTimestamp;
 use crate::database::{Checkpoint, Tx};
 
 /// Identifier by which lightning nodes are stored in the database.
@@ -41,7 +41,7 @@ impl<'t> Tx<'t> {
 	pub async fn register_lightning_node(
 		&self,
 		pubkey: &PublicKey,
-	) -> anyhow::Result<(LightningNodeId, DateTime<Local>)> {
+	) -> anyhow::Result<(LightningNodeId, jiff::Timestamp)> {
 		let select_stmt = self.prepare("
 			SELECT id, updated_at
 			FROM lightning_node
@@ -52,7 +52,7 @@ impl<'t> Tx<'t> {
 		let rows = self.query(&select_stmt, &[&&pubkey[..]]).await?;
 		if let Some(row) = rows.get(0) {
 			let id = row.get("id");
-			let updated_at = row.get("updated_at");
+			let updated_at = row.get::<_, PgTimestamp>("updated_at").0;
 			return Ok((id, updated_at));
 		}
 
@@ -70,7 +70,7 @@ impl<'t> Tx<'t> {
 		let rows = self.query(&insert_stmt, &[&&pubkey[..]]).await?;
 		if let Some(row) = rows.get(0) {
 			let id = row.get("id");
-			let updated_at = row.get("updated_at");
+			let updated_at = row.get::<_, PgTimestamp>("updated_at").0;
 
 			return Ok((id, updated_at));
 		}
@@ -113,7 +113,7 @@ impl<'t> Tx<'t> {
 		node_id: LightningNodeId,
 		kind: ListsendpaysIndex,
 		index: u64,
-	) -> anyhow::Result<DateTime<Local>> {
+	) -> anyhow::Result<jiff::Timestamp> {
 		let statement = match kind {
 			ListsendpaysIndex::Created => self.prepare("
 				UPDATE lightning_node
@@ -130,7 +130,7 @@ impl<'t> Tx<'t> {
 		};
 
 		let row = self.query_one(&statement, &[&node_id, &(index as i64)]).await?;
-		Ok(row.get("updated_at"))
+		Ok(row.get::<_, PgTimestamp>("updated_at").0)
 	}
 
 	pub async fn get_open_lightning_payment_attempts(
@@ -303,7 +303,7 @@ impl<'t> Tx<'t> {
 		).await?;
 
 		let payment_attempt_id: i64 = row.get("id");
-		let updated_at: DateTime<Local> = row.get("updated_at");
+		let updated_at: jiff::Timestamp = row.get::<_, PgTimestamp>("updated_at").0;
 
 		if !htlc_vtxo_ids.is_empty() {
 			let link_stmt = self.prepare("
@@ -330,7 +330,7 @@ impl<'t> Tx<'t> {
 		old_payment_attempt: &LightningPaymentAttempt,
 		new_status: LightningPaymentStatus,
 		new_payment_error: Option<&str>,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		// We want to preserve any previous error message in case we don't have a new one.
 		let row = if let Some(error) = new_payment_error {
 			let stmt = self.prepare("
@@ -345,7 +345,7 @@ impl<'t> Tx<'t> {
 				&stmt,
 				&[
 					&old_payment_attempt.id,
-					&old_payment_attempt.updated_at,
+					&PgTimestamp(old_payment_attempt.updated_at),
 					&new_status,
 					&error
 				]
@@ -362,13 +362,13 @@ impl<'t> Tx<'t> {
 				&stmt,
 				&[
 					&old_payment_attempt.id,
-					&old_payment_attempt.updated_at,
+					&PgTimestamp(old_payment_attempt.updated_at),
 					&new_status
 				]
 			).await?
 		};
 
-		Ok(row.map(|r| r.get("updated_at")))
+		Ok(row.map(|r| r.get::<_, PgTimestamp>("updated_at").0))
 	}
 
 	/// Record an error on a payment attempt without changing its status.
@@ -378,7 +378,7 @@ impl<'t> Tx<'t> {
 		&self,
 		attempt: &LightningPaymentAttempt,
 		error: &str,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		let stmt = self.prepare("
 			UPDATE lightning_payment_attempt
 			SET error = $3,
@@ -386,9 +386,9 @@ impl<'t> Tx<'t> {
 			WHERE id = $1 AND updated_at = $2
 			RETURNING updated_at;
 		").await?;
-		let row = self.query_opt(&stmt, &[&attempt.id, &attempt.updated_at, &error]).await?;
+		let row = self.query_opt(&stmt, &[&attempt.id, &PgTimestamp(attempt.updated_at), &error]).await?;
 
-		Ok(row.map(|r| r.get("updated_at")))
+		Ok(row.map(|r| r.get::<_, PgTimestamp>("updated_at").0))
 	}
 
 	/// Update a payment attempt with final result (status, final amount).
@@ -398,7 +398,7 @@ impl<'t> Tx<'t> {
 		new_status: LightningPaymentStatus,
 		new_payment_error: Option<&str>,
 		new_final_amount_msat: Option<u64>,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		let stmt = self.prepare("
 			UPDATE lightning_payment_attempt
 			SET status = $3,
@@ -413,13 +413,13 @@ impl<'t> Tx<'t> {
 		let error_str = new_payment_error;
 		let row = self.query_opt(&stmt, &[
 			&attempt.id,
-			&attempt.updated_at,
+			&PgTimestamp(attempt.updated_at),
 			&new_status,
 			&error_str,
 			&final_amount_msat,
 		]).await?;
 
-		Ok(row.map(|r| r.get("updated_at")))
+		Ok(row.map(|r| r.get::<_, PgTimestamp>("updated_at").0))
 	}
 
 	/// Get the latest payment attempt for a payment hash (any status).
@@ -484,7 +484,7 @@ impl<'t> Tx<'t> {
 		receiver_mailbox_id: Option<&str>,
 		claim_pubkey: Option<&str>,
 		user_agent: Option<&str>,
-	) -> anyhow::Result<(i64, DateTime<Local>)> {
+	) -> anyhow::Result<(i64, jiff::Timestamp)> {
 		let requested_status = LightningHtlcSubscriptionStatus::Created;
 
 		let stmt = self.prepare("
@@ -513,7 +513,7 @@ impl<'t> Tx<'t> {
 		).await?;
 
 		let id = row.get("id");
-		let updated_at = row.get("updated_at");
+		let updated_at = row.get::<_, PgTimestamp>("updated_at").0;
 
 		trace!("Stored htlc subscription {} with time {:#?}.",
 			id,
@@ -606,7 +606,7 @@ impl<'t> Tx<'t> {
 		&self,
 		old_payment_attempt: &LightningPaymentAttempt,
 		error: Option<&str>,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		let stmt = self.prepare("
 			UPDATE lightning_payment_attempt
 			SET status = $3,
@@ -620,13 +620,13 @@ impl<'t> Tx<'t> {
 			&stmt,
 			&[
 				&old_payment_attempt.id,
-				&old_payment_attempt.updated_at,
+				&PgTimestamp(old_payment_attempt.updated_at),
 				&LightningPaymentStatus::Failed,
 				&error,
 			],
 		).await?;
 
-		Ok(row.map(|r| r.get("updated_at")))
+		Ok(row.map(|r| r.get::<_, PgTimestamp>("updated_at").0))
 	}
 
 	/// Cancel the receive subscription an intra-Ark payment was initiated

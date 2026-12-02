@@ -2,7 +2,6 @@ use std::str::FromStr;
 
 use anyhow::anyhow;
 use bitcoin::{Amount, ScriptBuf, SignedAmount};
-use chrono::DateTime;
 
 use ark::VtxoId;
 use ark::lightning::{Invoice, Offer};
@@ -275,12 +274,17 @@ impl From<bark::movement::MovementSubsystem> for MovementSubsystem {
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct MovementTimestamp {
 	/// When the movement was first created.
-	pub created_at: DateTime<chrono::Local>,
+	#[serde(with = "crate::serde_utils::local_time")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
+	pub created_at: jiff::Timestamp,
 	/// When the movement was last updated.
-	pub updated_at: DateTime<chrono::Local>,
+	#[serde(with = "crate::serde_utils::local_time")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
+	pub updated_at: jiff::Timestamp,
 	/// The action responsible for registering the movement.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub completed_at: Option<DateTime<chrono::Local>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", with = "crate::serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
+	pub completed_at: Option<jiff::Timestamp>,
 }
 
 impl From<bark::movement::MovementTimestamp> for MovementTimestamp {

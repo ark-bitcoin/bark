@@ -34,6 +34,7 @@ serde.workspace = true
 # INTERNAL
 thiserror.workspace = true
 tokio-postgres.workspace = true
+bytes.workspace = true
 bb8.workspace = true
 bb8-postgres.workspace = true
 postgres-types.workspace = true
@@ -45,7 +46,7 @@ smallvec = "1.13"
 
 lazy_static.workspace = true
 env_logger.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 clap.workspace = true
 futures.workspace = true
 async-trait.workspace = true

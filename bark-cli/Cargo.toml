@@ -67,7 +67,7 @@ anyhow.workspace = true
 bitcoin.workspace = true
 bip39.workspace = true
 clap.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = [ "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform" ] }
 lazy_static.workspace = true
 env_logger.workspace = true
 lightning.workspace = true

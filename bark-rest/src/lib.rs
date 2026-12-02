@@ -26,7 +26,6 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::routing::get;
-use chrono::{DateTime, Utc};
 use log::{error, warn, info};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -302,7 +301,7 @@ pub struct ServerState {
 	///
 	/// Note: this map is only stored in memory and not persisted
 	/// to the database, any server restart will clear the map.
-	websocket_tickets: tokio::sync::RwLock<HashMap<String, DateTime<Utc>>>,
+	websocket_tickets: tokio::sync::RwLock<HashMap<String, jiff::Timestamp>>,
 
 	#[cfg(feature = "web-ui")]
 	pub(crate) web: Option<web::WebConfig>,

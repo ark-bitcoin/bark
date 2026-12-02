@@ -5,5 +5,6 @@ mod exits;
 mod history;
 mod lifecycle;
 mod mnemonic;
+mod notifications;
 mod onchain;
 mod signmessage;

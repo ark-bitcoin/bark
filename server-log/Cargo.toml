@@ -17,7 +17,7 @@ bark-bitcoin-ext = { path = "../bitcoin-ext", default-features = false }
 
 serde.workspace = true
 serde_json.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = [ "serde", "tz-system", "tzdb-zoneinfo" ] }
 humantime.workspace = true
 
 bdk_wallet.workspace = true

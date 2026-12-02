@@ -180,7 +180,7 @@ impl ChainEventListener for InstrumentedLock<PersistedWallet> {
 		let mempool_set = mempool.txids.iter().copied().collect::<HashSet<_>>();
 		// A tx we committed while waiting for the lock can be missing from the
 		// snapshot although it is in the mempool.
-		let observed_at = mempool.observed_at.timestamp() as u64;
+		let observed_at = u64::try_from(mempool.observed_at.as_second()).unwrap_or_default();
 		// unconfirmed_txids canonicalizes the entire tx graph, so it runs on the
 		// blocking pool; the owned guard moves along and comes back with the result
 		let (mut wallet, evicted) = tokio::task::spawn_blocking(move || {

@@ -97,8 +97,8 @@ pub fn init_logging(
 
 		logger
 			.format(move |out, rec| {
-				let now = chrono::Local::now();
-				let ts = now.format("%Y-%m-%d %H:%M:%S.%3f %:z");
+				let now = jiff::ZonedDateTime::now();
+				let ts = now.strftime("%Y-%m-%d %H:%M:%S.%3f %:z");
 				let lvl = rec.level();
 				let msg = rec.args();
 				if verbose {

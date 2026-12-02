@@ -264,9 +264,9 @@ impl MailboxAuthorization {
 
 	pub fn new(
 		mailbox_key: &Keypair,
-		expiry: chrono::DateTime<chrono::Local>,
+		expiry: jiff::Timestamp,
 	) -> MailboxAuthorization {
-		let expiry = expiry.timestamp();
+		let expiry = expiry.as_second();
 		let msg = Self::signable_message(expiry);
 		MailboxAuthorization {
 			id: MailboxIdentifier::from_pubkey(mailbox_key.public_key()),
@@ -281,10 +281,8 @@ impl MailboxAuthorization {
 	}
 
 	/// The time at which this authorization expires
-	pub fn expiry(&self) -> chrono::DateTime<chrono::Local> {
-		chrono::DateTime::from_timestamp_secs(self.expiry)
-			.expect("we guarantee valid timestamp")
-			.with_timezone(&chrono::Local)
+	pub fn expiry(&self) -> jiff::Timestamp {
+		crate::util::timestamp_saturating(self.expiry)
 	}
 
 	/// Verify the signature for the mailbox and block hash
@@ -299,7 +297,7 @@ impl MailboxAuthorization {
 	pub fn is_expired(&self) -> bool {
 		// Give some leeway so that clients can check against their now() without issue.
 		const LEEWAY: Duration = Duration::from_secs(5);
-		self.expiry() < (chrono::Local::now() - LEEWAY)
+		self.expiry() < (jiff::Timestamp::now() - LEEWAY)
 	}
 }
 
@@ -314,13 +312,7 @@ impl ProtocolEncoding for MailboxAuthorization {
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
 		Ok(Self {
 			id: ProtocolEncoding::decode(r)?,
-			expiry: {
-				let timestamp = i64::from_le_bytes(r.read_byte_array()?);
-				// enforce that timestamp is a valid one
-				let _ = chrono::DateTime::from_timestamp_secs(timestamp)
-					.ok_or_else(|| ProtocolDecodingError::invalid("invalid timestamp"))?;
-				timestamp
-			},
+			expiry: i64::from_le_bytes(r.read_byte_array()?),
 			sig: ProtocolEncoding::decode(r)?,
 		})
 	}
@@ -407,7 +399,7 @@ mod test {
 		let mailbox_key = Keypair::new(&SECP, &mut rand::thread_rng());
 		let mailbox = MailboxIdentifier::from_pubkey(mailbox_key.public_key());
 
-		let expiry = chrono::Local::now() + Duration::from_secs(60);
+		let expiry = jiff::Timestamp::now() + Duration::from_secs(60);
 		let auth = MailboxAuthorization::new(&mailbox_key, expiry);
 		assert_eq!(auth.mailbox(), mailbox);
 		assert!(auth.verify());
@@ -419,6 +411,22 @@ mod test {
 		assert_eq!(decoded.expiry, 1761818819);
 		assert_eq!(decoded.id.to_string(), "023f6712126b93bd479baec93fa4b6e6eb7aa8100b2e818954a351e2eb459ccbea");
 		assert!(decoded.verify());
+	}
+
+	#[test]
+	fn mailbox_authorization_beyond_year_9999_never_expires() {
+		let mailbox_key = Keypair::new(&SECP, &mut rand::thread_rng());
+		let auth = MailboxAuthorization {
+			id: MailboxIdentifier::from_pubkey(mailbox_key.public_key()),
+			expiry: i64::MAX,
+			sig: SECP.sign_schnorr_with_aux_rand(
+				&MailboxAuthorization::signable_message(i64::MAX), &mailbox_key, &rand::random(),
+			),
+		};
+
+		let decoded = MailboxAuthorization::deserialize(&auth.serialize()).unwrap();
+		assert!(decoded.verify());
+		assert!(!decoded.is_expired());
 	}
 
 	#[test]

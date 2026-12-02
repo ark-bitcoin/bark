@@ -27,7 +27,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::hashes::{sha256, Hash};
-use chrono::Local;
 use futures::Stream;
 use lightning_invoice::Bolt11Invoice;
 use tokio::sync::{broadcast, Notify};
@@ -304,7 +303,7 @@ impl ClnHoldProcess {
 				// have exsisting subscriptions in an `Accepted` state but without an `accepted_at` field
 				// after restart.
 				let accepted_at = htlc_subscription.accepted_at.unwrap_or(htlc_subscription.updated_at);
-				if accepted_at < Local::now() - self.config.receive_htlc_forward_timeout {
+				if accepted_at < jiff::Timestamp::now() - self.config.receive_htlc_forward_timeout {
 					return Ok(Some("htlc vtxo setup timed out"));
 				}
 			},

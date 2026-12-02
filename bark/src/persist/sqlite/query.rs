@@ -8,7 +8,6 @@ use bitcoin::consensus;
 use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::{schnorr, PublicKey};
-use chrono::DateTime;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql, Transaction};
@@ -17,6 +16,7 @@ use ark::{ProtocolEncoding, Vtxo};
 use ark::lightning::{PaymentHash, Preimage};
 use ark::vtxo::Full;
 
+use crate::persist::sqlite::timestamp::SqliteTimestamp;
 use crate::{VtxoId, WalletProperties};
 use crate::actions::{WalletActionCheckpoint, WalletActionId};
 use crate::exit::{ExitState, ExitStateKind, ExitTxOrigin};
@@ -127,7 +127,7 @@ pub fn create_new_movement(
 	tx: &Transaction,
 	status: MovementStatus,
 	subsystem: &MovementSubsystem,
-	time: DateTime<chrono::Local>,
+	time: jiff::Timestamp,
 	action_id: Option<&str>,
 ) -> anyhow::Result<MovementId> {
 	let mut statement = tx.prepare("
@@ -137,7 +137,7 @@ pub fn create_new_movement(
 			:created_at, :updated_at, :action_id)
 		RETURNING id"
 	)?;
-	let time = time.with_timezone(&chrono::Utc);
+	let time = SqliteTimestamp(time);
 	let id = statement.query_row(named_params! {
 		":status": status.as_str(),
 		":name": subsystem.name,
@@ -188,8 +188,8 @@ pub fn update_movement(tx: &Transaction, movement: &Movement) -> anyhow::Result<
 			":intended": movement.intended_balance.to_sat(),
 			":effective": movement.effective_balance.to_sat(),
 			":offchain_fee": movement.offchain_fee.to_sat(),
-			":updated_at": movement.time.updated_at.with_timezone(&chrono::Utc),
-			":completed_at": movement.time.completed_at.map(|t| t.with_timezone(&chrono::Utc)),
+			":updated_at": SqliteTimestamp(movement.time.updated_at),
+			":completed_at": movement.time.completed_at.map(SqliteTimestamp),
 		},
 	)?;
 	// Update the recipient tables
@@ -843,7 +843,7 @@ pub fn store_mailbox_checkpoint(conn: &Connection, checkpoint: u64) -> anyhow::R
 			SET checkpoint = ?1, updated_at = ?2
 			WHERE id = 1 AND ?1 > checkpoint
 		"#,
-		params![checkpoint, chrono::Utc::now()],
+		params![checkpoint, SqliteTimestamp(jiff::Timestamp::now())],
 	)?;
 
 	if conn.changes() == 0 {
@@ -1158,7 +1158,7 @@ pub fn get_paid_invoice(
 	let preimage_str: String = row.get("preimage")?;
 	let preimage = Preimage::from_str(&preimage_str)
 		.context("invalid preimage hex in bark_paid_invoice")?;
-	let paid_at: chrono::DateTime<chrono::Local> = row.get("paid_at")?;
+	let paid_at = row.get::<_, SqliteTimestamp>("paid_at")?.0;
 	Ok(Some(PaidInvoice { payment_hash, preimage, paid_at }))
 }
 
@@ -1204,7 +1204,7 @@ pub fn get_settled_lightning_receive(
 	let invoice = Bolt11Invoice::from_str(&invoice_str)
 		.context("invalid invoice in bark_settled_lightning_receive")?;
 	let amount = Amount::from_sat(row.get::<_, i64>("amount_sat")? as u64);
-	let settled_at: chrono::DateTime<chrono::Local> = row.get("settled_at")?;
+	let settled_at = row.get::<_, SqliteTimestamp>("settled_at")?.0;
 	Ok(Some(SettledLightningReceive { payment_hash, preimage, invoice, amount, settled_at }))
 }
 

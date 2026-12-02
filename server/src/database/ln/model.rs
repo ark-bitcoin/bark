@@ -6,7 +6,6 @@ use std::time::Duration;
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::secp256k1::PublicKey;
-use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 use postgres_types::{FromSql, ToSql};
 use server_rpc::protos;
@@ -16,6 +15,7 @@ use ark::VtxoId;
 use ark::lightning::PaymentHash;
 use bitcoin_ext::{AmountExt, BlockHeight};
 
+use crate::database::PgTimestamp;
 use super::LightningNodeId;
 
 
@@ -118,8 +118,8 @@ pub struct LightningPaymentAttempt {
 	/// Routing budget passed to CLN as xpay's `maxfee`. `None` for pre-V68
 	/// rows and intra-Ark self-payments, which never reach CLN.
 	pub max_routing_fee: Option<Amount>,
-	pub created_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
 }
 
 impl LightningPaymentAttempt {
@@ -174,8 +174,8 @@ impl TryFrom<Row> for LightningPaymentAttempt {
 				.map(|f| Amount::from_msat_ceil(
 					u64::try_from(f).expect("negative max_routing_fee_msat in db row"),
 				)),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 		})
 	}
 }
@@ -243,13 +243,13 @@ pub struct LightningHtlcSubscription {
 	pub invoice: Bolt11Invoice,
 	pub status: LightningHtlcSubscriptionStatus,
 	pub lowest_incoming_htlc_expiry: Option<BlockHeight>,
-	pub accepted_at: Option<DateTime<Local>>,
+	pub accepted_at: Option<jiff::Timestamp>,
 	pub user_agent: Option<String>,
 	/// The key the receiver committed to when starting the receive, if any.
 	/// Only that key can prepare the claim.
 	pub claim_pubkey: Option<PublicKey>,
-	pub created_at: DateTime<Local>,
-	pub updated_at: DateTime<Local>,
+	pub created_at: jiff::Timestamp,
+	pub updated_at: jiff::Timestamp,
 	/// NB this field is not always provided by all queries
 	pub htlc_vtxos: Vec<VtxoId>,
 }
@@ -277,13 +277,13 @@ impl <'a>TryFrom<&'a Row> for LightningHtlcSubscription {
 			status: row.get("status"),
 			lowest_incoming_htlc_expiry: row.get::<_, Option<i64>>("lowest_incoming_htlc_expiry")
 				.map(|i| BlockHeight::try_from(i).expect("invalid block height in db")),
-			accepted_at: row.try_get("accepted_at").ok(),
+			accepted_at: row.try_get::<_, PgTimestamp>("accepted_at").ok().map(|t| t.0),
 			user_agent: row.try_get("user_agent").ok().flatten(),
 			claim_pubkey: row.get::<_, Option<&str>>("claim_pubkey")
 				.map(|s| PublicKey::from_str(s).context("corrupt claim_pubkey in lightning_htlc_subscription"))
 				.transpose()?,
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			updated_at: row.get::<_, PgTimestamp>("updated_at").0,
 			htlc_vtxos: if let Some(raw) = row.try_get::<_, Vec<&str>>("htlc_vtxos").ok() {
 				raw.into_iter()
 					.map(|s| s.parse::<VtxoId>())

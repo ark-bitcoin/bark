@@ -2048,7 +2048,7 @@ async fn mailbox_post_and_process_with_auth() {
 
 	let mailbox_id = MailboxIdentifier::from_pubkey(bark2_mailbox_kp.public_key());
 	let unblinded_id = mailbox_id.serialize();
-	let expiry_ok = chrono::Local::now() + Duration::from_secs(60);
+	let expiry_ok = jiff::Timestamp::now() + Duration::from_secs(60);
 	let mailbox_auth = MailboxAuthorization::new(&bark2_mailbox_kp, expiry_ok);
 	let authorization = Some(mailbox_auth.serialize().to_vec());
 
@@ -2107,7 +2107,7 @@ async fn mailbox_post_and_process_with_auth() {
 	assert!(err.contains("bad user input: authorization doesn't match mailbox id"), "err: {err}");
 
 	// Now we check that the server rejects requests with expired authorization
-	let expiry_expired = chrono::Local::now() - Duration::from_secs(60);
+	let expiry_expired = jiff::Timestamp::now() - Duration::from_secs(60);
 	let expired_mailbox_auth = MailboxAuthorization::new(&bark2_mailbox_kp, expiry_expired);
 	let expired_authorization = Some(expired_mailbox_auth.serialize().to_vec());
 

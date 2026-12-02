@@ -217,7 +217,7 @@ impl Nwc {
 			return Err("no NWC relays are configured: add one first".into());
 		}
 
-		let (connection, uri) = Connection::generate(name, relays, methods, chrono::Utc::now());
+		let (connection, uri) = Connection::generate(name, relays, methods, jiff::Timestamp::now());
 		let client_pubkey = connection.client_pubkey.clone();
 
 		let mut next = self.current();
@@ -377,7 +377,7 @@ fn connection_info(c: &Connection) -> NwcConnection {
 			.into_iter()
 			.filter(|m| c.allowed_methods.contains(m.as_str()))
 			.collect(),
-		created_at: c.created_at.to_rfc3339(),
+		created_at: c.created_at.to_string(),
 	}
 }
 

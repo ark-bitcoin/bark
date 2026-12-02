@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use bitcoin::{Amount, Network};
 use bitcoin::secp256k1::rand::{self, RngCore};
-use chrono::{DateTime, Utc};
 use log::info;
 use tokio::process::Command;
 
@@ -377,11 +376,12 @@ impl Barkd {
 	///
 	/// Unlike [`notification_websocket`](Self::notification_websocket), the
 	/// long-poll endpoint reads from a server-side buffer, so notifications
-	/// emitted before the request arrived can still be retrieved by omitting
-	/// `since` (or using a timestamp from before the event).
-	pub async fn wait_notification(&self, since: Option<DateTime<Utc>>) -> WaitNotificationResponse {
+	/// emitted before the request arrived can still be retrieved by passing a
+	/// `since` from before the event. Without `since`, the server waits for
+	/// notifications after the request arrives.
+	pub async fn wait_notification(&self, since: Option<jiff::Timestamp>) -> WaitNotificationResponse {
 		let config = self.client_config();
-		notifications_api::wait_notification(&config, since.map(|t| t.fixed_offset())).await
+		notifications_api::wait_notification(&config, since.map(|t| t.to_string())).await
 			.expect("barkd wait_notification failed")
 	}
 

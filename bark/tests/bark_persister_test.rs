@@ -13,7 +13,6 @@ use bitcoin::{Amount, BlockHash, Network, SignedAmount, Transaction, Txid};
 use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
-use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
@@ -341,7 +340,7 @@ impl BarkPersister for Dummy {
 		&self,
 		_status: MovementStatus,
 		_subsystem: &MovementSubsystem,
-		_time: DateTime<Local>,
+		_time: jiff::Timestamp,
 		_action_id: Option<&str>,
 	) -> anyhow::Result<MovementId> {
 		Ok(MovementId::new(0))
@@ -350,7 +349,7 @@ impl BarkPersister for Dummy {
 	async fn get_or_create_movement_for_action(
 		&self,
 		_subsystem: &MovementSubsystem,
-		_time: DateTime<Local>,
+		_time: jiff::Timestamp,
 		_action_id: &str,
 		_update: MovementUpdate,
 	) -> anyhow::Result<(MovementId, bool)> {
@@ -416,9 +415,9 @@ fn dummy_movement(status: MovementStatus) -> Movement {
 		output_vtxos: vec![],
 		exited_vtxos: vec![],
 		time: MovementTimestamp {
-			created_at: Local::now(),
-			updated_at: Local::now(),
-			completed_at: Some(Local::now()),
+			created_at: jiff::Timestamp::now(),
+			updated_at: jiff::Timestamp::now(),
+			completed_at: Some(jiff::Timestamp::now()),
 		},
 	}
 }

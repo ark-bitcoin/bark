@@ -29,6 +29,7 @@ use ark::tree::signed::{UnlockHash, UnlockPreimage};
 use ark::vtxo::{Bare, Full};
 use bitcoin_ext::BlockHeight;
 
+use crate::database::PgTimestamp;
 use crate::database::model::{VirtualTransaction, VtxoState};
 use crate::database::rounds::{StoredRoundInput, StoredRoundOutput, StoredRoundParticipation};
 use crate::error::ContextExt;
@@ -411,7 +412,7 @@ pub async fn complete_round_participation(
 		"unlock_preimage does not match unlock_hash {}", unlock_hash,
 	);
 
-	let forfeited_at = part_row.get::<_, Option<chrono::DateTime<chrono::Local>>>("forfeited_at");
+	let forfeited_at = part_row.get::<_, Option<PgTimestamp>>("forfeited_at").map(|t| t.0);
 	let scheduled_height = part_row.get::<_, Option<i32>>("scheduled_height")
 		.map(|h| BlockHeight::try_from(h).context("invalid scheduled_height in db"))
 		.transpose()?;

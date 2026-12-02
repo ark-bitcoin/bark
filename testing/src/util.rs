@@ -68,8 +68,8 @@ pub fn init_logging() {
 		.filter_module("tracing::span", log::LevelFilter::Off)
 		.parse_env(env_logger::Env::new().filter("TEST_LOG"))
 		.format(|out, rec| {
-			let now = chrono::Local::now();
-			let ts = now.format("%H:%M:%S.%3f");
+			let now = jiff::ZonedDateTime::now();
+			let ts = now.strftime("%H:%M:%S.%3f");
 			let lvl = rec.level();
 			let module = rec.module_path().expect("no module");
 			let msg = rec.args();

@@ -1,5 +1,4 @@
 use anyhow::Context;
-use chrono::{DateTime, Local};
 use tokio::sync::broadcast;
 use tracing::{trace, warn};
 
@@ -36,7 +35,7 @@ impl<'a> PaymentAttemptHandler<'a> {
 	/// Returns `None` if the optimistic-lock predicate missed.
 	pub async fn fail_payment_attempt(
 		&self, attempt: &LightningPaymentAttempt, error: Option<&str>,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		self.fail_attempt(attempt, error, false).await
 	}
 
@@ -49,13 +48,13 @@ impl<'a> PaymentAttemptHandler<'a> {
 	/// Returns `None` if the optimistic-lock predicate missed.
 	pub async fn fail_refused_payment_attempt(
 		&self, attempt: &LightningPaymentAttempt, error: Option<&str>,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		self.fail_attempt(attempt, error, true).await
 	}
 
 	async fn fail_attempt(
 		&self, attempt: &LightningPaymentAttempt, error: Option<&str>, unlink_subscription: bool,
-	) -> anyhow::Result<Option<DateTime<Local>>> {
+	) -> anyhow::Result<Option<jiff::Timestamp>> {
 		let new_status = LightningPaymentStatus::Failed;
 		let updated_at = self.db.write(async |t| if unlink_subscription {
 			t.fail_refused_lightning_payment_attempt(attempt, error).await

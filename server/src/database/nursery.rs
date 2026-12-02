@@ -4,11 +4,11 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::{deserialize, serialize};
-use chrono::{DateTime, Local};
 use tokio_postgres::types::Type;
 
 use bitcoin_ext::BlockHeight;
 
+use crate::database::PgTimestamp;
 use crate::database::Tx;
 use crate::nursery::NurseryTxKind;
 
@@ -35,8 +35,8 @@ pub struct NurseryTx {
 	pub kind: NurseryTxKind,
 	pub confirm_target_height: BlockHeight,
 	pub confirmed_at_height: Option<BlockHeight>,
-	pub created_at: DateTime<Local>,
-	pub abandoned_at: Option<DateTime<Local>>,
+	pub created_at: jiff::Timestamp,
+	pub abandoned_at: Option<jiff::Timestamp>,
 }
 
 impl NurseryTx {
@@ -50,8 +50,8 @@ impl NurseryTx {
 			.map(height_from_sql);
 		NurseryTx {
 			txid, kind, confirm_target_height, confirmed_at_height,
-			created_at: row.get("created_at"),
-			abandoned_at: row.get("abandoned_at"),
+			created_at: row.get::<_, PgTimestamp>("created_at").0,
+			abandoned_at: row.get::<_, Option<PgTimestamp>>("abandoned_at").map(|t| t.0),
 		}
 	}
 }

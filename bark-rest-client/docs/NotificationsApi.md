@@ -14,14 +14,14 @@ Method | HTTP request | Description
 > models::WaitNotificationResponse wait_notification(since)
 Long-poll for wallet notifications
 
-Long-polls for wallet notifications. Returns all notifications received since the given timestamp. If no timestamp is provided, returns all notifications in the buffer. Returned notifications are sorted by timestamp in ascending order.
+Long-polls for wallet notifications. Returns all notifications received since the given timestamp, or since the request arrived if no timestamp is provided. Returned notifications are sorted by timestamp in ascending order.
 
 ### Parameters
 
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**since** | Option<**chrono::DateTime<chrono::FixedOffset>**> | The timestamp to start waiting for notifications from. If not provided, returns all notifications in the buffer. |  |
+**since** | Option<**String**> | The timestamp to start waiting for notifications from. Defaults to now. |  |
 
 ### Return type
 

@@ -32,7 +32,6 @@ use anyhow::Context;
 use bitcoin::bip32::Fingerprint;
 use bitcoin::{Amount, Transaction, Txid};
 use bitcoin::secp256k1::PublicKey;
-use chrono::DateTime;
 use lightning_invoice::Bolt11Invoice;
 #[cfg(feature = "onchain-bdk")]
 use bdk_wallet::ChangeSet;
@@ -185,7 +184,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 	async fn create_new_movement(&self,
 		status: MovementStatus,
 		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
+		time: jiff::Timestamp,
 		action_id: Option<&str>,
 	) -> anyhow::Result<MovementId>;
 
@@ -203,7 +202,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 	async fn get_or_create_movement_for_action(
 		&self,
 		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
+		time: jiff::Timestamp,
 		action_id: &str,
 		update: MovementUpdate,
 	) -> anyhow::Result<(MovementId, bool)>;

@@ -39,14 +39,14 @@ impl server_rpc::server::IntegrationService for Server {
 		// going to assume we aren't creating expired tokens.
 		let tokens_response = protos::intman::Tokens {
 			tokens: tokens.into_iter().map(|t| {
-				let expires_at = t.expires_at.timestamp() as u64;
+				let expires_at = u64::try_from(t.expires_at.as_second()).unwrap_or_default();
 				let token_type: protos::intman::TokenType = t.token_type.into();
 				let status: protos::intman::TokenStatus = t.status.into();
 				protos::intman::TokenInfo {
 					token: t.token,
 					r#type: token_type.into(),
 					status: status.into(),
-					since: t.updated_at.timestamp() as u64,
+					since: u64::try_from(t.updated_at.as_second()).unwrap_or_default(),
 					expires_at,
 				}
 			}).collect(),
@@ -85,13 +85,13 @@ impl server_rpc::server::IntegrationService for Server {
 			token.status.into()
 		};
 		let token_type: protos::intman::TokenType = token.token_type.into();
-		let expires_at = token.expires_at.timestamp() as u64;
+		let expires_at = u64::try_from(token.expires_at.as_second()).unwrap_or_default();
 
 		let token_response = protos::intman::TokenInfo {
 			token: token.token,
 			r#type: token_type.into(),
 			status: status.into(),
-			since: token.updated_at.timestamp() as u64,
+			since: u64::try_from(token.updated_at.as_second()).unwrap_or_default(),
 			expires_at,
 		};
 
@@ -133,13 +133,13 @@ impl server_rpc::server::IntegrationService for Server {
 			token.status.into()
 		};
 		let token_type: protos::intman::TokenType = token.token_type.into();
-		let expires_at = token.expires_at.timestamp() as u64;
+		let expires_at = u64::try_from(token.expires_at.as_second()).unwrap_or_default();
 
 		let token_response = protos::intman::TokenInfo {
 			token: token.token,
 			r#type: token_type.into(),
 			status: status.into(),
-			since: token.updated_at.timestamp() as u64,
+			since: u64::try_from(token.updated_at.as_second()).unwrap_or_default(),
 			expires_at,
 		};
 

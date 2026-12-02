@@ -27,6 +27,36 @@ pub mod duration {
 	}
 }
 
+pub mod local_time {
+	use super::*;
+
+	pub fn serialize<S: Serializer>(ts: &jiff::Timestamp, s: S) -> Result<S::Ok, S::Error> {
+		let offset = jiff::tz::TimeZone::system().to_offset(*ts);
+		s.collect_str(&ts.display_with_offset(offset))
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<jiff::Timestamp, D::Error> {
+		jiff::Timestamp::deserialize(d)
+	}
+
+	pub mod opt {
+		use super::*;
+
+		pub fn serialize<S: Serializer>(ts: &Option<jiff::Timestamp>, s: S) -> Result<S::Ok, S::Error> {
+			match ts {
+				Some(ts) => s.serialize_some(&ts.display_with_offset(
+					jiff::tz::TimeZone::system().to_offset(*ts),
+				).to_string()),
+				None => s.serialize_none(),
+			}
+		}
+
+		pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<jiff::Timestamp>, D::Error> {
+			Option::<jiff::Timestamp>::deserialize(d)
+		}
+	}
+}
+
 pub mod fee_rate_sat_per_kvb {
 	use serde::{Deserialize, Deserializer, Serializer};
 	use bitcoin::FeeRate;
@@ -70,6 +100,20 @@ mod test {
 		rate: FeeRate,
 		#[serde(with = "super::fee_rate_sat_per_kvb::opt")]
 		opt: Option<FeeRate>,
+	}
+
+	#[derive(Debug, PartialEq, Serialize, Deserialize)]
+	struct Times {
+		#[serde(with = "super::local_time")]
+		at: jiff::Timestamp,
+	}
+
+	#[test]
+	fn local_time_prints_a_numeric_offset_and_round_trips() {
+		let times = Times { at: "2026-11-19T19:10:04.123Z".parse().unwrap() };
+		let json = serde_json::to_string(&times).unwrap();
+		assert!(!json.contains('Z'), "expected a numeric offset in {}", json);
+		assert_eq!(serde_json::from_str::<Times>(&json).unwrap(), times);
 	}
 
 	#[test]

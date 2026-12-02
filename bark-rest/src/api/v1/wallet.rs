@@ -382,7 +382,9 @@ pub async fn next_round(
 ) -> HandlerResult<Json<bark_json::cli::NextRoundStart>> {
 	let wallet = state.require_wallet()?;
 	let time = wallet.next_round_start_time().await?;
-	Ok(axum::Json(bark_json::cli::NextRoundStart { start_time: time.into() }))
+	let start_time = jiff::Timestamp::try_from(time)
+		.context("next round start time out of range")?;
+	Ok(axum::Json(bark_json::cli::NextRoundStart { start_time }))
 }
 
 #[utoipa::path(
