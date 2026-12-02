@@ -203,8 +203,16 @@ impl WalletAction for LightningSend {
 					},
 				}
 			},
-			Progress::RevocableHtlcs { htlcs, revocation } |
+			Progress::RevocableHtlcs { htlcs, revocation } => {
+				revoke_lightning_send_htlcs(wallet, &self, htlcs, revocation).await?;
+				return Ok(Advance::Done);
+			},
 			Progress::RevocationStuck { htlcs, revocation } => {
+				let htlc_vtxos = wallet.inner.db.get_full_vtxos(&htlcs.vtxo_ids).await
+					.context("failed to hydrate htlc vtxos").retry()?;
+				wallet.register_vtxo_transactions_with_server(&htlc_vtxos).await
+					.context("failed to register lightning-send htlc vtxo transactions with server")
+					.retry()?;
 				revoke_lightning_send_htlcs(wallet, &self, htlcs, revocation).await?;
 				return Ok(Advance::Done);
 			},
@@ -582,9 +590,9 @@ async fn request_lightning_send_htlcs(
 		change.validate(&tx).context("invalid lightning change vtxo").retry()?;
 	}
 
-	if let Err(e) = wallet.register_vtxo_transactions_with_server(&vtxos).await {
-		warn!("failed to register lightning-send output vtxo transactions with server: {:#}", e);
-	}
+	wallet.register_vtxo_transactions_with_server(&vtxos).await
+		.context("failed to register lightning-send output vtxo transactions with server")
+		.retry()?;
 
 	wallet.store_locked_vtxos(
 		&htlc_vtxos,
