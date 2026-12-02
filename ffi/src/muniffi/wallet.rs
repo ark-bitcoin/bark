@@ -1387,9 +1387,9 @@ impl Wallet {
 	/// Stop the background daemon and wait until it has finished, e.g. before
 	/// deleting the wallet's datadir. No-op when no daemon is running.
 	///
-	/// While another call already waits for the daemon, this returns at once
-	/// without waiting. A start made while it waits goes ahead, so the daemon
-	/// runs again after.
+	/// A call made while another one waits waits for that stop to finish. A
+	/// start made while a call waits goes ahead, so callers that need the
+	/// daemon to stay stopped must not start it during teardown.
 	pub async fn stop_daemon_wait(&self) -> Result<(), Error> {
 		let core = self.core.clone();
 		run_async(async move { core.stop_daemon_wait().await }).await

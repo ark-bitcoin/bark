@@ -32,6 +32,9 @@ pub struct Wallet {
 	/// NWC as open registered it, or why it is unavailable.
 	#[cfg(feature = "nwc")]
 	nwc: Result<Arc<crate::core::nwc::Nwc>, Arc<str>>,
+	/// Held for the whole of [`Wallet::stop_daemon_wait`], so a call that
+	/// overlaps another waits for that stop to finish. Shared by clones.
+	stop_wait: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Optional arguments for [`Wallet::open`].
@@ -183,6 +186,7 @@ impl Wallet {
 			recovery_status: types::RecoveryStatus::NotRun,
 			#[cfg(feature = "nwc")]
 			nwc: Err(Arc::from("NWC is not set up for this wallet")),
+			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		}
 	}
 
@@ -309,6 +313,7 @@ impl Wallet {
 			recovery_status,
 			#[cfg(feature = "nwc")]
 			nwc,
+			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		})
 	}
 
@@ -369,10 +374,13 @@ impl Wallet {
 	/// finished, e.g. before wiping the wallet's datadir. No-op without a
 	/// daemon.
 	///
-	/// While another call already waits for the daemon, this returns at once
-	/// without waiting. On wasm the daemon is cancelled but not waited for. A
-	/// start made while it waits goes ahead, so the daemon runs again after.
+	/// A call made while another one waits waits for that stop to finish, then
+	/// stops a daemon started in the meantime. On wasm the daemon is cancelled
+	/// but not waited for. A start made while a call waits goes ahead, so
+	/// callers that need the daemon to stay stopped must not start it during
+	/// teardown.
 	pub async fn stop_daemon_wait(&self) -> Result<(), Error> {
+		let _stop_wait = self.stop_wait.lock().await;
 		#[cfg(feature = "nwc")]
 		if let Ok(nwc) = &self.nwc {
 			nwc.stop_daemon_wait(&self.inner).await.context("Stop daemon failed")?;
@@ -2965,6 +2973,29 @@ mod tests {
 
 		holder.cancel_next_notification_wait();
 		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
+	}
+
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn an_overlapping_stop_waits_for_the_first() {
+		use std::future::Future;
+		use std::task::Poll;
+
+		let w = OfflineWallet::open("overlapping-stop").await;
+
+		// On this current-thread runtime the daemon only runs while the test
+		// awaits, so the first stop is still waiting for it when polled once.
+		w.wallet.start_daemon().unwrap();
+		let mut first = Box::pin(w.wallet.stop_daemon_wait());
+		let mut second = Box::pin(w.wallet.stop_daemon_wait());
+		let pending = std::future::poll_fn(|cx| Poll::Ready((
+			first.as_mut().poll(cx).is_pending(),
+			second.as_mut().poll(cx).is_pending(),
+		)));
+		assert_eq!(pending.await, (true, true), "a stop returned before the daemon stopped");
+
+		first.await.unwrap();
+		second.await.unwrap();
 	}
 
 	/// The FFI `Wallet::open` takes a `file://` URI, as Expo's
