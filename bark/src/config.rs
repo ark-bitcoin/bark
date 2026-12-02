@@ -307,12 +307,25 @@ impl Config {
 	/// 2. Config file values
 	/// 3. Network defaults
 	pub fn load(network: Network, path: impl AsRef<Path>) -> anyhow::Result<Config> {
+		Self::load_with_source(network, config::File::from(path.as_ref()).required(false))
+	}
+
+	/// Load config from TOML contents instead of a file, with the same
+	/// defaults and priority order as [Config::load].
+	pub fn load_str(network: Network, contents: &str) -> anyhow::Result<Config> {
+		Self::load_with_source(network, config::File::from_str(contents, config::FileFormat::Toml))
+	}
+
+	fn load_with_source<T>(network: Network, file: T) -> anyhow::Result<Config>
+	where
+		T: config::Source + Send + Sync + 'static,
+	{
 		let default = config::Config::try_from(&Self::network_default(network))
 			.expect("default config failed to deconstruct");
 
 		let config = config::Config::builder()
 			.add_source(default)
-			.add_source(config::File::from(path.as_ref()).required(false))
+			.add_source(file)
 			.add_source(config::Environment::with_prefix("BARK"))
 			.build().context("error building config")?
 			.try_deserialize::<Config>().context("error parsing config")?;
