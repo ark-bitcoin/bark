@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::str::FromStr;
 
 use anyhow::{Context, bail};
-use bark::chain::ChainSource;
+use bark::chain::{ChainSource, ChainSourceSpec};
 use bark::fs_perms;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bitcoin::Network;
@@ -51,6 +51,7 @@ use bark::persist::sqlite::{SqliteClient, DEFAULT_DB_FILE};
 use bark::persist::adaptor::filestore::FileStorageAdaptor;
 
 use bitcoin_ext::BlockHeight;
+use bitcoin_ext::rpc::Auth as BitcoindAuth;
 
 use crate::connection::{self, BARKD_LOCK_FILE, BARKD_URL_FILE};
 use crate::util;
@@ -214,10 +215,11 @@ impl ConfigOpts {
 		Ok(())
 	}
 
-	/// Will write the provided config options to the config
+	/// Render the options as a config file and parse them back into a
+	/// [Config], so invalid flags are caught before anything is written.
 	///
-	/// Will also load and return the config when loaded from the written file.
-	fn write_to_file(&self, network: Network, path: impl AsRef<Path>) -> anyhow::Result<Config> {
+	/// Returns the rendered file contents alongside the parsed config.
+	fn to_config(&self, network: Network) -> anyhow::Result<(String, Config)> {
 		use std::fmt::Write;
 
 		let mut conf = String::new();
@@ -252,12 +254,10 @@ impl ConfigOpts {
 			writeln!(conf, "vtxo_key_gap_limit = {}", v).unwrap();
 		}
 
-		let path = path.as_ref();
-
-		fs_perms::write_atomic_owner_only(path, conf.as_bytes())?;
-
-		// new let's try load it to make sure it's sane
-		Ok(Config::load(network, path).context("problematic config flags provided")?)
+		// Parse the rendered contents back to make sure they are sane.
+		let config = Config::load_str(network, &conf)
+			.context("problematic config flags provided")?;
+		Ok((conf, config))
 	}
 }
 
@@ -360,10 +360,91 @@ async fn check_clean_datadir(datadir: &Path, clean: bool) -> anyhow::Result<bool
 	Ok(has_config)
 }
 
+/// The validated plan for a wallet creation: the effective config and,
+/// when the datadir had no config file, the rendered file contents to
+/// persist.
+struct CreatePlan {
+	config: Config,
+	config_to_write: Option<String>,
+}
+
+/// Validate the create options and resolve the wallet config without
+/// writing to or deleting from the datadir.
+///
+/// `create_wallet` runs this before `check_clean_datadir` so that a create
+/// that can never succeed leaves an existing wallet untouched, even with
+/// `--force`.
+fn plan_create(datadir: &Path, net: BarkNetwork, opts: &mut CreateOpts) -> anyhow::Result<CreatePlan> {
+	let config_path = datadir.join(CONFIG_FILE);
+	let has_config_args = opts.config != ConfigOpts::default();
+	let (config, config_to_write) = match (config_path.exists(), has_config_args) {
+		(true, false) => {
+			let config = Config::load(net.as_bitcoin(), &config_path).with_context(|| format!(
+				"error loading existing config file at {}", config_path.display(),
+			))?;
+			(config, None)
+		},
+		// Without config args the network defaults alone can suffice;
+		// validate rejects networks that lack a default chain source
+		// (e.g. regtest).
+		(false, _) => {
+			opts.config.fill_network_defaults(net);
+			opts.config.validate().context("invalid config options")?;
+			let (rendered, config) = opts.config.to_config(net.as_bitcoin())?;
+			(config, Some(rendered))
+		},
+		(true, true) => bail!("Cannot provide an existing config file and config flags"),
+	};
+
+	// A chain source the config cannot build (a bitcoind address without
+	// auth, or no chain source at all) or cannot use must fail here,
+	// before the datadir is touched.
+	let chain_spec = config.chain_source()
+		.context("failed to create a chain source client with the config")?;
+	let chain_url = match &chain_spec {
+		ChainSourceSpec::Esplora { url } => url,
+		ChainSourceSpec::Bitcoind { url, .. } => url,
+	};
+	bark::proxy::proxy_for_url(&config.socks5_proxy, chain_url)?;
+
+	// A bitcoind cookie file must be readable here too: the client only
+	// opens it after the datadir cleanup otherwise.
+	if let ChainSourceSpec::Bitcoind { auth: BitcoindAuth::CookieFile(path), .. } = &chain_spec {
+		fs::File::open(path).with_context(||
+			format!("failed to read bitcoind cookie file at {}", path.display()))?;
+	}
+
+	// The Ark server address must be usable by connect_to_server, which
+	// normalizes it the same way. It is usually remote, so a local chain
+	// source bypasses the proxy check above.
+	let server_address = bark::url_with_default_https_scheme(&config.server_address);
+	let server_uri = server_address.parse::<Uri>().context("invalid Ark server address")?;
+	if server_uri.host().is_none() {
+		bail!("invalid Ark server address: missing host");
+	}
+	bark::proxy::proxy_for_url(&config.socks5_proxy, &server_address)?;
+
+	// A mnemonic implies that the user wishes to recover an existing wallet.
+	if opts.mnemonic.is_some() {
+		if opts.birthday_height.is_none() {
+			// Only Bitcoin Core requires a birthday height to avoid syncing the entire chain.
+			if config.bitcoind_address.is_some() {
+				bail!("You need to set the --birthday-height field when recovering from mnemonic.");
+			}
+		} else if config.esplora_address.is_some() {
+			warn!("The given --birthday-height will be ignored because you're using Esplora.");
+		}
+	} else if opts.birthday_height.is_some() {
+		bail!("Can't set --birthday-height if --mnemonic is not set.");
+	}
+
+	Ok(CreatePlan { config, config_to_write })
+}
+
 pub async fn create_wallet(
 	datadir: &Path,
 	user_agent: &str,
-	opts: CreateOpts,
+	mut opts: CreateOpts,
 ) -> anyhow::Result<()> {
 	debug!("Creating wallet in {}", datadir.display());
 
@@ -375,11 +456,16 @@ pub async fn create_wallet(
 		_ => bail!("Specify exactly one of --mainnet, --signet, --regtest or --mutinynet"),
 	};
 
+	// Validate the options before the datadir is touched, so that a create
+	// that can never succeed leaves an existing wallet untouched, even with
+	// --force.
+	let plan = plan_create(datadir, net, &mut opts)?;
+
 	// check for non-config file contents in the datadir and wipe if force
 	let config_existed = check_clean_datadir(datadir, opts.force).await?;
 
 	// Everything that errors after this will wipe the datadir again.
-	let result = try_create_wallet(datadir, net, user_agent, opts).await;
+	let result = try_create_wallet(datadir, net, user_agent, opts, plan).await;
 	if let Err(e) = result {
 		if config_existed {
 			if let Err(e) = check_clean_datadir(datadir, true).await {
@@ -404,7 +490,8 @@ async fn try_create_wallet(
 	datadir: &Path,
 	net: BarkNetwork,
 	user_agent: &str,
-	mut opts: CreateOpts,
+	opts: CreateOpts,
+	plan: CreatePlan,
 ) -> anyhow::Result<()> {
 	info!("Creating new bark Wallet at {}", datadir.display());
 
@@ -413,44 +500,30 @@ async fn try_create_wallet(
 	fs_perms::harden(datadir, 0o700)?;
 
 	let config_path = datadir.join(CONFIG_FILE);
-	let has_config_args = opts.config != ConfigOpts::default();
-	let mut config = match (config_path.exists(), has_config_args) {
-		(true, false) => {
+	let mut config = match plan.config_to_write {
+		Some(rendered) => {
+			fs_perms::write_atomic_owner_only(&config_path, rendered.as_bytes())?;
+			plan.config
+		},
+		// Config::load tolerates a missing file, so check first: a config
+		// that no longer exists after the cleanup (a config.toml symlink
+		// whose target was cleaned up) must fail the create here, not the
+		// next open_wallet.
+		None => {
+			if !config_path.exists() {
+				bail!("config file at {} no longer exists after cleaning the datadir",
+					config_path.display());
+			}
 			Config::load(net.as_bitcoin(), &config_path).with_context(|| format!(
 				"error loading existing config file at {}", config_path.display(),
 			))?
 		},
-		// Without config args the network defaults alone can suffice;
-		// validate rejects networks that lack a default chain source
-		// (e.g. regtest).
-		(false, _) => {
-			opts.config.fill_network_defaults(net);
-			opts.config.validate().context("invalid config options")?;
-			opts.config.write_to_file(net.as_bitcoin(), config_path)?
-		},
-		(true, true) => bail!("Cannot provide an existing config file and config flags"),
 	};
 
 	// Default the wire-level client identity to the calling binary unless the
 	// operator pinned one in config.toml.
 	if config.user_agent.is_none() {
 		config.user_agent = Some(user_agent.to_owned());
-	}
-
-	// A mnemonic implies that the user wishes to recover an existing wallet.
-	if opts.mnemonic.is_some() {
-		if opts.birthday_height.is_none() {
-			// Only Bitcoin Core requires a birthday height to avoid syncing the entire chain.
-			if config.bitcoind_address.is_some() {
-				bail!("You need to set the --birthday-height field when recovering from mnemonic.");
-			}
-		} else if config.esplora_address.is_some() {
-			warn!("The given --birthday-height will be ignored because you're using Esplora.");
-		}
-	} else {
-		if opts.birthday_height.is_some() {
-			bail!("Can't set --birthday-height if --mnemonic is not set.");
-		}
 	}
 
 	// chain source client
@@ -603,8 +676,8 @@ mod test {
 		dir
 	}
 
-	/// Options that fail wallet creation with "provide config flags or a
-	/// config file", after the datadir checks.
+	/// Minimal options (no config args, signet) used as a base for the
+	/// create-failure tests.
 	fn failing_create_opts() -> CreateOpts {
 		CreateOpts {
 			force: false,
@@ -619,12 +692,26 @@ mod test {
 		}
 	}
 
+	/// Options that pass validation and fail wallet creation later, after
+	/// the datadir checks, so the failure cleanup runs.
+	///
+	/// The endpoints are valid but unreachable localhost ports, so the
+	/// failure is deterministic and offline.
+	fn late_failing_create_opts() -> CreateOpts {
+		CreateOpts {
+			config: ConfigOpts {
+				ark: Some("http://127.0.0.1:3535".into()),
+				esplora: Some("http://127.0.0.1:3002".into()),
+				..ConfigOpts::default()
+			},
+			..failing_create_opts()
+		}
+	}
+
 	/// --gap-limit is config, not a one-shot: it must land in config.toml so
 	/// later commands (imports, a re-created wallet) see the same limit.
 	#[test]
 	fn gap_limit_is_written_to_config() {
-		let dir = tmp_dir();
-		let path = dir.join(CONFIG_FILE);
 		let opts = ConfigOpts {
 			ark: Some("http://127.0.0.1:3535".into()),
 			esplora: Some("http://127.0.0.1:3002".into()),
@@ -632,20 +719,199 @@ mod test {
 			..ConfigOpts::default()
 		};
 
-		let config = opts.write_to_file(Network::Signet, &path)
-			.expect("writing the config should succeed");
+		let (rendered, config) = opts.to_config(Network::Signet)
+			.expect("rendering the config should succeed");
 
-		assert_eq!(config.vtxo_key_gap_limit, 10_000, "the written config should carry the limit");
-		let written = fs::read_to_string(&path).expect("config file should exist");
-		assert!(written.contains("vtxo_key_gap_limit = 10000"), "unexpected config: {written}");
+		assert_eq!(config.vtxo_key_gap_limit, 10_000, "the rendered config should carry the limit");
+		assert!(rendered.contains("vtxo_key_gap_limit = 10000"), "unexpected config: {rendered}");
 
 		// Omitting the flag leaves the network default in place.
-		let bare_path = dir.join("bare.toml");
-		let bare = ConfigOpts { gap_limit: None, ..opts }
-			.write_to_file(Network::Signet, &bare_path)
-			.expect("writing the config should succeed");
+		let (_, bare) = ConfigOpts { gap_limit: None, ..opts }
+			.to_config(Network::Signet)
+			.expect("rendering the config should succeed");
 		assert_eq!(bare.vtxo_key_gap_limit, bark::DEFAULT_VTXO_KEY_GAP_LIMIT,
 			"without the flag the default should stand");
+	}
+
+	/// With --force, options that can never succeed must fail before the
+	/// old wallet is deleted.
+	#[tokio::test]
+	async fn force_create_with_config_conflict_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		fs::write(dir.join(CONFIG_FILE), "server_address = \"http://127.0.0.1:3535\"").unwrap();
+
+		let opts = CreateOpts {
+			force: true,
+			config: ConfigOpts {
+				ark: Some("http://127.0.0.1:3535".into()),
+				..ConfigOpts::default()
+			},
+			..failing_create_opts()
+		};
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("Cannot provide an existing config file and config flags"));
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+		assert!(dir.join(CONFIG_FILE).exists());
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// With --force, invalid config flags must fail before the old wallet
+	/// is deleted.
+	#[tokio::test]
+	async fn force_create_with_invalid_config_opts_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+
+		// regtest has no default chain source, so validation must fail.
+		let opts = CreateOpts {
+			force: true,
+			signet: false,
+			regtest: true,
+			..failing_create_opts()
+		};
+
+		create_wallet(&dir, "test", opts).await.unwrap_err();
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// An existing config file whose chain source cannot be built must
+	/// fail --force before the old wallet is deleted.
+	#[tokio::test]
+	async fn force_create_with_unusable_chain_source_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		// A bitcoind address without auth args cannot build a chain source.
+		fs::write(dir.join(CONFIG_FILE), "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			bitcoind_address = \"http://127.0.0.1:18443\"\n\
+		").unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("need bitcoind auth config"), "err: {err:#}");
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// An existing config file with an unusable proxy must fail --force
+	/// before the old wallet is deleted.
+	#[tokio::test]
+	async fn force_create_with_unusable_proxy_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		// The proxy must use socks5h; http is refused for a remote chain source.
+		fs::write(dir.join(CONFIG_FILE), "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			esplora_address = \"https://example.com/api\"\n\
+			socks5_proxy = \"http://127.0.0.1:9050\"\n\
+		").unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("socks5-proxy must use socks5h"), "err: {err:#}");
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// A proxy the remote Ark server cannot use must fail --force before
+	/// the old wallet is deleted, even when a local chain source bypasses
+	/// the proxy check.
+	#[tokio::test]
+	async fn force_create_with_proxy_unusable_for_server_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		fs::write(dir.join(CONFIG_FILE), "\
+			server_address = \"https://ark.example.com\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+			socks5_proxy = \"http://127.0.0.1:9050\"\n\
+		").unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("socks5-proxy must use socks5h"), "err: {err:#}");
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// An unreadable bitcoind cookie file must fail --force before the old
+	/// wallet is deleted.
+	#[tokio::test]
+	async fn force_create_with_unreadable_cookie_file_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		fs::write(dir.join(CONFIG_FILE), "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			bitcoind_address = \"http://127.0.0.1:18443\"\n\
+			bitcoind_cookiefile = \"/nonexistent/cookie\"\n\
+		").unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("failed to read bitcoind cookie file"), "err: {err:#}");
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// An Ark server address that connect_to_server cannot use must fail
+	/// --force before the old wallet is deleted.
+	#[tokio::test]
+	async fn force_create_with_invalid_server_address_keeps_old_wallet() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		fs::write(dir.join(CONFIG_FILE), "\
+			server_address = \"https://\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+		").unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("invalid Ark server address"), "err: {err:#}");
+
+		assert!(dir.join(MNEMONIC_FILE).exists(), "the old wallet must survive");
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	/// A config.toml symlink whose target the cleanup deletes must fail
+	/// the create, not leave a wallet that cannot be opened.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn force_create_with_dangling_config_symlink_fails() {
+		let dir = tmp_dir();
+		fs::write(dir.join(MNEMONIC_FILE), "old seed phrase").unwrap();
+		fs::write(dir.join("real-config.toml"), "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+		").unwrap();
+		std::os::unix::fs::symlink(dir.join("real-config.toml"), dir.join(CONFIG_FILE)).unwrap();
+
+		let opts = CreateOpts { force: true, ..failing_create_opts() };
+
+		let err = create_wallet(&dir, "test", opts).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("no longer exists after cleaning the datadir"),
+			"err: {err:#}");
+
+		let _ = fs::remove_dir_all(&dir);
 	}
 
 	#[tokio::test]
@@ -654,7 +920,7 @@ mod test {
 		fs::write(dir.join(AUTH_TOKEN_FILE), "tok").unwrap();
 		fs::write(dir.join(BARKD_LOCK_FILE), "42").unwrap();
 
-		create_wallet(&dir, "test", failing_create_opts()).await.unwrap_err();
+		create_wallet(&dir, "test", late_failing_create_opts()).await.unwrap_err();
 
 		assert!(dir.join(AUTH_TOKEN_FILE).exists());
 		assert!(dir.join(BARKD_LOCK_FILE).exists());
@@ -666,7 +932,7 @@ mod test {
 	async fn failed_create_removes_empty_datadir() {
 		let dir = tmp_dir();
 
-		create_wallet(&dir, "test", failing_create_opts()).await.unwrap_err();
+		create_wallet(&dir, "test", late_failing_create_opts()).await.unwrap_err();
 
 		assert!(!dir.exists());
 	}
