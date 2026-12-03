@@ -725,6 +725,9 @@ impl Wallet {
 	/// Estimate fees for a single payment option.
 	///
 	/// Returns a [`FeeEstimate`] for the given [`AvailablePaymentMethod`] and amount.
+	///
+	/// A bitcoin address of another network is refused, as
+	/// [`Self::send_payment`] would refuse to pay it.
 	pub async fn estimate_payment_fee(&self, option: &AvailablePaymentMethod, amount: Amount)
 		-> anyhow::Result<FeeEstimate>
 	{
@@ -734,8 +737,11 @@ impl Wallet {
 			PaymentMethod::LightningAddress(_) => self.estimate_lightning_send_fee(amount).await,
 			PaymentMethod::Lnurl(_) => self.estimate_lightning_send_fee(amount).await,
 			PaymentMethod::Bitcoin(address) => {
-				let addr = address.assume_checked_ref();
-				self.estimate_send_onchain(addr, amount).await
+				let network = self.network().await?;
+				let addr = address.clone()
+					.require_network(network)
+					.with_context(|| format!("bitcoin address is not valid on {}", network))?;
+				self.estimate_send_onchain(&addr, amount).await
 			},
 			PaymentMethod::Ark(_) => self.estimate_arkoor_payment_fee(amount).await,
 			PaymentMethod::OutputScript(_) => bail!("Sending to output scripts is not supported yet"),
@@ -1094,6 +1100,19 @@ mod test {
 		assert_eq!(url("lnurlp://"), None);
 		// A multi-byte character across the scheme boundary is not a match.
 		assert_eq!(url("lnurlp:/€x"), None);
+	}
+
+	/// A mainnet address in a regtest wallet is refused before anything is
+	/// estimated, as paying it would be.
+	#[cfg(feature = "sqlite")]
+	#[tokio::test]
+	async fn estimate_payment_fee_refuses_an_address_of_another_network() {
+		let (wallet, _conn) = Wallet::offline_for_test().await;
+		let address = bitcoin::Address::from_str(ONCHAIN_ADDRESS).unwrap();
+		let option = AvailablePaymentMethod { method: PaymentMethod::Bitcoin(address), errors: vec![] };
+
+		let err = wallet.estimate_payment_fee(&option, Amount::from_sat(10_000)).await.unwrap_err();
+		assert!(format!("{:#}", err).contains("not valid on regtest"), "{:#}", err);
 	}
 
 	/// The upper-cased URI must parse back to an equal URI, which only holds
