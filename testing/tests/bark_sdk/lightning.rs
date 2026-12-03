@@ -1,5 +1,6 @@
+use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bitcoin::Amount;
@@ -7,9 +8,11 @@ use futures::StreamExt;
 use tokio::sync::watch;
 use tokio_stream::Stream;
 
-use ark::lightning::{PaymentHash, Preimage};
+use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
+use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
-use ark_testing::{TestContext, btc, sat, util::{FutureExt, poll_interval, wait_timeout}};
+use ark_testing::{TestContext, btc, sat, util::{FutureExt, action_drive_factor, poll_interval, wait_timeout}};
 use ark_testing::balance::assert_balance_consistent;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 
@@ -748,4 +751,88 @@ async fn daemon_claims_lightning_receive_while_mailbox_is_down() {
 	wait_for_spendable(&wallet, &mut notifications, invoice_amount).ready().await;
 
 	assert_balance_consistent(&wallet, false).await;
+}
+
+fn has_htlc_send_vtxo(req: &protos::RegisterVtxoTransactionsRequest) -> bool {
+	req.vtxos.iter().any(|raw| {
+		let vtxo = Vtxo::<Full>::deserialize(raw).expect("decode vtxo");
+		matches!(vtxo.policy(), VtxoPolicy::ServerHtlcSend(_))
+	})
+}
+
+/// Refuses HTLC vtxo registrations while `refuse` is set, and acknowledges
+/// the next `drop_count` ones without forwarding them.
+#[derive(Clone)]
+struct HtlcRegistrationProxy {
+	refuse: Arc<AtomicBool>,
+	drop_count: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for HtlcRegistrationProxy {
+	async fn register_vtxo_transactions(
+		&self, upstream: &mut ArkClient, req: protos::RegisterVtxoTransactionsRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		if has_htlc_send_vtxo(&req) {
+			if self.refuse.load(Ordering::SeqCst) {
+				return Err(tonic::Status::invalid_argument("proxy: registration refused"));
+			}
+			if self.drop_count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+				return Ok(protos::Empty {});
+			}
+		}
+		Ok(upstream.register_vtxo_transactions(req).await?.into_inner())
+	}
+}
+
+/// A send whose HTLC registration is refused completes once the server accepts
+/// it, and a send whose HTLCs the server never registered is revoked and refunded.
+#[tokio::test]
+async fn pay_survives_failed_htlc_registration() {
+	let ctx = TestContext::new("bark_sdk/pay_survives_failed_htlc_registration").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let refuse = Arc::new(AtomicBool::new(false));
+	let drop_count = Arc::new(AtomicUsize::new(0));
+	let proxy = srv.start_proxy_no_mailbox(HtlcRegistrationProxy {
+		refuse: refuse.clone(),
+		drop_count: drop_count.clone(),
+	}).await;
+
+	let board_amount = btc(2);
+	let wallet = ctx.bark_sdk("bark", &proxy)
+		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.boarded(board_amount)
+		.create().await;
+
+	lightning.sync().await;
+
+	let paid_amount = btc(0.5);
+	let invoice = lightning.external.invoice(Some(paid_amount), "htlc-registration-refused", "pay").await;
+	let invoice = Invoice::from_str(&invoice).expect("parse invoice");
+
+	refuse.store(true, Ordering::SeqCst);
+	wallet.pay_lightning_invoice(invoice.clone(), None, false).await
+		.expect_err("the send must not continue with unregistered HTLCs");
+
+	refuse.store(false, Ordering::SeqCst);
+	let state = wallet.check_lightning_payment(invoice.payment_hash(), true)
+		.wait_millis(30_000).await.expect("check payment");
+	assert!(matches!(state, LightningSendState::Paid(_)), "state: {state:?}");
+
+	let invoice = lightning.external.invoice(Some(btc(0.5)), "htlc-never-registered", "pay").await;
+	let invoice = Invoice::from_str(&invoice).expect("parse invoice");
+
+	drop_count.store(action_drive_factor(), Ordering::SeqCst);
+	wallet.pay_lightning_invoice(invoice.clone(), None, false).await
+		.expect("the refused payment is revoked");
+
+	let state = wallet.check_lightning_payment(invoice.payment_hash(), false).await
+		.expect("check payment");
+	assert_eq!(state, LightningSendState::Unknown);
+
+	let balance = assert_balance_consistent(&wallet, false).await;
+	assert_eq!(balance.spendable, board_amount - paid_amount);
+	assert_eq!(balance.pending_lightning_send, btc(0));
 }
