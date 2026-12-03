@@ -337,6 +337,12 @@ pub(crate) async fn start_lightning_receive(
 		bail!("Cannot create invoice for 0 sats (this would create an explicit 0 sat invoice, not an any-amount invoice)");
 	}
 
+	// The server is asked for whole seconds, and an invoice nobody can pay is
+	// never what was meant.
+	if expiry.is_some_and(|e| e.as_secs() == 0) {
+		bail!("invoice expiry must be at least 1 second");
+	}
+
 	if let Some(destination) = claim_destination.as_ref() {
 		wallet.validate_arkoor_address(destination).await
 			.context("invalid arkoor address")?;
@@ -963,6 +969,20 @@ mod tests {
 
 	fn test_bolt11() -> Bolt11Invoice {
 		Bolt11Invoice::from_str(TEST_INVOICE_STR).expect("valid test invoice")
+	}
+
+	/// A zero or sub-second expiry is refused before the server is asked
+	/// for an invoice; the offline wallet fails any call that reaches it.
+	#[cfg(feature = "sqlite")]
+	#[tokio::test]
+	async fn an_invoice_expiry_under_a_second_is_refused() {
+		let (wallet, _conn) = Wallet::offline_for_test().await;
+		for expiry in [Duration::ZERO, Duration::from_millis(999)] {
+			let err = start_lightning_receive(
+				&wallet, Amount::from_sat(1_000), None, Some(expiry), None, None,
+			).await.unwrap_err();
+			assert!(err.to_string().contains("at least 1 second"), "{:#}", err);
+		}
 	}
 
 	#[test]

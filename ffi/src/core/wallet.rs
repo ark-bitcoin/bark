@@ -921,7 +921,7 @@ impl Wallet {
 			.bolt11_invoice_builder()
 			.amount(amount)
 			.description(description)
-			.expiry(invoice_expiry(expiry_secs)?)
+			.expiry(expiry_secs.map(std::time::Duration::from_secs))
 			.token(token)
 			.build()
 			.await?;
@@ -967,7 +967,7 @@ impl Wallet {
 			.amount(amount)
 			.claim_destination(addr)
 			.description(description)
-			.expiry(invoice_expiry(expiry_secs)?)
+			.expiry(expiry_secs.map(std::time::Duration::from_secs))
 			.token(token)
 			.build()
 			.await?;
@@ -2489,15 +2489,6 @@ fn checked_fee_rate(fee_rate_sat_per_vb: Option<u64>) -> Result<Option<bitcoin::
 		.map_err(Error::from)
 }
 
-/// bark's invoice expiry for an FFI `expiry_secs`. `None` keeps the server's
-/// default. Zero is refused: an invoice nobody can pay is never what was meant.
-fn invoice_expiry(expiry_secs: Option<u64>) -> Result<Option<std::time::Duration>, Error> {
-	match expiry_secs {
-		Some(0) => Err(Error::from("invoice expiry must be at least 1 second")),
-		secs => Ok(secs.map(std::time::Duration::from_secs)),
-	}
-}
-
 /// Absolute expiry `expiry_secs` from now.
 fn mailbox_auth_expiry(expiry_secs: u32) -> Result<jiff::Timestamp, Error> {
 	jiff::Timestamp::now()
@@ -2626,15 +2617,6 @@ mod tests {
 		let vtxo = parse_vtxo(BOARD_VTXO_HEX).unwrap();
 		let id_str = vtxo.id().to_string();
 		assert_eq!(id_str.parse::<VtxoId>().unwrap(), vtxo.id());
-	}
-
-	#[test]
-	fn invoice_expiry_maps_seconds_and_refuses_zero() {
-		assert_eq!(invoice_expiry(None).unwrap(), None);
-		assert_eq!(invoice_expiry(Some(1)).unwrap(), Some(std::time::Duration::from_secs(1)));
-		assert_eq!(invoice_expiry(Some(600)).unwrap(), Some(std::time::Duration::from_secs(600)));
-		let err = invoice_expiry(Some(0)).unwrap_err();
-		assert!(err.message().contains("at least 1 second"), "{}", err.message());
 	}
 
 	#[test]
