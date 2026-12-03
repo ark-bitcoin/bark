@@ -21,6 +21,7 @@ use crate::actions::DriveMode;
 use crate::actions::board::{self as action};
 use crate::actions::board_legacy::{BoardLegacy, Progress, board_action_id};
 use crate::movement::update::MovementUpdate;
+use crate::onchain::checks;
 use crate::persist::models::{PendingBoard, StoredBoard};
 use crate::subsystem::{BoardMovement, Subsystem};
 use crate::vtxo::VtxoStateKind;
@@ -147,9 +148,20 @@ impl<'a> BoardBuilder<'a> {
 
 		let signed_psbt = {
 			let mut onchain = onchain.write().await;
+			let board_spk = addr.script_pubkey();
 			let board_psbt = match amount {
-				BoardAmount::Exact(amount) => onchain.prepare_tx(&[(addr, *amount)], fee_rate).await?,
-				BoardAmount::All => onchain.prepare_drain_tx(addr, fee_rate).await?,
+				BoardAmount::Exact(amount) => {
+					let psbt = onchain.prepare_tx(&[(addr, *amount)], fee_rate).await?;
+					checks::check_pays(&psbt.unsigned_tx, &[(board_spk, *amount)])
+						.context("prepare_tx returned a transaction paying the wrong outputs")?;
+					psbt
+				},
+				BoardAmount::All => {
+					let psbt = onchain.prepare_drain_tx(addr, fee_rate).await?;
+					checks::check_pays_only(&psbt.unsigned_tx, &board_spk)
+						.context("prepare_drain_tx returned a transaction paying the wrong outputs")?;
+					psbt
+				},
 			};
 
 			if board_psbt.inputs.len() > MAX_NB_BOARD_FUNDING_INPUTS {
@@ -159,7 +171,11 @@ impl<'a> BoardBuilder<'a> {
 			}
 
 			// Sign only: a board that fails here must leave the wallet untouched.
-			onchain.sign_psbt(board_psbt).await?
+			let unsigned = board_psbt.unsigned_tx.clone();
+			let signed = onchain.sign_psbt(board_psbt).await?;
+			checks::check_signed(&unsigned, &signed)
+				.context("sign_psbt returned a PSBT that is not ready to broadcast")?;
+			signed
 		};
 
 		wallet.board_psbt(signed_psbt, &funding).await
