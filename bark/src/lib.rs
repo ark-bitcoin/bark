@@ -458,6 +458,7 @@ mod fees;
 mod import;
 mod lightning;
 mod mailbox;
+mod money_badger;
 mod notification;
 mod offboard;
 #[cfg(feature = "socks5-proxy")]

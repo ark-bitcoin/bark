@@ -3211,6 +3211,13 @@ mod tests {
 		let req = parse(OFFER).await.unwrap();
 		assert!(matches!(req.options[0].method, M::Offer { .. }), "{:?}", req.options[0].method);
 
+		// A Money Badger merchant QR becomes an LNURL-pay link. On regtest
+		// the link points at Money Badger's staging endpoint.
+		let picknpay_emv = "00020129530023za.co.electrum.picknpay0122RD2HAK3KTI53EC/confirm520458125303710540115802ZA5916cryptoqrtestscan6002CT63049BE2";
+		let req = parse(picknpay_emv).await.unwrap();
+		assert!(matches!(req.options[0].method, M::Lnurl { .. }), "{:?}", req.options[0].method);
+		assert_eq!(req.message.as_deref(), Some("Pick n Pay"));
+
 		// Checking an Ark address needs the server, so offline it is listed
 		// with an error rather than dropped.
 		let req = parse(ARK).await.unwrap();

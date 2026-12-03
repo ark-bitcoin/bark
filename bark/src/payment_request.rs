@@ -5,8 +5,9 @@
 //! - **Parsing**: [`Wallet::parse_payment_request`] accepts any payment string
 //!   the wallet understands (BIP 321 URIs, `lightning:` URIs, BOLT11
 //!   invoices, BOLT12 offers, lightning addresses, LNURL-pay links, LUD-17
-//!   `lnurlp://` URIs, output scripts, bitcoin addresses, ark addresses) and
-//!   returns structured [`PaymentRequest`] with per-method validation errors.
+//!   `lnurlp://` URIs, output scripts, bitcoin addresses, ark addresses, and
+//!   Money Badger merchant QRs) and returns structured [`PaymentRequest`]
+//!   with per-method validation errors.
 //!
 //! - **Construction**: [`Wallet::bip321_uri`] returns a [`BarkBip321UriBuilder`]
 //!   for creating BIP 321 URIs backed by the wallet's Ark and Lightning
@@ -619,6 +620,17 @@ impl Wallet {
 			return Ok(Self::details_for_bitcoin_address(&address, network).into());
 		}
 
+		// Money Badger merchant QR (South Africa). This comes before the
+		// output script attempt: a ten-digit Scan to Pay code is also
+		// valid hex, and the merchant reading is the useful one.
+		if let Some((lnurl, merchant)) = crate::money_badger::lnurl_for_merchant_qr(network, payment_str) {
+			if let Some(details) = Self::details_for_lnurl(&lnurl) {
+				let mut request = PaymentRequest::from(details);
+				request.message = Some(merchant.to_string());
+				return Ok(request);
+			}
+		}
+
 		// Hex-encoded output script
 		if let Ok(script) = bitcoin::ScriptBuf::from_hex(payment_str) {
 			return Ok(Self::details_for_output_script(&script).into());
@@ -678,8 +690,8 @@ impl Wallet {
 	///
 	/// Accepts any format supported by the wallet: BIP 321 URIs, `lightning:`
 	/// URIs, BOLT11 invoices, BOLT12 offers, lightning addresses, LNURL-pay
-	/// links, LUD-17 `lnurlp://` URIs, hex output scripts, bare bitcoin
-	/// addresses, and ark addresses.
+	/// links, LUD-17 `lnurlp://` URIs, bare bitcoin addresses, ark addresses,
+	/// Money Badger merchant QRs, and hex output scripts.
 	///
 	/// Formats are attempted in this order:
 	/// 1. `lightning:` URI (the payload must be a BOLT11 invoice, a BOLT12
@@ -692,7 +704,8 @@ impl Wallet {
 	/// 7. LUD-17 `lnurlp://` scheme URI
 	/// 8. Ark address
 	/// 9. Bare bitcoin address
-	/// 10. Hex-encoded output script
+	/// 10. Money Badger merchant QR (becomes an LNURL-pay link)
+	/// 11. Hex-encoded output script
 	///
 	/// Returns a [`PaymentRequest`] with one or more [`AvailablePaymentMethod`]
 	/// the caller can present to the user. Returns an error if no valid payment
