@@ -115,22 +115,6 @@ pub(crate) fn parse_vtxo_ids(vtxo_ids: &[String]) -> Result<Vec<VtxoId>, Error> 
 		.collect()
 }
 
-/// Put an onchain address on a BIP 321 URI the way bark's own builder does:
-/// a mainnet address in the URI path, any other in a `tb=` parameter (the
-/// bip321 crate only allows mainnet addresses in the path).
-fn add_onchain_address(
-	uri: &mut bark::payment_request::BarkBip321Uri,
-	address: bitcoin::Address,
-	network: bitcoin::Network,
-) -> Result<(), Error> {
-	if network == bitcoin::Network::Bitcoin {
-		uri.set_address(address.into_unchecked()).context("failed to set onchain address")?;
-	} else {
-		uri.push_tb(address.into_unchecked(), false).context("failed to set onchain address")?;
-	}
-	Ok(())
-}
-
 /// Human-readable one-liner for a VTXO state, for error messages.
 fn describe_state(state: &types::VtxoState) -> String {
 	match state {
@@ -1169,58 +1153,32 @@ impl Wallet {
 		options: types::Bip321UriOptions,
 	) -> Result<types::Bip321Uri, Error> {
 		let network = self.inner.network().await?;
-		// Checked before anything is derived, so a bad address doesn't use
-		// up an Ark address or register an invoice.
 		let onchain = options
 			.onchain_address
 			.as_deref()
 			.map(|a| parse_address(a, network))
 			.transpose()?;
-		let amount = options.amount_sats.map(bitcoin::Amount::from_sat);
-		let lightning = options.lightning && amount.is_some();
 
-		if !options.ark && !lightning && onchain.is_none() {
-			return Err(anyhow::anyhow!(
-				"the URI would have no destination: include ark, or lightning with an amount, \
-				 or pass an onchain address"
-			).into());
-		}
-
-		let mut uri = if options.ark || lightning {
-			// The builder borrows the wallet mutably; `bark::Wallet` is an
-			// `Arc` handle, so a clone is the same wallet.
-			let mut wallet = self.inner.clone();
-			let mut builder = wallet.bip321_uri().ark(options.ark).lightning_bolt11(lightning);
-			if let Some(amount) = amount {
-				builder = builder.amount(amount);
-			}
-			if let Some(label) = options.label {
-				builder = builder.label(label);
-			}
-			if let Some(message) = options.message {
-				builder = builder.message(message);
-			}
-			builder.build().await?
-		} else {
-			// Not through the builder: it debug-asserts that the URI has a
-			// destination before the onchain address is added below.
-			let mut uri = bark::payment_request::BarkBip321Uri::new();
-			if let Some(amount) = amount {
-				uri.set_amount(amount).context("invalid amount")?;
-			}
-			if let Some(label) = options.label {
-				uri.set_label(label);
-			}
-			if let Some(message) = options.message {
-				uri.set_message(message);
-			}
-			uri
-		};
-
+		// The builder borrows the wallet mutably; `bark::Wallet` is an `Arc`
+		// handle, so a clone is the same wallet.
+		let mut wallet = self.inner.clone();
+		let mut builder = wallet.bip321_uri()
+			.ark(options.ark)
+			.lightning_bolt11(options.lightning)
+			.onchain(false);
 		if let Some(address) = onchain {
-			add_onchain_address(&mut uri, address, network)?;
+			builder = builder.onchain_address(address);
 		}
-		uri.validate().context("invalid BIP 321 URI")?;
+		if let Some(amount_sats) = options.amount_sats {
+			builder = builder.amount_sat(amount_sats);
+		}
+		if let Some(label) = options.label {
+			builder = builder.label(label);
+		}
+		if let Some(message) = options.message {
+			builder = builder.message(message);
+		}
+		let uri = builder.build().await?;
 
 		Ok((&uri).into())
 	}
@@ -2783,21 +2741,6 @@ mod tests {
 	const MAINNET_ADDRESS: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 	const REGTEST_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
-	#[test]
-	fn an_onchain_address_goes_where_barks_builder_puts_it() {
-		use bark::payment_request::BarkBip321Uri;
-
-		let mut uri = BarkBip321Uri::new();
-		let address = parse_address(MAINNET_ADDRESS, bitcoin::Network::Bitcoin).unwrap();
-		add_onchain_address(&mut uri, address, bitcoin::Network::Bitcoin).unwrap();
-		assert_eq!(uri.to_string(), format!("bitcoin:{}", MAINNET_ADDRESS));
-
-		let mut uri = BarkBip321Uri::new();
-		let address = parse_address(REGTEST_ADDRESS, bitcoin::Network::Regtest).unwrap();
-		add_onchain_address(&mut uri, address, bitcoin::Network::Regtest).unwrap();
-		assert_eq!(uri.to_string(), format!("bitcoin:?tb={}", REGTEST_ADDRESS));
-	}
-
 	/// A stand-in Esplora that only answers the genesis-block check bark makes
 	/// when opening a wallet. Returns its base URL.
 	#[cfg(feature = "uniffi")]
@@ -3276,7 +3219,7 @@ mod tests {
 			.bip321_uri(options(false, false, Some(0), Some(REGTEST_ADDRESS)))
 			.await
 			.unwrap_err();
-		assert!(err.message().contains("invalid amount"), "{}", err.message());
+		assert!(err.message().contains("amount cannot be zero"), "{}", err.message());
 	}
 
 	#[cfg(feature = "uniffi")]

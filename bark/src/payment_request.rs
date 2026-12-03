@@ -238,6 +238,8 @@ pub struct BarkBip321UriBuilder<'a> {
 	wallet: &'a mut Wallet,
 	// context such as the REST server.
 	onchain_wallet: Option<&'a mut dyn OnchainWalletTrait>,
+	/// Used instead of an address from `onchain_wallet`.
+	onchain_address: Option<bitcoin::Address>,
 
 	amount: Option<Amount>,
 	label: Option<String>,
@@ -253,6 +255,7 @@ impl<'a> BarkBip321UriBuilder<'a> {
 		Self {
 			wallet,
 			onchain_wallet: None,
+			onchain_address: None,
 
 			amount: None,
 			label: None,
@@ -307,6 +310,18 @@ impl<'a> BarkBip321UriBuilder<'a> {
 		self
 	}
 
+	/// Include `address` as the onchain destination, for a caller whose
+	/// onchain wallet is not an [OnchainWalletTrait]. It takes precedence over
+	/// [`onchain_wallet`](Self::onchain_wallet), and it must belong to the
+	/// wallet's network.
+	///
+	/// Setting this will also set the flag to include an onchain address.
+	pub fn onchain_address(mut self, address: bitcoin::Address) -> Self {
+		self.onchain_address = Some(address);
+		self.onchain = true;
+		self
+	}
+
 	/// Include an Ark address destination in the URI.
 	///
 	/// They are enabled by default.
@@ -327,7 +342,25 @@ impl<'a> BarkBip321UriBuilder<'a> {
 	}
 
 	/// Consume the builder, generate addresses/invoices, and return the URI.
+	///
+	/// Fails before deriving an address or registering an invoice when the URI
+	/// would have no destination, or when the onchain address is invalid.
 	pub async fn build(self) -> anyhow::Result<BarkBip321Uri> {
+		let network = self.wallet.network().await?;
+
+		let onchain = self.onchain
+			&& (self.onchain_address.is_some() || self.onchain_wallet.is_some());
+		let bolt11 = self.bolt11 && self.amount.is_some();
+		if !self.ark && !bolt11 && !onchain {
+			bail!("the URI would have no destination: include ark, or lightning with an amount, \
+				or an onchain address");
+		}
+		if let Some(address) = &self.onchain_address {
+			if !address.as_unchecked().is_valid_for_network(network) {
+				bail!("bitcoin address is not valid on {}", network);
+			}
+		}
+
 		let mut uri = BarkBip321Uri::new();
 
 		if let Some(amount) = self.amount {
@@ -343,12 +376,16 @@ impl<'a> BarkBip321UriBuilder<'a> {
 			uri.set_message(message);
 		}
 
-		if self.onchain {
-			if let Some(onchain) = self.onchain_wallet {
-				let address = onchain.address().await
-					.context("failed to get onchain address")?;
+		if onchain {
+			let address = match (self.onchain_address, self.onchain_wallet) {
+				(Some(address), _) => Some(address),
+				(None, Some(onchain)) => Some(onchain.address().await
+					.context("failed to get onchain address")?),
+				(None, None) => None,
+			};
+			if let Some(address) = address {
 				// As per BIP 321, onchain addresses are only supported on mainnet.
-				if self.wallet.network().await? == Network::Bitcoin {
+				if network == Network::Bitcoin {
 					uri.set_address(address.into_unchecked())
 						.context("failed to set address")?;
 				} else {
@@ -375,8 +412,7 @@ impl<'a> BarkBip321UriBuilder<'a> {
 			}
 		}
 
-		let res = uri.validate();
-		debug_assert!(res.is_ok());
+		uri.validate().context("invalid BIP 321 URI")?;
 
 		Ok(uri)
 	}
@@ -1113,6 +1149,28 @@ mod test {
 
 		let err = wallet.estimate_payment_fee(&option, Amount::from_sat(10_000)).await.unwrap_err();
 		assert!(format!("{:#}", err).contains("not valid on regtest"), "{:#}", err);
+	}
+
+	/// A caller's onchain address goes in a `tb=` parameter off mainnet, one
+	/// of another network is refused, and a URI without a destination is an
+	/// error rather than a panic.
+	#[cfg(feature = "sqlite")]
+	#[tokio::test]
+	async fn bip321_uri_takes_an_onchain_address() {
+		const REGTEST_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+		let (mut wallet, _conn) = Wallet::offline_for_test().await;
+		let regtest = bitcoin::Address::from_str(REGTEST_ADDRESS).unwrap().assume_checked();
+		let mainnet = bitcoin::Address::from_str(ONCHAIN_ADDRESS).unwrap().assume_checked();
+
+		let uri = wallet.bip321_uri().disable_all().onchain_address(regtest).build().await.unwrap();
+		assert_eq!(uri.to_string(), format!("bitcoin:?tb={}", REGTEST_ADDRESS));
+
+		let err = wallet.bip321_uri().disable_all().onchain_address(mainnet).build().await.unwrap_err();
+		assert!(err.to_string().contains("not valid on regtest"), "{:#}", err);
+
+		// Lightning without an amount adds nothing.
+		let err = wallet.bip321_uri().disable_all().lightning_bolt11(true).build().await.unwrap_err();
+		assert!(err.to_string().contains("no destination"), "{:#}", err);
 	}
 
 	/// The upper-cased URI must parse back to an equal URI, which only holds
