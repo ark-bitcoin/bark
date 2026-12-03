@@ -2325,13 +2325,21 @@ impl Wallet {
 
 	/// Presign the CPFP children needed to unilaterally (emergency) exit the given VTXOs.
 	///
-	/// Thin wrapper over [Exit::presign_emergency_exit]; see it and [PresignedExits] for the
-	/// broadcast rules and the wallet state this touches.
+	/// Syncs the onchain wallet and the exits first, so the children spend the current funds
+	/// and the plan reflects the current chain state, then calls
+	/// [Exit::presign_emergency_exit]; see it and [PresignedExits] for the broadcast rules and
+	/// the wallet state this touches.
 	pub async fn presign_emergency_exit(
 		&self,
 		vtxos: &[VtxoId],
 		fee_rate: Option<FeeRate>,
 	) -> anyhow::Result<PresignedExits, ExitError> {
+		self.sync_onchain().await.map_err(|e| ExitError::InternalError {
+			error: format!("failed to sync the onchain wallet: {:#}", e),
+		})?;
+		self.sync_exits().await.map_err(|e| ExitError::InternalError {
+			error: format!("failed to sync exits: {:#}", e),
+		})?;
 		self.exit_mgr().presign_emergency_exit(vtxos, self, fee_rate).await
 	}
 

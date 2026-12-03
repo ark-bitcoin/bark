@@ -2024,17 +2024,6 @@ impl Wallet {
 
 		info!("[EXIT] Presigning emergency exit for {} VTXOs...", ids.len());
 
-		// Sign against current funds and exit transaction statuses, like
-		// bark-rest.
-		self.inner
-			.sync_onchain()
-			.await
-			.context("Failed to sync onchain wallet")?;
-		self.inner
-			.sync_exits()
-			.await
-			.context("Failed to sync exits")?;
-
 		let presigned = self
 			.inner
 			.presign_emergency_exit(&ids, fee_rate)
@@ -3366,7 +3355,7 @@ mod tests {
 		let err = w.wallet
 			.presign_emergency_exit(Some(vec![unknown]), Some(2)).await
 			.unwrap_err();
-		assert!(err.message().starts_with("Failed to sync exits"), "{}", err.message());
+		assert!(err.message().contains("failed to sync exits"), "{}", err.message());
 	}
 
 	#[cfg(feature = "uniffi")]
