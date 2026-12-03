@@ -32,9 +32,6 @@ pub struct Wallet {
 	/// NWC as open registered it, or why it is unavailable.
 	#[cfg(feature = "nwc")]
 	nwc: Result<Arc<crate::core::nwc::Nwc>, Arc<str>>,
-	/// Held for the whole of [`Wallet::stop_daemon_wait`], so a call that
-	/// overlaps another waits for that stop to finish. Shared by clones.
-	stop_wait: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Optional arguments for [`Wallet::open`].
@@ -170,7 +167,6 @@ impl Wallet {
 			recovery_status: types::RecoveryStatus::NotRun,
 			#[cfg(feature = "nwc")]
 			nwc: Err(Arc::from("NWC is not set up for this wallet")),
-			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		}
 	}
 
@@ -297,7 +293,6 @@ impl Wallet {
 			recovery_status,
 			#[cfg(feature = "nwc")]
 			nwc,
-			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		})
 	}
 
@@ -364,7 +359,6 @@ impl Wallet {
 	/// callers that need the daemon to stay stopped must not start it during
 	/// teardown.
 	pub async fn stop_daemon_wait(&self) -> Result<(), Error> {
-		let _stop_wait = self.stop_wait.lock().await;
 		#[cfg(feature = "nwc")]
 		if let Ok(nwc) = &self.nwc {
 			nwc.stop_daemon_wait(&self.inner).await.context("Stop daemon failed")?;
