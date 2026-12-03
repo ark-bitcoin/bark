@@ -482,6 +482,7 @@ pub use self::notification::{WalletNotification, NotificationStream};
 pub use self::board::{BoardBuilder, BoardFundingSession};
 pub use self::offboard::OffboardResult;
 pub use self::recovery::{MAX_RECOVERY_ATTEMPTS, RecoveryReport, RecoveryReportEntry, RecoveryStatus};
+pub use self::utils::url_with_default_https_scheme;
 pub use self::vtxo::WalletVtxo;
 
 use std::borrow::Cow;

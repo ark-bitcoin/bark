@@ -88,7 +88,7 @@ pub(crate) fn is_h2_stream_error(e: &anyhow::Error) -> bool {
 /// `ark.signet.2nd.dev`. A scheme-less URL is treated as relative and breaks
 /// the HTTP/gRPC clients downstream, so we prepend `https://` when no scheme
 /// is present.
-pub(crate) fn url_with_default_https_scheme(url: &str) -> String {
+pub fn url_with_default_https_scheme(url: &str) -> String {
 	let trimmed = url.trim();
 	if trimmed.contains("://") {
 		trimmed.to_owned()
