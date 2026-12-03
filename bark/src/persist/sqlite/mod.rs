@@ -15,13 +15,15 @@ mod timestamp;
 
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use anyhow::Context;
-use bitcoin::{Amount, Txid};
+use bitcoin::{Amount, Network, Txid};
+use bitcoin::bip32::Fingerprint;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
 use log::debug;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use ark::{Vtxo, VtxoId};
 use ark::lightning::{PaymentHash, Preimage};
@@ -66,6 +68,49 @@ impl SqliteClient {
 		migrations.do_all_migrations(&mut conn)?;
 
 		Ok( Self { connection_string: path })
+	}
+
+	/// The network and seed fingerprint of the wallet in the database at
+	/// `db_file`, or `None` when it holds no initialized wallet.
+	///
+	/// Reads without side effects: the file is opened read-only and no
+	/// migration runs. A database without wallet properties, as a crash
+	/// during wallet creation leaves it, is `None`. A file that cannot be
+	/// opened or read as a bark database is an error, so a corrupt wallet is
+	/// never mistaken for an absent one.
+	pub fn read_wallet_identity(
+		db_file: impl AsRef<Path>,
+	) -> anyhow::Result<Option<(Network, Fingerprint)>> {
+		let path = db_file.as_ref();
+		let conn = rusqlite::Connection::open_with_flags(
+			path,
+			OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+		).with_context(|| format!("failed to open {} read-only", path.display()))?;
+
+		// Wallet creation writes the schema before the properties row.
+		let has_table: i64 = conn.query_row(
+			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'bark_properties'",
+			[],
+			|row| row.get(0),
+		).context("failed to inspect database schema")?;
+		if has_table == 0 {
+			return Ok(None);
+		}
+
+		let row = conn.query_row(
+			"SELECT network, fingerprint FROM bark_properties LIMIT 1",
+			[],
+			|row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+		).optional().context("failed to read wallet properties")?;
+		let Some((network, fingerprint)) = row else {
+			return Ok(None);
+		};
+
+		let network = Network::from_str(&network)
+			.with_context(|| format!("wallet properties hold an unknown network {:?}", network))?;
+		let fingerprint = Fingerprint::from_str(&fingerprint)
+			.with_context(|| format!("wallet properties hold an invalid fingerprint {:?}", fingerprint))?;
+		Ok(Some((network, fingerprint)))
 	}
 
 	fn connect(&self) -> anyhow::Result<Connection> {
@@ -533,6 +578,54 @@ mod test {
 	use crate::persist::test_suite::bark_persister_tests;
 
 	use super::*;
+
+	fn tmp_db(name: &str) -> PathBuf {
+		let path = std::env::temp_dir().join(format!(
+			"bark-read-wallet-identity-{}-{}.sqlite", name, std::process::id(),
+		));
+		let _ = std::fs::remove_file(&path);
+		path
+	}
+
+	#[tokio::test]
+	async fn read_wallet_identity_reads_an_initialized_wallet() {
+		let path = tmp_db("init");
+		let db = SqliteClient::open(&path).unwrap();
+		assert_eq!(SqliteClient::read_wallet_identity(&path).unwrap(), None, "a wallet before init");
+
+		let fingerprint = Fingerprint::from_str("deadbeef").unwrap();
+		db.init_wallet(&WalletProperties {
+			network: Network::Signet,
+			fingerprint,
+			server_pubkey: None,
+			server_mailbox_pubkey: None,
+		}).await.unwrap();
+		let identity = SqliteClient::read_wallet_identity(&path).unwrap();
+		assert_eq!(identity, Some((Network::Signet, fingerprint)));
+		std::fs::remove_file(&path).unwrap();
+	}
+
+	/// Neither a database of something else nor a corrupt file is migrated,
+	/// and only the corrupt file is an error.
+	#[test]
+	fn read_wallet_identity_changes_nothing() {
+		let path = tmp_db("unrelated");
+		rusqlite::Connection::open(&path).unwrap()
+			.execute_batch("CREATE TABLE unrelated (x INTEGER);").unwrap();
+		let before = std::fs::read(&path).unwrap();
+		assert_eq!(SqliteClient::read_wallet_identity(&path).unwrap(), None);
+		assert_eq!(std::fs::read(&path).unwrap(), before, "reading changed the database");
+		std::fs::remove_file(&path).unwrap();
+
+		let path = tmp_db("corrupt");
+		std::fs::write(&path, b"this is not a sqlite file").unwrap();
+		assert!(SqliteClient::read_wallet_identity(&path).is_err());
+		std::fs::remove_file(&path).unwrap();
+
+		let path = tmp_db("missing");
+		assert!(SqliteClient::read_wallet_identity(&path).is_err());
+		assert!(!path.exists(), "reading created the database");
+	}
 
 	#[tokio::test]
 	async fn test_add_and_retrieve_vtxos() {
