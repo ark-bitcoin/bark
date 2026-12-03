@@ -539,6 +539,9 @@ impl Wallet {
 	///
 	/// The server created the vtxo of one of our boards, so we drive the
 	/// board to completion. Sync does the same for a missed notification.
+	///
+	/// Without a board in progress, the board was registered by a wallet on
+	/// the same seed, so we recover the vtxo from the server.
 	async fn handle_board_vtxo_created(
 		&self,
 		msg: protos::mailbox_server::BoardVtxoCreatedMessage,
@@ -548,7 +551,9 @@ impl Wallet {
 		let board = self.boards_in_progress().await?.into_iter()
 			.find(|b| b.vtxo_id == vtxo_id);
 		let Some(board) = board else {
-			debug!("Board vtxo created notification for {} without a board in progress", vtxo_id);
+			let report = self.recover_vtxos([vtxo_id], None).await
+				.context("failed to recover the board vtxo")?;
+			debug!("Recovered board vtxo {} without a board in progress: {:?}", vtxo_id, report);
 			return Ok(());
 		};
 		self.drive_action::<Board>(&board.id(), DriveMode::UntilParkOrDone).await
