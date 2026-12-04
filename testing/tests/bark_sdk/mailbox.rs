@@ -273,7 +273,7 @@ async fn wake_daemon_resumes_mailbox_delivery() {
 	// daemon's startup sync and its mailbox subscription can deliver a payment.
 	let sync_interval = Duration::from_secs(24 * 60 * 60);
 	let receiver = ctx.bark_sdk("receiver", &proxy.url)
-		.cfg(move |cfg| cfg.daemon_sync_interval_secs = sync_interval.as_secs())
+		.cfg(move |cfg| cfg.daemon.sync_interval_secs = sync_interval.as_secs())
 		.create().await;
 
 	let wait_for_spendable = |expected, timeout| {

@@ -144,7 +144,7 @@ pub async fn wait_for_rounds_complete(ctx: &TestContext, barkd: &Barkd) {
 }
 
 /// Drive exits to Claimable with explicit `exit_progress()` calls, for
-/// daemons running with `daemon_manual_sync = true` where the background
+/// daemons running with `daemon.manual_sync = true` where the background
 /// `run_exits()` loop is disabled. Use [wait_for_exits_claimable] instead
 /// when the daemon should do the work itself.
 pub async fn progress_exits_until_claimable(ctx: &TestContext, barkd: &Barkd) {

@@ -232,7 +232,7 @@ async fn import_vtxo_partial_barkd() {
 		.mnemonic(recipient.mnemonic().await)
 		.cfg(|c| {
 			c.vtxo_key_gap_limit = 50;
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.create().await;
 	recovered.onchain_sync().await;

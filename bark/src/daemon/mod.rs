@@ -171,7 +171,7 @@ struct DaemonProcess {
 	/// upgrade `wallet` just to know how long to sleep.
 	sync_interval: Duration,
 
-	/// Cached [crate::Config::daemon_manual_sync].
+	/// Cached [crate::DaemonConfig::manual_sync].
 	manual_sync: bool,
 
 	/// The chain tip watcher shared by the sync and refresh processes,
@@ -187,8 +187,8 @@ impl DaemonProcess {
 		DaemonProcess {
 			connected: AtomicBool::new(false),
 			shutdown,
-			sync_interval: Duration::from_secs(wallet.config().daemon_sync_interval_secs),
-			manual_sync: wallet.config().daemon_manual_sync,
+			sync_interval: Duration::from_secs(wallet.config().daemon.sync_interval_secs),
+			manual_sync: wallet.config().daemon.manual_sync,
 			wallet: Arc::downgrade(&wallet.inner),
 			tip_watcher: tokio::sync::Mutex::new(None),
 		}

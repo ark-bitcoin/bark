@@ -267,7 +267,7 @@ async fn external_receive_created_before_upgrade() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 	lightning.sync().await;
 
@@ -314,7 +314,7 @@ async fn external_receive_accepted_before_upgrade() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 	lightning.sync().await;
 
@@ -362,7 +362,7 @@ async fn intra_ark_created_before_upgrade() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let receiver = ctx.bark_sdk("receiver", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 	let sender = ctx.bark_sdk("sender", &proxy).legacy_boards().boarded(btc(2)).create().await;
 
@@ -411,7 +411,7 @@ async fn intra_ark_accepted_before_upgrade() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let receiver = ctx.bark_sdk("receiver", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 	let sender = ctx.bark_sdk("sender", &proxy).legacy_boards().boarded(btc(2)).create().await;
 
@@ -464,7 +464,7 @@ async fn fresh_payments_after_upgrade() {
 
 	let board_amount = btc(2);
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.legacy_boards()
 		.boarded(board_amount)
 		.create().await;

@@ -37,7 +37,7 @@ async fn sync_until(
 /// every state transition in the test is driven by the test itself.
 async fn boarded_wallet(ctx: &TestContext, srv: &Captaind) -> bark::Wallet {
 	ctx.bark_sdk("bark", srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(AMOUNT)
 		.create().await
 }

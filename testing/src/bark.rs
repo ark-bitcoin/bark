@@ -42,6 +42,18 @@ use crate::util::{BarkVersion, resolve_path};
 const COMMAND_LOG_FILE: &str = "commands.log";
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Render a bark config file that bark versions from before and after the
+/// move of the daemon settings into the `[daemon]` table read alike: the
+/// daemon settings go both in the table and under their former top-level keys.
+pub fn config_toml(config: &Config) -> String {
+	let mut value = toml::Value::try_from(config).expect("bark config serializes");
+	let table = value.as_table_mut().expect("bark config is a table");
+	let interval = i64::try_from(config.daemon.sync_interval_secs).expect("sync interval fits i64");
+	table.insert("daemon_sync_interval_secs".into(), interval.into());
+	table.insert("daemon_manual_sync".into(), config.daemon.manual_sync.into());
+	toml::to_string_pretty(&value).expect("bark config renders")
+}
+
 #[derive(Debug)]
 pub struct Bark {
 	name: String,
@@ -178,7 +190,7 @@ impl Bark {
 			.with_context(|| format!("error creating bark datadir at {}", datadir.display()))?;
 
 		let config_path = datadir.join("config.toml");
-		fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).await
+		fs::write(&config_path, config_toml(&config)).await
 			.with_context(|| format!("error writing bark config file to {}", config_path.display()))?;
 
 		let exec = exec.unwrap_or_else(Self::bark_exec);
@@ -250,7 +262,7 @@ impl Bark {
 	pub async fn set_server_address(&mut self, address: impl Into<String>) {
 		self.config.server_address = address.into();
 		let config_path = self.datadir.join("config.toml");
-		fs::write(&config_path, toml::to_string_pretty(&self.config).unwrap()).await
+		fs::write(&config_path, config_toml(&self.config)).await
 			.expect("error writing bark config file");
 	}
 
@@ -513,7 +525,7 @@ impl Bark {
 		config.server_address = srv.ark_url();
 
 		// Write the config
-		let config_str = toml::to_string_pretty(&config).expect("Failed to serialize toml file");
+		let config_str = config_toml(&config);
 		fs::remove_file(&config_path).await.expect("Failed to delete config.toml");
 
 		let mut file = fs::File::create(&config_path).await.expect("Failed to create config.toml");

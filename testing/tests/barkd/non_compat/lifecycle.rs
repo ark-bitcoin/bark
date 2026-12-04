@@ -138,7 +138,7 @@ async fn wallet_create_after_delete_needs_no_restart() {
 	// The daemon writes to the wallet db once per interval. A short one makes
 	// a task that outlives the delete write into the wiped datadir.
 	let barkd = ctx.barkd("barkd1", &srv)
-		.cfg(|cfg| cfg.daemon_sync_interval_secs = 1)
+		.cfg(|cfg| cfg.daemon.sync_interval_secs = 1)
 		.create().await;
 
 	let datadir = barkd.datadir();

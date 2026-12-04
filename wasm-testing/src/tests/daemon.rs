@@ -59,7 +59,7 @@ async fn test_daemon_processes_incoming_arkoor() {
 	// Short sync interval so daemon retries are prompt if the first
 	// server connection attempt races the test setup.
 	let mut receiver_config = test_config();
-	receiver_config.daemon_sync_interval_secs = 2;
+	receiver_config.daemon.sync_interval_secs = 2;
 
 	// WasmWallet stops the daemon on drop, so its background tasks
 	// don't hold IndexedDB borrows that interfere with other tests

@@ -164,13 +164,13 @@ impl Config {
 			ret.round_tx_required_confirmations = block_delta(confs, "round_tx_required_confirmations")?;
 		}
 		if let Some(secs) = self.daemon_sync_interval_secs {
-			ret.daemon_sync_interval_secs = secs;
+			ret.daemon.sync_interval_secs = secs;
 		}
 		if let Some(confs) = self.offboard_required_confirmations {
 			ret.offboard_required_confirmations = block_delta(confs, "offboard_required_confirmations")?;
 		}
 		if let Some(manual) = self.daemon_manual_sync {
-			ret.daemon_manual_sync = manual;
+			ret.daemon.manual_sync = manual;
 		}
 		if let Some(retries) = self.lightning_receive_claim_retries {
 			ret.lightning_receive_claim_retries = retries;

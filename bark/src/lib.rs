@@ -474,7 +474,7 @@ pub use self::payment_request::{
 	AvailablePaymentMethod, PaymentInitOutput, PaymentMethodParsingError, PaymentRequest,
 };
 pub use self::config::{
-	BarkNetwork, Config, DEFAULT_VTXO_KEY_GAP_LIMIT, MAX_VTXO_KEY_GAP_LIMIT,
+	BarkNetwork, Config, DaemonConfig, DEFAULT_VTXO_KEY_GAP_LIMIT, MAX_VTXO_KEY_GAP_LIMIT,
 };
 pub use self::daemon::{tip_watcher, DaemonHandle};
 pub use self::fees::FeeEstimate;
@@ -2794,7 +2794,7 @@ impl Wallet {
 	/// A connection can die without the daemon noticing for over a minute,
 	/// for example when a mobile app is suspended in the background. Call
 	/// this when the app returns to the foreground: the new daemon
-	/// reconnects and, unless [crate::Config::daemon_manual_sync] is set, syncs
+	/// reconnects and, unless [crate::DaemonConfig::manual_sync] is set, syncs
 	/// right away instead of waiting on the stale connection. While the
 	/// server is unreachable it keeps trying to reconnect and does not use
 	/// the stale connection.

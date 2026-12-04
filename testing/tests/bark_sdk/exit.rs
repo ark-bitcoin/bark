@@ -90,7 +90,7 @@ async fn watchman_sweeps_funding_tx_during_exit() {
 	ctx.bitcoind().fund_addr(wm.wait_wallet_address().await, sat(1_000_000)).await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.boarded(sat(400_000))
 		.create().await;
@@ -212,12 +212,12 @@ async fn watchman_sweeps_vtxo_chain_during_exit() {
 
 	// the receiver needs a vtxo with a chain under it, so the sender sends it an arkoor.
 	let sender = ctx.bark_sdk("bark1", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.boarded(sat(400_000))
 		.create().await;
 	let receiver = ctx.bark_sdk("bark2", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 	let address = receiver.new_address().await.expect("new address");
@@ -346,7 +346,7 @@ async fn finished_exit_does_not_change_on_sync() {
 	let srv = ctx.captaind("server").create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(400_000))
 		.create().await;
 	let receiver = ctx.bark_sdk("bark2", &srv).create().await;

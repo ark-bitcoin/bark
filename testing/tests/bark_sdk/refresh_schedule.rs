@@ -68,7 +68,7 @@ async fn a_received_vtxo_is_refreshed_without_the_wallet() {
 		cfg.round_interval = Duration::from_secs(3600);
 	}).funded(btc(10)).create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -119,7 +119,7 @@ async fn spending_an_input_reschedules_the_rest() {
 	}).funded(btc(10)).create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
 		.cfg(|c| {
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 			// The boards confirm a few blocks apart; keep them in one participation.
 			c.vtxo_refresh_participation_delta = BlockDelta::new(100);
 		})
@@ -160,7 +160,7 @@ async fn a_manual_refresh_takes_the_due_vtxos_along() {
 		cfg.round_interval = Duration::from_secs(3600);
 	}).funded(btc(10)).create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.boarded(sat(300_000))
 		.create().await;
@@ -204,7 +204,7 @@ async fn maintenance_self_signs_before_the_schedule_and_then_leaves_it_to_the_se
 		cfg.round_interval = Duration::from_secs(3600);
 	}).funded(btc(10)).create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 	let [old] = wallet.spendable_vtxos().await.expect("list vtxos")
@@ -260,7 +260,7 @@ async fn a_scheduled_request_only_moves_a_refresh_earlier() {
 		cfg.round_interval = Duration::from_secs(3600);
 	}).funded(btc(10)).create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 	let [vtxo] = wallet.spendable_vtxos().await.expect("list vtxos")

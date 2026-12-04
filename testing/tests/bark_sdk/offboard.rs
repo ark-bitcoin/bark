@@ -195,7 +195,7 @@ async fn offboard_rejects_unsigned_finish_response() {
 	let wallet = ctx.bark_sdk("bark", &proxy)
 		.cfg(|c| {
 			c.offboard_required_confirmations = BlockDelta::new(1);
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.boarded(sat(800_000))
 		.create().await;
@@ -242,7 +242,7 @@ async fn offboard_recovers_expired_session_by_repreparing() {
 	let wallet = ctx.bark_sdk("bark", &proxy)
 		.cfg(|c| {
 			c.offboard_required_confirmations = BlockDelta::new(1);
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.boarded(sat(800_000))
 		.create().await;
@@ -316,7 +316,7 @@ async fn offboard_rebroadcasts_evicted_tx_within_grace_period() {
 			c.bitcoind_user = Some(constants::bitcoind::BITCOINRPC_TEST_USER.into());
 			c.bitcoind_pass = Some(String::from(constants::bitcoind::BITCOINRPC_TEST_PASSWORD).into());
 			c.offboard_required_confirmations = BlockDelta::new(1);
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.boarded(sat(800_000))
 		.create().await;
@@ -376,7 +376,7 @@ async fn offboard_reports_lost_tx_after_grace_period() {
 			c.offboard_required_confirmations = BlockDelta::new(1);
 			// Any tx missing from chain and mempool is immediately lost.
 			c.offboard_lost_tx_grace_period_secs = 0;
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.boarded(sat(800_000))
 		.create().await;
@@ -429,7 +429,7 @@ async fn offboard_recovers_lost_finish_by_adopting_chain_tx() {
 	let wallet = ctx.bark_sdk("bark", &proxy)
 		.cfg(|c| {
 			c.offboard_required_confirmations = BlockDelta::new(1);
-			c.daemon_manual_sync = true;
+			c.daemon.manual_sync = true;
 		})
 		.boarded(sat(800_000))
 		.create().await;
@@ -477,7 +477,7 @@ async fn offboard_cancels_when_fees_change_after_lost_session() {
 
 	// Manual sync only, so the test controls each recovery step.
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 
@@ -575,7 +575,7 @@ async fn send_onchain_skips_expired_vtxos() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	// Manual sync keeps the daemon from refreshing the expiring VTXO.
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.boarded(sat(500_000))
 		.create().await;
