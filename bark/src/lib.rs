@@ -474,7 +474,8 @@ pub use self::payment_request::{
 	AvailablePaymentMethod, PaymentInitOutput, PaymentMethodParsingError, PaymentRequest,
 };
 pub use self::config::{
-	BarkNetwork, Config, DaemonConfig, DEFAULT_VTXO_KEY_GAP_LIMIT, MAX_VTXO_KEY_GAP_LIMIT,
+	AutoRefreshStrategy, BarkNetwork, Config, DaemonConfig, DEFAULT_VTXO_KEY_GAP_LIMIT,
+	MAX_VTXO_KEY_GAP_LIMIT,
 };
 pub use self::daemon::{tip_watcher, DaemonHandle};
 pub use self::fees::FeeEstimate;

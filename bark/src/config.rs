@@ -53,6 +53,44 @@ impl fmt::Debug for BarkNetwork {
 	}
 }
 
+/// How the wallet refreshes the VTXOs that must be refreshed: the daemon on
+/// each round, and [Wallet::maintenance](crate::Wallet::maintenance) and
+/// [Wallet::maintenance_refresh](crate::Wallet::maintenance_refresh) when
+/// called.
+///
+/// Every strategy keeps a delegated refresh scheduled before each VTXO's
+/// expiry (see [crate::refresh]), so an offline wallet still gets its VTXOs
+/// refreshed. The strategy only picks what happens once a VTXO enters the
+/// must-refresh window, [Config::vtxo_refresh_expiry_threshold] blocks
+/// before its expiry.
+///
+/// Explicit refreshes, such as [Wallet::refresh_vtxos](crate::Wallet::refresh_vtxos),
+/// ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoRefreshStrategy {
+	/// Submit a delegated refresh for the next round. The server signs the
+	/// refresh on the wallet's behalf, so the wallet need not stay online
+	/// during the round.
+	Delegated,
+	/// Join the next round and sign the refresh. The wallet trusts no one,
+	/// but must stay online until the round ends.
+	SelfSigned,
+	/// Refresh nothing early. The scheduled delegated refresh runs at its
+	/// height.
+	Disabled,
+}
+
+impl fmt::Display for AutoRefreshStrategy {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Delegated => f.write_str("delegated"),
+			Self::SelfSigned => f.write_str("self-signed"),
+			Self::Disabled => f.write_str("disabled"),
+		}
+	}
+}
+
 /// Consecutive unused seed-derived VTXO key indices we tolerate before
 /// concluding a VTXO isn't ours.
 ///
@@ -248,9 +286,10 @@ pub struct Config {
 	/// Default value: 216 (36h) for mainnet, 36 for testnets
 	pub vtxo_refresh_expiry_threshold: BlockDelta,
 
-	/// The head start an online wallet gets to refresh a VTXO itself, without
-	/// trusting the server, before the server runs its scheduled delegated
-	/// refresh.
+	/// The head start an online wallet gets to refresh a VTXO as
+	/// [Config::auto_refresh_strategy] says, before the server runs its
+	/// scheduled delegated refresh. With the self-signed strategy, the wallet
+	/// refreshes it without trusting the server.
 	///
 	/// The must-refresh window opens `vtxo_refresh_expiry_threshold` blocks
 	/// before expiry, and the scheduled refresh runs this many blocks into it.
@@ -275,6 +314,13 @@ pub struct Config {
 	///
 	/// Default value: 24 (4h) for mainnet, 12 for testnets
 	pub vtxo_refresh_schedule_grace: BlockDelta,
+
+	/// How the daemon and maintenance refresh the VTXOs that must be
+	/// refreshed: `delegated`, `self-signed` or `disabled`. See
+	/// [AutoRefreshStrategy].
+	///
+	/// Default value: `self-signed`
+	pub auto_refresh_strategy: AutoRefreshStrategy,
 
 	/// An upper limit of the number of blocks we expect to need to
 	/// safely exit the vtxos.
@@ -388,6 +434,7 @@ impl Config {
 			vtxo_refresh_schedule_margin: BlockDelta::new(72),
 			vtxo_refresh_participation_delta: BlockDelta::new(144),
 			vtxo_refresh_schedule_grace: BlockDelta::new(24),
+			auto_refresh_strategy: AutoRefreshStrategy::SelfSigned,
 			vtxo_exit_margin: BlockDelta::new(12),
 			board_lifetime: BlockDelta::new(72 * 6),
 			htlc_recv_claim_delta: BlockDelta::new(18),
@@ -601,6 +648,33 @@ mod test {
 		cfg.check_refresh_schedule().expect_err("a margin below the minimum");
 		cfg.vtxo_refresh_schedule_margin = BlockDelta::new(216);
 		cfg.check_refresh_schedule().expect_err("a margin as wide as the threshold");
+	}
+
+	#[test]
+	fn auto_refresh_strategy_loads_from_the_config_file() {
+		let config = Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+		").expect("a config without the strategy should load");
+		assert_eq!(config.auto_refresh_strategy, AutoRefreshStrategy::SelfSigned,
+			"a missing strategy should fall back to the default");
+
+		for (value, strategy) in [
+			("delegated", AutoRefreshStrategy::Delegated),
+			("self-signed", AutoRefreshStrategy::SelfSigned),
+			("disabled", AutoRefreshStrategy::Disabled),
+		] {
+			let config = Config::load_str(Network::Regtest, &format!("\
+				server_address = \"http://127.0.0.1:3535\"\n\
+				auto_refresh_strategy = \"{value}\"\n\
+			")).unwrap_or_else(|e| panic!("{value}: {e:#}"));
+			assert_eq!(config.auto_refresh_strategy, strategy);
+			assert_eq!(strategy.to_string(), value);
+		}
+
+		Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			auto_refresh_strategy = \"sometimes\"\n\
+		").expect_err("an unknown strategy should be refused");
 	}
 
 	/// Loads `contents` with `env` as the only environment variables.
