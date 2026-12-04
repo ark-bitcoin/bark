@@ -19,6 +19,7 @@ fn do_test(data: &[u8]) {
 
 	if let Ok(auth) = result {
 		let serialized = auth.serialize();
+		bark_fuzz::oracle_canonical(data, &serialized);
 
 		let auth2: MailboxAuthorization =
 			MailboxAuthorization::deserialize(&mut serialized.as_slice())

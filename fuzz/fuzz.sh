@@ -193,6 +193,41 @@ summarize_contained() {
     echo "=== End contained-panic summary: $target ==="
 }
 
+# Report stored reproducers whose panic location was not reached during the
+# replay pass.
+#
+# A reproducer is the raw fuzzer payload, not the bytes the target finally built
+# from it, so it only reproduces as long as everything between the two is
+# unchanged: the fixture it splices into, and splice()'s own payload layout.
+# Change either and the saved bytes quietly decode to something else. The sink
+# is create_new (first-writer-wins), so the file is never refreshed and the
+# location it was captured for simply stops appearing — the report goes back to
+# "Contained panics: none" and a finding we already had disappears with no
+# signal. Compare what is stored against what the replay actually hit and name
+# the difference.
+stale_contained() {
+    local target="$1" cfile="$2" dir="$3"
+    [ -d "$dir" ] || return 0
+
+    # Sanitize observed locations the same way the harness names the files
+    # (fuzz/src/lib.rs), so the two sets are directly comparable.
+    local observed
+    observed=$(grep -E '^CONTAINED'$'\t' "$cfile" 2>/dev/null \
+        | grep -oE '[A-Za-z0-9_./-]+\.rs:[0-9]+:[0-9]+' \
+        | sed 's/[^A-Za-z0-9._-]/_/g' | sort -u) || observed=""
+
+    local f name stale=0
+    for f in "$dir"/*; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        if ! printf '%s\n' "$observed" | grep -qxF "$name"; then
+            echo "CONTAINED-STALE $target $name"
+            stale=$((stale + 1))
+        fi
+    done
+    echo "CONTAINED-STALE-SUMMARY target=$target stale=$stale"
+}
+
 run_fuzzing() {
     # Enable command tracing if verbose
     if [ "$VERBOSE" = "1" ]; then
@@ -218,10 +253,29 @@ run_fuzzing() {
     echo "cargo $(cargo --version)"
     echo "rustc $(rustc --version)"
 
-    # Ensure cargo-hfuzz is installed (nix provides honggfuzz but not the cargo subcommand)
-    if ! cargo hfuzz version &>/dev/null; then
-        echo "Installing cargo-hfuzz..."
-        cargo install --force honggfuzz --no-default-features
+    # Ensure cargo-hfuzz is installed (nix provides honggfuzz but not the cargo
+    # subcommand, so it lives in ~/.cargo/bin — cargo finds it there via
+    # $CARGO_HOME/bin even though that dir is not on the devShell PATH).
+    #
+    # honggfuzz REQUIRES the cargo-hfuzz executable and the honggfuzz library
+    # dependency to be the exact same version, so pin the install to whatever
+    # Cargo.lock resolved rather than installing latest. An unversioned
+    # `cargo install honggfuzz` grabs the newest release and every target then
+    # fails to build with "version ... do not match".
+    hfuzz_locked_version() {
+        awk '/^name = "honggfuzz"$/ { getline; gsub(/[",]/, "", $3); print $3; exit }' \
+            "$FUZZ_DIR/Cargo.lock" 2>/dev/null
+    }
+    want_hfuzz=$(hfuzz_locked_version)
+    if [ -z "$want_hfuzz" ]; then
+        echo "ERROR: could not read the honggfuzz version from $FUZZ_DIR/Cargo.lock" >&2
+        exit 1
+    fi
+    have_hfuzz=$(cargo hfuzz version 2>/dev/null \
+        | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1) || have_hfuzz=""
+    if [ "$have_hfuzz" != "$want_hfuzz" ]; then
+        echo "Installing cargo-hfuzz $want_hfuzz (have: ${have_hfuzz:-none})..."
+        cargo install --force honggfuzz --version "$want_hfuzz" --no-default-features
     fi
 
     # Get all fuzz targets from src/bin/
@@ -263,34 +317,37 @@ run_fuzzing() {
                 HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -M"
             fi
 
-            # Determine input corpus path
+            # Determine input corpus path. honggfuzz grows its -f dir, so this is
+            # where new units land. cargo-hfuzz passes its own -f for the workspace
+            # first; the one in HFUZZ_RUN_ARGS comes later and wins.
             if [ -n "$USE_CORPUS" ]; then
                 corpus_dir="$USE_CORPUS/fuzz_corpora/$target/input"
-                if [ -d "$corpus_dir" ]; then
-                    HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -f $corpus_dir"
-                    echo "Using corpus from: $corpus_dir"
-                else
-                    echo "Warning: No corpus found for target '$target' at $corpus_dir" >&2
-                fi
-            elif [ -d "$FUZZ_DIR/hfuzz_input/$target" ]; then
-                # Seed honggfuzz's gitignored workspace corpus from the tracked,
-                # read-only seed dir. Do NOT point honggfuzz (-f) at hfuzz_input:
-                # it owns its -f dir and a `--minimize` (-M) pass rewrites it to
-                # hash-named units, deleting the committed seeds.
-                ws_input="$FUZZ_DIR/hfuzz_workspace/$target/input"
-                mkdir -p "$ws_input"
-                cp -n "$FUZZ_DIR/hfuzz_input/$target/input/"* "$ws_input/" 2>/dev/null || true
+                # Create it rather than skip -f: without it the target would fall
+                # back to the workspace and grow its corpus outside the repo.
+                mkdir -p "$corpus_dir"
+                HFUZZ_RUN_ARGS="$HFUZZ_RUN_ARGS -f $corpus_dir"
+                echo "Using corpus from: $corpus_dir"
+            else
+                corpus_dir="$FUZZ_DIR/hfuzz_workspace/$target/input"
+            fi
+
+            # Seed the corpus from the tracked, read-only seed dir. Do NOT point
+            # honggfuzz (-f) at hfuzz_input: it owns its -f dir and a `--minimize`
+            # (-M) pass rewrites it to hash-named units, deleting the committed
+            # seeds.
+            if [ -d "$FUZZ_DIR/hfuzz_input/$target" ]; then
+                mkdir -p "$corpus_dir"
+                cp -n "$FUZZ_DIR/hfuzz_input/$target/input/"* "$corpus_dir/" 2>/dev/null || true
             fi
 
             # Replay also re-executes the saved contained-panic reproducers, so
             # value-dependent panics that never entered the coverage corpus are
             # surfaced (and summarized) too.
-            if [ "$REPLAY" = "1" ] && [ -z "$USE_CORPUS" ]; then
+            if [ "$REPLAY" = "1" ]; then
                 saved_dir="$FUZZ_DIR/hfuzz_workspace/$target/contained"
                 if [ -d "$saved_dir" ]; then
-                    ws_input="$FUZZ_DIR/hfuzz_workspace/$target/input"
-                    mkdir -p "$ws_input"
-                    cp -n "$saved_dir"/* "$ws_input/" 2>/dev/null || true
+                    mkdir -p "$corpus_dir"
+                    cp -n "$saved_dir"/* "$corpus_dir/" 2>/dev/null || true
                 fi
             fi
 
@@ -337,6 +394,8 @@ run_fuzzing() {
                 set -e
                 unset HFUZZ_CONTAINED_FILE
                 summarize_contained "$target" "$contained_file"
+                stale_contained "$target" "$contained_file" \
+                    "$FUZZ_DIR/hfuzz_workspace/$target/contained"
                 rm -f "$contained_file"
             else
                 set +e

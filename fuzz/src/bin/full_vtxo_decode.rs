@@ -41,6 +41,11 @@ fn test_server(data: &[u8]) {
 
 	if let Ok(vtxo) = result {
 		let serialized = vtxo.serialize();
+		// An older encoding version decodes too, and encodes again as the
+		// current version: only an input in the current version must come back.
+		if data.get(..2) == serialized.get(..2) {
+			bark_fuzz::oracle_canonical(data, &serialized);
+		}
 
 		let vtxo2 = Vtxo::<Full, ServerVtxoPolicy>::deserialize(&mut serialized.as_slice())
 			.oracle("re-serialization should succeed");
@@ -58,6 +63,11 @@ fn test_user(data: &[u8]) {
 
 	if let Ok(vtxo) = result {
 		let serialized = vtxo.serialize();
+		// An older encoding version decodes too, and encodes again as the
+		// current version: only an input in the current version must come back.
+		if data.get(..2) == serialized.get(..2) {
+			bark_fuzz::oracle_canonical(data, &serialized);
+		}
 
 		let vtxo2 = Vtxo::<Full, VtxoPolicy>::deserialize(&mut serialized.as_slice())
 			.oracle("re-serialization should succeed");

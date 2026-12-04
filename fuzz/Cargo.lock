@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ark-lib"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "bark-bitcoin-ext",
@@ -56,7 +56,7 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
 name = "bark-bitcoin-ext"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "bitcoin",
  "lazy_static",
@@ -252,9 +252,9 @@ checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
 name = "honggfuzz"
-version = "0.5.58"
+version = "0.5.62"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e8319f3cc8fe416e7aa1ab95dcc04fd49f35397a47d0b2f0f225f6dba346a07"
+checksum = "378465388ac845720910efa26a6f46f93d744debe65710b82f0e5310058c6703"
 dependencies = [
  "lazy_static",
  "memmap2",
