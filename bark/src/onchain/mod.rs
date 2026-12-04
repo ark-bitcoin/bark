@@ -16,6 +16,7 @@
 //! cargo feature. Enable it to use the provided [OnchainWallet] implementation.
 //! You can use all features from BDK because [bdk_wallet] is re-exported.
 
+pub(crate) mod checks;
 #[cfg(feature = "onchain-bdk")]
 mod bdk;
 

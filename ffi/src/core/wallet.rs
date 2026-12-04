@@ -32,9 +32,6 @@ pub struct Wallet {
 	/// NWC as open registered it, or why it is unavailable.
 	#[cfg(feature = "nwc")]
 	nwc: Result<Arc<crate::core::nwc::Nwc>, Arc<str>>,
-	/// Held for the whole of [`Wallet::stop_daemon_wait`], so a call that
-	/// overlaps another waits for that stop to finish. Shared by clones.
-	stop_wait: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Optional arguments for [`Wallet::open`].
@@ -115,22 +112,6 @@ pub(crate) fn parse_vtxo_ids(vtxo_ids: &[String]) -> Result<Vec<VtxoId>, Error> 
 		.collect()
 }
 
-/// Put an onchain address on a BIP 321 URI the way bark's own builder does:
-/// a mainnet address in the URI path, any other in a `tb=` parameter (the
-/// bip321 crate only allows mainnet addresses in the path).
-fn add_onchain_address(
-	uri: &mut bark::payment_request::BarkBip321Uri,
-	address: bitcoin::Address,
-	network: bitcoin::Network,
-) -> Result<(), Error> {
-	if network == bitcoin::Network::Bitcoin {
-		uri.set_address(address.into_unchecked()).context("failed to set onchain address")?;
-	} else {
-		uri.push_tb(address.into_unchecked(), false).context("failed to set onchain address")?;
-	}
-	Ok(())
-}
-
 /// Human-readable one-liner for a VTXO state, for error messages.
 fn describe_state(state: &types::VtxoState) -> String {
 	match state {
@@ -199,7 +180,6 @@ impl Wallet {
 			recovery_status: types::RecoveryStatus::NotRun,
 			#[cfg(feature = "nwc")]
 			nwc: Err(Arc::from("NWC is not set up for this wallet")),
-			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		}
 	}
 
@@ -326,7 +306,6 @@ impl Wallet {
 			recovery_status,
 			#[cfg(feature = "nwc")]
 			nwc,
-			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		})
 	}
 
@@ -410,7 +389,6 @@ impl Wallet {
 	/// callers that need the daemon to stay stopped must not start it during
 	/// teardown.
 	pub async fn stop_daemon_wait(&self) -> Result<(), Error> {
-		let _stop_wait = self.stop_wait.lock().await;
 		#[cfg(feature = "nwc")]
 		if let Ok(nwc) = &self.nwc {
 			nwc.stop_daemon_wait(&self.inner).await.context("Stop daemon failed")?;
@@ -951,7 +929,7 @@ impl Wallet {
 			.bolt11_invoice_builder()
 			.amount(amount)
 			.description(description)
-			.expiry(invoice_expiry(expiry_secs)?)
+			.expiry(expiry_secs.map(std::time::Duration::from_secs))
 			.token(token)
 			.build()
 			.await?;
@@ -997,7 +975,7 @@ impl Wallet {
 			.amount(amount)
 			.claim_destination(addr)
 			.description(description)
-			.expiry(invoice_expiry(expiry_secs)?)
+			.expiry(expiry_secs.map(std::time::Duration::from_secs))
 			.token(token)
 			.build()
 			.await?;
@@ -1166,15 +1144,6 @@ impl Wallet {
 		amount_sats: u64,
 	) -> Result<types::FeeEstimate, Error> {
 		let method = method.to_bark().context("invalid payment method")?;
-		// bark assumes a bitcoin address is on the wallet's network here, so
-		// check it like `send_payment` does rather than estimate an unpayable fee.
-		if let bark::movement::PaymentMethod::Bitcoin(address) = &method {
-			let network = self.inner.network().await?;
-			address
-				.clone()
-				.require_network(network)
-				.with_context(|| format!("bitcoin address is not valid on {}", network))?;
-		}
 		let option = bark::AvailablePaymentMethod { method, errors: vec![] };
 		let amount = bitcoin::Amount::from_sat(amount_sats);
 		Ok(self.inner.estimate_payment_fee(&option, amount).await?.into())
@@ -1208,58 +1177,32 @@ impl Wallet {
 		options: types::Bip321UriOptions,
 	) -> Result<types::Bip321Uri, Error> {
 		let network = self.inner.network().await?;
-		// Checked before anything is derived, so a bad address doesn't use
-		// up an Ark address or register an invoice.
 		let onchain = options
 			.onchain_address
 			.as_deref()
 			.map(|a| parse_address(a, network))
 			.transpose()?;
-		let amount = options.amount_sats.map(bitcoin::Amount::from_sat);
-		let lightning = options.lightning && amount.is_some();
 
-		if !options.ark && !lightning && onchain.is_none() {
-			return Err(anyhow::anyhow!(
-				"the URI would have no destination: include ark, or lightning with an amount, \
-				 or pass an onchain address"
-			).into());
-		}
-
-		let mut uri = if options.ark || lightning {
-			// The builder borrows the wallet mutably; `bark::Wallet` is an
-			// `Arc` handle, so a clone is the same wallet.
-			let mut wallet = self.inner.clone();
-			let mut builder = wallet.bip321_uri().ark(options.ark).lightning_bolt11(lightning);
-			if let Some(amount) = amount {
-				builder = builder.amount(amount);
-			}
-			if let Some(label) = options.label {
-				builder = builder.label(label);
-			}
-			if let Some(message) = options.message {
-				builder = builder.message(message);
-			}
-			builder.build().await?
-		} else {
-			// Not through the builder: it debug-asserts that the URI has a
-			// destination before the onchain address is added below.
-			let mut uri = bark::payment_request::BarkBip321Uri::new();
-			if let Some(amount) = amount {
-				uri.set_amount(amount).context("invalid amount")?;
-			}
-			if let Some(label) = options.label {
-				uri.set_label(label);
-			}
-			if let Some(message) = options.message {
-				uri.set_message(message);
-			}
-			uri
-		};
-
+		// The builder borrows the wallet mutably; `bark::Wallet` is an `Arc`
+		// handle, so a clone is the same wallet.
+		let mut wallet = self.inner.clone();
+		let mut builder = wallet.bip321_uri()
+			.ark(options.ark)
+			.lightning_bolt11(options.lightning)
+			.onchain(false);
 		if let Some(address) = onchain {
-			add_onchain_address(&mut uri, address, network)?;
+			builder = builder.onchain_address(address);
 		}
-		uri.validate().context("invalid BIP 321 URI")?;
+		if let Some(amount_sats) = options.amount_sats {
+			builder = builder.amount_sat(amount_sats);
+		}
+		if let Some(label) = options.label {
+			builder = builder.label(label);
+		}
+		if let Some(message) = options.message {
+			builder = builder.message(message);
+		}
+		let uri = builder.build().await?;
 
 		Ok((&uri).into())
 	}
@@ -2105,17 +2048,6 @@ impl Wallet {
 
 		info!("[EXIT] Presigning emergency exit for {} VTXOs...", ids.len());
 
-		// Sign against current funds and exit transaction statuses, like
-		// bark-rest.
-		self.inner
-			.sync_onchain()
-			.await
-			.context("Failed to sync onchain wallet")?;
-		self.inner
-			.sync_exits()
-			.await
-			.context("Failed to sync exits")?;
-
 		let presigned = self
 			.inner
 			.presign_emergency_exit(&ids, fee_rate)
@@ -2528,15 +2460,6 @@ fn checked_fee_rate(fee_rate_sat_per_vb: Option<u64>) -> Result<Option<bitcoin::
 		.map_err(Error::from)
 }
 
-/// bark's invoice expiry for an FFI `expiry_secs`. `None` keeps the server's
-/// default. Zero is refused: an invoice nobody can pay is never what was meant.
-fn invoice_expiry(expiry_secs: Option<u64>) -> Result<Option<std::time::Duration>, Error> {
-	match expiry_secs {
-		Some(0) => Err(Error::from("invoice expiry must be at least 1 second")),
-		secs => Ok(secs.map(std::time::Duration::from_secs)),
-	}
-}
-
 /// Absolute expiry `expiry_secs` from now.
 fn mailbox_auth_expiry(expiry_secs: u32) -> Result<jiff::Timestamp, Error> {
 	jiff::Timestamp::now()
@@ -2665,15 +2588,6 @@ mod tests {
 		let vtxo = parse_vtxo(BOARD_VTXO_HEX).unwrap();
 		let id_str = vtxo.id().to_string();
 		assert_eq!(id_str.parse::<VtxoId>().unwrap(), vtxo.id());
-	}
-
-	#[test]
-	fn invoice_expiry_maps_seconds_and_refuses_zero() {
-		assert_eq!(invoice_expiry(None).unwrap(), None);
-		assert_eq!(invoice_expiry(Some(1)).unwrap(), Some(std::time::Duration::from_secs(1)));
-		assert_eq!(invoice_expiry(Some(600)).unwrap(), Some(std::time::Duration::from_secs(600)));
-		let err = invoice_expiry(Some(0)).unwrap_err();
-		assert!(err.message().contains("at least 1 second"), "{}", err.message());
 	}
 
 	#[test]
@@ -2839,21 +2753,6 @@ mod tests {
 
 	const MAINNET_ADDRESS: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 	const REGTEST_ADDRESS: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
-
-	#[test]
-	fn an_onchain_address_goes_where_barks_builder_puts_it() {
-		use bark::payment_request::BarkBip321Uri;
-
-		let mut uri = BarkBip321Uri::new();
-		let address = parse_address(MAINNET_ADDRESS, bitcoin::Network::Bitcoin).unwrap();
-		add_onchain_address(&mut uri, address, bitcoin::Network::Bitcoin).unwrap();
-		assert_eq!(uri.to_string(), format!("bitcoin:{}", MAINNET_ADDRESS));
-
-		let mut uri = BarkBip321Uri::new();
-		let address = parse_address(REGTEST_ADDRESS, bitcoin::Network::Regtest).unwrap();
-		add_onchain_address(&mut uri, address, bitcoin::Network::Regtest).unwrap();
-		assert_eq!(uri.to_string(), format!("bitcoin:?tb={}", REGTEST_ADDRESS));
-	}
 
 	/// A stand-in Esplora that only answers the genesis-block check bark makes
 	/// when opening a wallet. Returns its base URL.
@@ -3333,7 +3232,7 @@ mod tests {
 			.bip321_uri(options(false, false, Some(0), Some(REGTEST_ADDRESS)))
 			.await
 			.unwrap_err();
-		assert!(err.message().contains("invalid amount"), "{}", err.message());
+		assert!(err.message().contains("amount cannot be zero"), "{}", err.message());
 	}
 
 	#[cfg(feature = "uniffi")]
@@ -3480,7 +3379,7 @@ mod tests {
 		let err = w.wallet
 			.presign_emergency_exit(Some(vec![unknown]), Some(2)).await
 			.unwrap_err();
-		assert!(err.message().starts_with("Failed to sync exits"), "{}", err.message());
+		assert!(err.message().contains("failed to sync exits"), "{}", err.message());
 	}
 
 	#[cfg(feature = "uniffi")]

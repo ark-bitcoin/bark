@@ -942,6 +942,10 @@ struct WalletInner {
 	/// A handle to the currently running daemon, if any.
 	daemon: parking_lot::Mutex<Option<DaemonHandle>>,
 
+	/// Held for the whole of [Wallet::stop_daemon_wait], so a call that overlaps
+	/// another waits for that stop to finish.
+	stop_wait: tokio::sync::Mutex<()>,
+
 	/// The last chain tip at which we scanned spendable VTXOs for on-chain (force) exits.
 	/// The scan is skipped while the tip is unchanged, since a VTXO's on-chain status can
 	/// only change across blocks.
@@ -1496,6 +1500,7 @@ impl Wallet {
 			config, db, lock_manager, seed, exit, movements, notifications, server, chain,
 			onchain,
 			daemon: parking_lot::Mutex::new(None),
+			stop_wait: tokio::sync::Mutex::new(()),
 			#[cfg(feature = "nwc")]
 			nwc: parking_lot::Mutex::new(None),
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
@@ -1577,6 +1582,7 @@ impl Wallet {
 			server: parking_lot::RwLock::new(Arc::new(tokio::sync::OnceCell::new())),
 			onchain: None,
 			daemon: parking_lot::Mutex::new(None),
+			stop_wait: tokio::sync::Mutex::new(()),
 			finished_recovery: parking_lot::Mutex::new(None),
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
 			round_secret_nonces: RoundSecretNonces::new(),
@@ -2325,13 +2331,21 @@ impl Wallet {
 
 	/// Presign the CPFP children needed to unilaterally (emergency) exit the given VTXOs.
 	///
-	/// Thin wrapper over [Exit::presign_emergency_exit]; see it and [PresignedExits] for the
-	/// broadcast rules and the wallet state this touches.
+	/// Syncs the onchain wallet and the exits first, so the children spend the current funds
+	/// and the plan reflects the current chain state, then calls
+	/// [Exit::presign_emergency_exit]; see it and [PresignedExits] for the broadcast rules and
+	/// the wallet state this touches.
 	pub async fn presign_emergency_exit(
 		&self,
 		vtxos: &[VtxoId],
 		fee_rate: Option<FeeRate>,
 	) -> anyhow::Result<PresignedExits, ExitError> {
+		self.sync_onchain().await.map_err(|e| ExitError::InternalError {
+			error: format!("failed to sync the onchain wallet: {:#}", e),
+		})?;
+		self.sync_exits().await.map_err(|e| ExitError::InternalError {
+			error: format!("failed to sync exits: {:#}", e),
+		})?;
 		self.exit_mgr().presign_emergency_exit(vtxos, self, fee_rate).await
 	}
 
@@ -2863,7 +2877,13 @@ impl Wallet {
 
 	/// Stops the daemon for the wallet if it is running and waits until its
 	/// tasks have finished.
+	///
+	/// A call made while another one waits waits for that stop to finish, then
+	/// stops a daemon started in the meantime. A start made while a call waits
+	/// goes ahead, so callers that need the daemon to stay stopped, e.g. to
+	/// wipe the datadir, must not start it meanwhile.
 	pub async fn stop_daemon_wait(&self) -> anyhow::Result<()> {
+		let _stop_wait = self.inner.stop_wait.lock().await;
 		let handle = {
 			// See [Wallet::stop_daemon] for why NWC stops under the daemon lock.
 			let mut daemon = self.inner.daemon.lock();
@@ -3041,6 +3061,31 @@ mod tests {
 		check_ark_info_safe, wrap_server_connect_error,
 		MAX_NB_ROUND_NONCES, MIN_MAINNET_VTXO_EXIT_DELTA, MISSING_SERVER_TRANSPORT_HELP,
 	};
+
+	/// Before the stop lock, the second call found no daemon to stop and
+	/// returned while the first was still waiting for the daemon's tasks.
+	#[cfg(feature = "sqlite")]
+	#[tokio::test]
+	async fn an_overlapping_stop_waits_for_the_first() {
+		use std::future::Future;
+		use std::task::Poll;
+
+		let (wallet, _conn) = super::Wallet::offline_for_test().await;
+
+		// On this current-thread runtime the daemon only runs while the test
+		// awaits, so the first stop is still waiting for it when polled once.
+		wallet.start_daemon().unwrap();
+		let mut first = Box::pin(wallet.stop_daemon_wait());
+		let mut second = Box::pin(wallet.stop_daemon_wait());
+		let pending = std::future::poll_fn(|cx| Poll::Ready((
+			first.as_mut().poll(cx).is_pending(),
+			second.as_mut().poll(cx).is_pending(),
+		)));
+		assert_eq!(pending.await, (true, true), "a stop returned before the daemon stopped");
+
+		first.await.unwrap();
+		second.await.unwrap();
+	}
 
 	#[test]
 	fn no_transport_connect_error_is_reworded_for_wallet_users() {

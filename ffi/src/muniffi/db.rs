@@ -1,11 +1,9 @@
 
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context};
 use log::{info, warn};
-use rusqlite::{OpenFlags, OptionalExtension};
 
 use bark::persist::sqlite::{SqliteClient, DEFAULT_DB_FILE};
 
@@ -131,39 +129,11 @@ pub fn read_datadir_info(datadir: String) -> Result<Option<DatadirInfo>, Error> 
 }
 
 fn read_wallet_properties(db_path: &Path) -> anyhow::Result<Option<DatadirInfo>> {
-	let conn = rusqlite::Connection::open_with_flags(
-		db_path,
-		OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-	).with_context(|| format!("failed to open {} read-only", db_path.display()))?;
-
-	// A database can exist without the properties table: `create` writes the
-	// schema before the properties row, and a crash in between leaves exactly
-	// that. Treat it as "no wallet" rather than as an error.
-	let has_table: i64 = conn.query_row(
-		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'bark_properties'",
-		[],
-		|row| row.get(0),
-	).context("failed to inspect database schema")?;
-	if has_table == 0 {
-		return Ok(None);
-	}
-
-	let row = conn.query_row(
-		"SELECT network, fingerprint FROM bark_properties LIMIT 1",
-		[],
-		|row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-	).optional().context("failed to read wallet properties")?;
-
-	let Some((network, fingerprint)) = row else {
-		return Ok(None);
-	};
-	let network = bitcoin::Network::from_str(&network)
-		.with_context(|| format!("wallet properties hold an unknown network {:?}", network))?;
-
-	Ok(Some(DatadirInfo {
+	let identity = SqliteClient::read_wallet_identity(db_path)?;
+	Ok(identity.map(|(network, fingerprint)| DatadirInfo {
 		db_file: db_path.to_string_lossy().into_owned(),
 		network: network.into(),
-		fingerprint,
+		fingerprint: fingerprint.to_string(),
 	}))
 }
 

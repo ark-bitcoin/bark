@@ -6,14 +6,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use async_trait::async_trait;
 use log::{error, warn};
-use bitcoin::{Address, Amount, FeeRate, Psbt, Script, ScriptBuf, Transaction};
+use bitcoin::{Address, Amount, FeeRate, Psbt, Script, Transaction};
 
 use bark::chain::ChainSource;
 use bark::onchain::{CpfpError, MakeCpfpFees, OnchainWalletTrait};
-use bitcoin_ext::TransactionExt;
 
 use crate::error::Error;
 use crate::types::{CpfpParams, Destination};
@@ -193,45 +192,6 @@ fn cpfp_params(tx: &Transaction, fees: MakeCpfpFees) -> CpfpParams {
 	}
 }
 
-/// Check that `tx` pays every `(script, amount)` in `required`, counted as a
-/// multiset. Extra outputs are allowed: change is legitimate.
-fn check_pays(tx: &Transaction, required: &[(ScriptBuf, Amount)]) -> anyhow::Result<()> {
-	let mut available: Vec<_> = tx.output.iter().collect();
-
-	for (script, amount) in required {
-		match available
-			.iter()
-			.position(|o| &o.script_pubkey == script && o.value == *amount)
-		{
-			Some(i) => {
-				available.swap_remove(i);
-			},
-			None => bail!(
-				"wallet returned a transaction that does not pay {} sats to {}",
-				amount.to_sat(),
-				script.to_hex_string(),
-			),
-		}
-	}
-
-	Ok(())
-}
-
-/// Check that `child` spends the P2A fee anchor of `parent`. Other inputs,
-/// which fund the child, are allowed.
-fn check_spends_fee_anchor(child: &Transaction, parent: &Transaction) -> Result<(), CpfpError> {
-	let (anchor, _) = parent
-		.fee_anchor()
-		.ok_or_else(|| CpfpError::NoFeeAnchor(parent.compute_txid()))?;
-	if !child.input.iter().any(|i| i.previous_output == anchor) {
-		return Err(CpfpError::CreateError(format!(
-			"returned CPFP transaction does not spend the fee anchor {}",
-			anchor,
-		)));
-	}
-	Ok(())
-}
-
 #[async_trait]
 impl OnchainWalletTrait for CallbackWalletAdapter {
 	async fn balance(&self) -> Amount {
@@ -321,13 +281,6 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		let psbt_bytes = base64::engine::general_purpose::STANDARD.decode(&psbt_base64)?;
 		let psbt = Psbt::deserialize(&psbt_bytes)?;
 
-		let required: Vec<_> = destinations
-			.iter()
-			.map(|(addr, amt)| (addr.script_pubkey(), *amt))
-			.collect();
-		check_pays(&psbt.unsigned_tx, &required)
-			.context("prepare_tx returned a transaction paying the wrong outputs")?;
-
 		Ok(psbt)
 	}
 
@@ -346,14 +299,6 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		use base64::Engine;
 		let psbt_bytes = base64::engine::general_purpose::STANDARD.decode(&psbt_base64)?;
 		let psbt = Psbt::deserialize(&psbt_bytes)?;
-
-		// The amount is the wallet's to decide, the recipient is not.
-		let spk = destination.script_pubkey();
-		if psbt.unsigned_tx.output.is_empty()
-			|| psbt.unsigned_tx.output.iter().any(|o| o.script_pubkey != spk)
-		{
-			bail!("prepare_drain_tx returned a transaction paying somewhere other than {destination}");
-		}
 
 		Ok(psbt)
 	}
@@ -374,13 +319,6 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		let signed_bytes = base64::engine::general_purpose::STANDARD.decode(&signed_base64)?;
 		let signed_psbt = Psbt::deserialize(&signed_bytes)?;
 
-		// Signing fills in witnesses; it must not touch inputs or outputs.
-		if signed_psbt.unsigned_tx != psbt.unsigned_tx {
-			bail!("sign_psbt returned a different transaction than it was given");
-		}
-		crate::core::ensure_psbt_finalized(&signed_psbt)
-			.context("sign_psbt returned a PSBT that is not ready to broadcast")?;
-
 		Ok(signed_psbt)
 	}
 
@@ -389,6 +327,8 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 	/// Bark itself no longer calls this; it is here for the trait.
 	async fn finish_psbt(&mut self, psbt: Psbt) -> anyhow::Result<Psbt> {
 		let signed_psbt = self.sign_psbt(psbt).await?;
+		crate::core::ensure_psbt_finalized(&signed_psbt)
+			.context("sign_psbt returned a PSBT that is not ready to broadcast")?;
 		let tx = signed_psbt.clone().extract_tx()?;
 		self.register_tx(&tx).await?;
 		Ok(signed_psbt)
@@ -413,8 +353,6 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 		let cpfp_tx: Transaction = bitcoin::consensus::deserialize(&cpfp_tx_bytes)
 			.map_err(|e| CpfpError::InternalError(format!("Invalid transaction: {}", e)))?;
 
-		check_spends_fee_anchor(&cpfp_tx, tx)?;
-
 		Ok(cpfp_tx)
 	}
 
@@ -432,7 +370,7 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use bitcoin::{absolute::LockTime, transaction::Version, TxOut};
+	use bitcoin::{absolute::LockTime, transaction::Version, ScriptBuf, TxOut};
 
 	fn spk(byte: u8) -> ScriptBuf {
 		ScriptBuf::from_bytes(vec![byte; 22])
@@ -448,42 +386,6 @@ mod tests {
 				.map(|(s, v)| TxOut { value: Amount::from_sat(*v), script_pubkey: s.clone() })
 				.collect(),
 		}
-	}
-
-	#[test]
-	fn accepts_the_requested_destinations() {
-		let tx = tx_paying(&[(spk(1), 1000), (spk(2), 500)]);
-		check_pays(&tx, &[(spk(1), Amount::from_sat(1000))]).unwrap();
-	}
-
-	#[test]
-	fn a_change_output_is_allowed() {
-		let tx = tx_paying(&[(spk(1), 1000), (spk(9), 4242)]);
-		check_pays(&tx, &[(spk(1), Amount::from_sat(1000))]).unwrap();
-	}
-
-	/// The case this guards: a wallet that pays someone else instead.
-	#[test]
-	fn refuses_a_substituted_destination() {
-		let tx = tx_paying(&[(spk(7), 1000)]);
-		check_pays(&tx, &[(spk(1), Amount::from_sat(1000))]).unwrap_err();
-	}
-
-	#[test]
-	fn refuses_a_short_payment() {
-		let tx = tx_paying(&[(spk(1), 999)]);
-		check_pays(&tx, &[(spk(1), Amount::from_sat(1000))]).unwrap_err();
-	}
-
-	/// Two equal destinations need two outputs, not one counted twice.
-	#[test]
-	fn duplicate_destinations_need_one_output_each() {
-		let one = tx_paying(&[(spk(1), 1000)]);
-		let required = [(spk(1), Amount::from_sat(1000)), (spk(1), Amount::from_sat(1000))];
-		check_pays(&one, &required).unwrap_err();
-
-		let two = tx_paying(&[(spk(1), 1000), (spk(1), 1000)]);
-		check_pays(&two, &required).unwrap();
 	}
 
 	/// Callbacks with a settable balance that count `sync` calls. The other
@@ -552,39 +454,6 @@ mod tests {
 
 		assert_eq!(adapter.sync_and_read_balance().unwrap(), 5_000);
 		assert_eq!(callbacks.syncs.load(std::sync::atomic::Ordering::SeqCst), 1);
-	}
-
-	fn child_spending(outpoints: &[bitcoin::OutPoint]) -> Transaction {
-		let mut tx = tx_paying(&[(spk(3), 330)]);
-		tx.input = outpoints
-			.iter()
-			.map(|o| bitcoin::TxIn { previous_output: *o, ..Default::default() })
-			.collect();
-		tx
-	}
-
-	#[test]
-	fn a_cpfp_child_must_spend_the_fee_anchor() {
-		let parent = tx_paying(&[(spk(1), 1000), (bitcoin_ext::fee::P2A_SCRIPT.clone(), 0)]);
-		let txid = parent.compute_txid();
-		let funding = bitcoin::OutPoint::new(tx_paying(&[(spk(5), 5000)]).compute_txid(), 0);
-
-		// Spends the parent, but its regular output instead of the anchor.
-		let wrong = child_spending(&[bitcoin::OutPoint::new(txid, 0), funding]);
-		check_spends_fee_anchor(&wrong, &parent).unwrap_err();
-
-		let right = child_spending(&[funding, bitcoin::OutPoint::new(txid, 1)]);
-		check_spends_fee_anchor(&right, &parent).unwrap();
-	}
-
-	#[test]
-	fn a_parent_without_a_fee_anchor_is_refused() {
-		let parent = tx_paying(&[(spk(1), 1000)]);
-		let child = child_spending(&[bitcoin::OutPoint::new(parent.compute_txid(), 0)]);
-		match check_spends_fee_anchor(&child, &parent) {
-			Err(CpfpError::NoFeeAnchor(_)) => {},
-			other => panic!("unexpected result: {:?}", other),
-		}
 	}
 
 	#[test]
