@@ -1471,10 +1471,24 @@ impl Wallet {
 		Ok(self.core.start_daemon()?)
 	}
 
+	/// Wake the background daemon: restart it on a new connection to the
+	/// Ark server, or start it when it isn't running. Call this when the
+	/// page becomes visible again, as the connection may have died while
+	/// the browser suspended the page, without the daemon noticing for over
+	/// a minute.
+	///
+	/// This returns at once. The new daemon gives the previous one a few
+	/// seconds to finish its work in flight and aborts what is left. While
+	/// `stopDaemonWait` waits, the daemon starts once that is done.
+	#[wasm_bindgen(js_name = wakeDaemon)]
+	pub fn wake_daemon(&self) -> Result<(), JsError> {
+		Ok(self.core.wake_daemon()?)
+	}
+
 	/// Stop the background daemon. A no-op when it isn't running.
 	///
-	/// Nothing drives the mailbox afterwards: call `sync` (or restart the
-	/// daemon) to pick up incoming payments.
+	/// Nothing drives the mailbox afterwards: call `sync` (or wake the
+	/// daemon with `wakeDaemon`) to pick up incoming payments.
 	///
 	/// This also happens automatically on `free()`.
 	#[wasm_bindgen(js_name = stopDaemon)]

@@ -175,6 +175,19 @@ fn start_daemon(
 	}
 }
 
+/// Wake `inner`'s daemon, through NWC when it is set up so it knows its
+/// connections are served.
+#[cfg(feature = "nwc")]
+fn wake_daemon(
+	inner: &bark::Wallet,
+	nwc: &Result<Arc<crate::core::nwc::Nwc>, Arc<str>>,
+) -> anyhow::Result<()> {
+	match nwc {
+		Ok(nwc) => nwc.wake_daemon(inner),
+		Err(_) => inner.wake_daemon(),
+	}
+}
+
 #[allow(dead_code)] // some methods are wired only via the uniffi layer
 impl Wallet {
 	/// Build from an already-constructed `bark::Wallet`. `pub(crate)` so binding
@@ -356,6 +369,23 @@ impl Wallet {
 		start_daemon(&self.inner, &self.nwc)?;
 		#[cfg(not(feature = "nwc"))]
 		self.inner.start_daemon()?;
+		Ok(())
+	}
+
+	/// Wake the background daemon: restart it on a new connection to the
+	/// Ark server, or start it when it is not running. Call this when the
+	/// app returns to the foreground, as the connection may have died while
+	/// the app was suspended, without the daemon noticing for over a minute.
+	///
+	/// This returns at once. The new daemon gives the previous one a few
+	/// seconds to finish its work in flight and aborts what is left. While
+	/// a [`Self::stop_daemon_wait`] waits, the daemon starts once that is
+	/// done.
+	pub fn wake_daemon(&self) -> Result<(), Error> {
+		#[cfg(feature = "nwc")]
+		wake_daemon(&self.inner, &self.nwc)?;
+		#[cfg(not(feature = "nwc"))]
+		self.inner.wake_daemon()?;
 		Ok(())
 	}
 

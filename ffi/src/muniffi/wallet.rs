@@ -1379,6 +1379,19 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Wake the background daemon: restart it on a new connection to the
+	/// Ark server, or start it when it is not running. Call this when the
+	/// app returns to the foreground, as the connection may have died while
+	/// the app was suspended, without the daemon noticing for over a minute.
+	///
+	/// This returns at once. The new daemon gives the previous one a few
+	/// seconds to finish its work in flight and aborts what is left. While
+	/// `stop_daemon_wait` waits, the daemon starts once that is done.
+	pub async fn wake_daemon(&self) -> Result<(), Error> {
+		let core = self.core.clone();
+		run_async(async move { core.wake_daemon() }).await
+	}
+
 	pub async fn stop_daemon(&self) -> Result<(), Error> {
 		self.core.stop_daemon();
 		Ok(())
