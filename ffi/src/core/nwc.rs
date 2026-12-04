@@ -171,6 +171,21 @@ impl Nwc {
 		Ok(())
 	}
 
+	/// Wake `wallet`'s daemon, which restarts it on a new server connection
+	/// or starts it, and with it serving every connection. While a stop
+	/// waits, the daemon starts once that is done, which gives it a new
+	/// connection as well.
+	pub(crate) fn wake_daemon(&self, wallet: &bark::Wallet) -> anyhow::Result<()> {
+		let mut gate = self.gate();
+		if gate.start() {
+			if let Err(e) = wallet.wake_daemon() {
+				gate.stop();
+				return Err(e);
+			}
+		}
+		Ok(())
+	}
+
 	/// Stop `wallet`'s daemon, and with it serving every connection.
 	pub(crate) fn stop_daemon(&self, wallet: &bark::Wallet) {
 		let mut gate = self.gate();

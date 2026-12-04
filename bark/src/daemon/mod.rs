@@ -135,7 +135,7 @@ pub(crate) fn start_daemon(
 /// Stopping the previous daemon is part of the new daemon's task, so the
 /// returned handle covers the whole restart: stopping it while the previous
 /// daemon is still finishing keeps the new one from doing any work.
-pub(crate) fn restart_daemon(
+pub(crate) fn wake_daemon(
 	wallet: &Wallet,
 	previous: Option<DaemonHandle>,
 ) -> DaemonHandle {

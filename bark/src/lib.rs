@@ -2696,8 +2696,8 @@ impl Wallet {
 		Ok(())
 	}
 
-	/// Restarts the daemon for the wallet on a new connection to the Ark
-	/// server, or starts one if none is running.
+	/// Wakes the daemon for the wallet: restarts it on a new connection to
+	/// the Ark server, or starts one if none is running.
 	///
 	/// A connection can die without the daemon noticing for over a minute,
 	/// for example when a mobile app is suspended in the background. Call
@@ -2713,14 +2713,14 @@ impl Wallet {
 	/// connection would otherwise keep holding wallet locks the new daemon
 	/// needs. The interrupted work is picked up again by the new daemon's
 	/// sync, like after a crash.
-	pub fn restart_daemon(&self) -> anyhow::Result<()> {
+	pub fn wake_daemon(&self) -> anyhow::Result<()> {
 		let mut daemon = self.inner.daemon.lock();
 		let previous = daemon.take();
 		// NWC serving survives a restart, so it only starts here when no
 		// daemon was running, as in [Wallet::start_daemon].
 		#[cfg(feature = "nwc")]
 		let start_nwc = previous.is_none();
-		*daemon = Some(crate::daemon::restart_daemon(self, previous));
+		*daemon = Some(crate::daemon::wake_daemon(self, previous));
 
 		#[cfg(feature = "nwc")]
 		if start_nwc {

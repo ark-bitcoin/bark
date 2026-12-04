@@ -1,0 +1,6 @@
+- Add `wake_daemon` to reconnect the background daemon
+  Apps call it when they return to the foreground, so a server connection
+  that died while they were suspended is replaced within seconds instead
+  of after its keepalive gives up. The browser bindings name it
+  `wakeDaemon`.
+  [#2935](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2935)

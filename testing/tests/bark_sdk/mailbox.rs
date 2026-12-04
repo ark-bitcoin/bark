@@ -255,14 +255,14 @@ impl FreezableTcpProxy {
 	}
 }
 
-/// Restarting the daemon leaves a working daemon behind, whether or not one
+/// Waking the daemon leaves a working daemon behind, whether or not one
 /// was running and whether or not the server is reachable at that moment,
 /// and it does so on a new server connection: a connection that
 /// silently died is only noticed once its keepalive times out, which takes
 /// over a minute, and a payment waiting in the mailbox must not wait for that.
 #[tokio::test]
-async fn restart_daemon_resumes_mailbox_delivery() {
-	let ctx = TestContext::new("bark_sdk/restart_daemon_resumes_mailbox_delivery").await;
+async fn wake_daemon_resumes_mailbox_delivery() {
+	let ctx = TestContext::new("bark_sdk/wake_daemon_resumes_mailbox_delivery").await;
 	let srv = ctx.captaind("server").create().await;
 	let proxy = FreezableTcpProxy::start(&srv.ark_url()).await;
 
@@ -289,24 +289,24 @@ async fn restart_daemon_resumes_mailbox_delivery() {
 		}.wait(timeout)
 	};
 
-	// Restart a stopped daemon: a payment sent while it was stopped arrives.
+	// Wake a stopped daemon: a payment sent while it was stopped arrives.
 	receiver.stop_daemon_wait().await.expect("stop daemon");
 	let address = receiver.new_address().await.expect("new address");
 	sender.send_arkoor_payment(&address, sat(100_000)).await.expect("first arkoor send");
-	receiver.restart_daemon().expect("restart stopped daemon");
+	receiver.wake_daemon().expect("wake stopped daemon");
 	wait_for_spendable(sat(100_000), Duration::from_secs(15)).await;
 
-	// Restart a running daemon whose connection died. The address is
+	// Wake a running daemon whose connection died. The address is
 	// generated up front, because the wallet cannot reach the server once
 	// its connection is frozen.
 	let address = receiver.new_address().await.expect("new address");
 	proxy.freeze_connections();
 	sender.send_arkoor_payment(&address, sat(50_000)).await.expect("second arkoor send");
-	receiver.restart_daemon().expect("restart running daemon");
+	receiver.wake_daemon().expect("wake running daemon");
 	// Well below the time the keepalive needs to give up on the connection.
 	wait_for_spendable(sat(150_000), Duration::from_secs(15)).await;
 
-	// Restart while the network is still down, so the new connection fails
+	// Wake while the network is still down, so the new connection fails
 	// and only the frozen one is left. Connections are allowed again only
 	// after two were refused, which the first attempt to replace it does not
 	// survive, so the payment arrives in time only if the daemon tries again.
@@ -315,7 +315,7 @@ async fn restart_daemon_resumes_mailbox_delivery() {
 	proxy.refuse_connections(true);
 	let refused = *proxy.refused.borrow();
 	sender.send_arkoor_payment(&address, sat(25_000)).await.expect("third arkoor send");
-	receiver.restart_daemon().expect("restart running daemon");
+	receiver.wake_daemon().expect("wake running daemon");
 	proxy.wait_for_refused_above(refused + 1).wait(Duration::from_secs(15)).await;
 	proxy.refuse_connections(false);
 	wait_for_spendable(sat(175_000), Duration::from_secs(15)).await;
