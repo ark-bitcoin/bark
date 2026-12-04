@@ -81,7 +81,7 @@ sync_manager_block_poll_interval = "100ms"
 # The number of blocks within which a tx broadcast via the TxNursery is
 # expected to confirm; when the target passes the operator is warned
 # on every new block
-nursery_confirm_target_blocks = 6
+nursery_confirm_target_blocks = 24
 
 # A public service announcement to send on each client-server handshake request
 #
