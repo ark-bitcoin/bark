@@ -1,5 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
@@ -16,33 +15,39 @@ use crate::types::WalletNotification;
 /// Each call to `Wallet::notifications()` creates an independent stream backed
 /// by a new broadcast receiver — existing holders are unaffected.
 ///
-/// This holder is intended for a single consumer loop. Concurrent calls to
-/// `next_notification()` on the same holder are not supported and will return
-/// `None` immediately.
+/// This holder is intended for a single consumer loop. A call to
+/// `next_notification()` while another is pending on the same holder returns
+/// an error, not `None`: the stream has not ended.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct NotificationHolder {
 	/// The bark notification stream. Held in a tokio Mutex because we need to
 	/// hold it across the `.await` point inside `next_notification()`.
 	stream: tokio::sync::Mutex<bark::NotificationStream>,
 
-	/// Sender half of the per-wait cancellation one-shot channel.
-	/// Replaced on every `next_notification()` call, so cancellation is scoped
-	/// to exactly one wait cycle. A std Mutex suffices here because
-	/// `cancel_next_notification_wait()` is synchronous and never held across
-	/// an await point.
-	cancel: Mutex<Option<oneshot::Sender<()>>>,
-
-	/// Guards against concurrent `next_notification()` calls on the same holder.
-	/// Reset via a RAII guard so it is always cleared even if the async body panics.
-	wait_in_progress: AtomicBool,
+	/// The one wait this holder allows. A std Mutex suffices because it is
+	/// never held across an await point.
+	wait: Mutex<WaitSlot>,
 }
 
-/// RAII guard that clears `wait_in_progress` on drop, including on panic.
-struct WaitGuard<'a>(&'a AtomicBool);
+/// The state of a holder's single wait. Admission and the cancel sender
+/// change under one lock, so an admitted wait always has a sender that
+/// `cancel_next_notification_wait()` can reach.
+#[derive(Default)]
+struct WaitSlot {
+	/// A `next_notification()` call is in progress.
+	active: bool,
+	/// Ends the active wait. A fresh one-shot channel per wait, so a cancel
+	/// only affects the wait it was sent to.
+	cancel: Option<oneshot::Sender<()>>,
+}
+
+/// Ends a wait when dropped, also when the wait future is dropped or panics:
+/// clears its cancel sender and releases the slot.
+struct WaitGuard<'a>(&'a NotificationHolder);
 
 impl Drop for WaitGuard<'_> {
 	fn drop(&mut self) {
-		self.0.store(false, Ordering::Release);
+		*self.0.wait_slot() = WaitSlot::default();
 	}
 }
 
@@ -50,9 +55,20 @@ impl NotificationHolder {
 	pub(crate) fn new(wallet: &bark::Wallet) -> Arc<Self> {
 		Arc::new(Self {
 			stream: tokio::sync::Mutex::new(wallet.subscribe_notifications()),
-			cancel: Mutex::new(None),
-			wait_in_progress: AtomicBool::new(false),
+			wait: Mutex::new(WaitSlot::default()),
 		})
+	}
+
+	/// The wait slot, also after a panic poisoned its lock: the slot holds no
+	/// invariant a panic can break.
+	fn wait_slot(&self) -> MutexGuard<'_, WaitSlot> {
+		self.wait.lock().unwrap_or_else(|e| e.into_inner())
+	}
+
+	/// Whether a wait has registered its cancel sender.
+	#[cfg(test)]
+	pub(crate) fn has_pending_wait(&self) -> bool {
+		self.wait_slot().cancel.is_some()
 	}
 }
 
@@ -73,27 +89,17 @@ impl NotificationHolder {
 	pub async fn next_notification(
 		self: Arc<Self>,
 	) -> Result<Option<WalletNotification>, Error> {
-		// Enforce single-consumer: reject concurrent calls with an explicit error.
-		if self
-			.wait_in_progress
-			.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-			.is_err()
-		{
-			return Err("next_notification() called concurrently on the same holder".into());
-		}
-
-		// RAII guard resets wait_in_progress on exit, even on panic.
-		let _guard = WaitGuard(&self.wait_in_progress);
-
-		// Create a fresh one-shot cancel channel for this specific wait cycle.
-		// Once consumed — either by cancellation or by next_notification
-		// returning — it is discarded. The next call creates a new channel.
+		// Admit this wait and register its cancel sender in one step, so a
+		// cancel either comes before admission or reaches this wait.
 		let (tx, rx) = oneshot::channel::<()>();
 		{
-			let mut cancel = self.cancel.lock().unwrap();
-			debug_assert!(cancel.is_none(), "cancel slot should be empty on entry");
-			*cancel = Some(tx);
+			let mut slot = self.wait_slot();
+			if slot.active {
+				return Err("next_notification() called concurrently on the same holder".into());
+			}
+			*slot = WaitSlot { active: true, cancel: Some(tx) };
 		}
+		let _guard = WaitGuard(&self);
 
 		let result = {
 			let mut stream = self.stream.lock().await;
@@ -110,10 +116,6 @@ impl NotificationHolder {
 			}
 		};
 
-		// Clear the cancel slot. Safe: wait_in_progress ensures we are the
-		// sole active waiter, so no concurrent call can own this slot.
-		*self.cancel.lock().unwrap() = None;
-
 		Ok(result)
 	}
 
@@ -125,7 +127,7 @@ impl NotificationHolder {
 	/// This does NOT destroy the underlying `NotificationStream`; a subsequent
 	/// call to `next_notification()` will work normally and wait for new events.
 	pub fn cancel_next_notification_wait(&self) {
-		if let Some(tx) = self.cancel.lock().unwrap().take() {
+		if let Some(tx) = self.wait_slot().cancel.take() {
 			let _ = tx.send(());
 		}
 	}

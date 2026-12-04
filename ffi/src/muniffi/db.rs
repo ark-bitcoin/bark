@@ -59,29 +59,44 @@ pub(crate) fn resolve_datadir(datadir: &str) -> anyhow::Result<PathBuf> {
 
 /// The scheme of `s` if it starts like a URI (`<scheme>:/`).
 ///
-/// A one-letter scheme is a Windows drive letter (`C:/wallet`), and a colon
-/// without a slash after it is part of a relative file name (`bark:1`), so
-/// neither makes `s` a URI.
+/// A one-letter scheme followed by a single slash is a Windows drive letter
+/// (`C:/wallet`), and a colon without a slash after it is part of a relative
+/// file name (`bark:1`), so neither makes `s` a URI. A one-letter scheme
+/// followed by `//` (`x://wallet`) does.
 fn uri_scheme(s: &str) -> Option<&str> {
 	let (scheme, rest) = s.split_once(':')?;
 	let mut chars = scheme.chars();
-	let is_scheme = scheme.len() > 1
+	let is_scheme = (scheme.len() > 1 || rest.starts_with("//"))
 		&& chars.next().is_some_and(|c| c.is_ascii_alphabetic())
 		&& chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
 	(is_scheme && rest.starts_with('/')).then_some(scheme)
 }
 
-/// The database file an open of `datadir` would use, if one exists.
-fn existing_db_path(datadir: &Path) -> Option<PathBuf> {
+/// Whether the database file `path` exists. Only its absence counts as
+/// `false`: something else at `path`, or an error reading it, such as a
+/// directory the app may not traverse, is an error.
+fn is_existing_file(path: &Path) -> anyhow::Result<bool> {
+	match std::fs::metadata(path) {
+		Ok(m) if m.is_file() => Ok(true),
+		Ok(_) => bail!("{} exists but is not a file", path.display()),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+		Err(e) => Err(e).with_context(|| format!("failed to inspect {}", path.display())),
+	}
+}
+
+/// The database file of the wallet in `datadir`, if one exists. Both the
+/// inspection and the open of a datadir pick the file with this: the legacy
+/// name is used only when the current one is absent.
+fn existing_db_path(datadir: &Path) -> anyhow::Result<Option<PathBuf>> {
 	let db_path = datadir.join(DEFAULT_DB_FILE);
-	if db_path.is_file() {
-		return Some(db_path);
+	if is_existing_file(&db_path)? {
+		return Ok(Some(db_path));
 	}
 	let compat = datadir.join(LEGACY_DB_FILE);
-	if compat.is_file() {
-		return Some(compat);
+	if is_existing_file(&compat)? {
+		return Ok(Some(compat));
 	}
-	None
+	Ok(None)
 }
 
 /// Whether `datadir` holds an initialized bark wallet.
@@ -92,8 +107,9 @@ fn existing_db_path(datadir: &Path) -> Option<PathBuf> {
 /// migration runs and no file or directory is created. Returns `false` for a
 /// missing or empty directory and for a database that never got its wallet
 /// properties (for example after a crash during creation). Returns an error
-/// when a database exists but cannot be read, so a corrupt wallet is never
-/// mistaken for an absent one.
+/// when a database exists but cannot be read, or when the directory cannot be
+/// inspected, so a corrupt or unreachable wallet is never mistaken for an
+/// absent one.
 #[uniffi::export]
 pub fn wallet_exists(datadir: String) -> Result<bool, Error> {
 	Ok(read_datadir_info(datadir)?.is_some())
@@ -108,7 +124,7 @@ pub fn wallet_exists(datadir: String) -> Result<bool, Error> {
 #[uniffi::export]
 pub fn read_datadir_info(datadir: String) -> Result<Option<DatadirInfo>, Error> {
 	let datadir = resolve_datadir(&datadir)?;
-	let Some(db_path) = existing_db_path(&datadir) else {
+	let Some(db_path) = existing_db_path(&datadir)? else {
 		return Ok(None);
 	};
 	Ok(read_wallet_properties(&db_path)?)
@@ -167,19 +183,15 @@ pub fn open_sqlite_db(datadir_path: &Path) -> anyhow::Result<Arc<SqliteClient>> 
 	std::fs::create_dir_all(datadir_path)
 		.with_context(|| format!("Failed to create datadir {}", datadir_path.display(),))?;
 
-	let db_path = {
-		let db_path = datadir_path.join(DEFAULT_DB_FILE);
-
-		// bark-ffi pre v0.3.0 used bark.sqlite as the db filename,
-		let compat_db_path = datadir_path.join(LEGACY_DB_FILE);
-
-		if !db_path.exists() && compat_db_path.exists() {
-			warn!("You're using the old default filename bark.sqlite for your SQLite DB, \
-				while the new default is db.sqlite. You might want to rename your file.");
-			compat_db_path
-		} else {
-			db_path
-		}
+	let db_path = match existing_db_path(datadir_path)? {
+		Some(path) => {
+			if path.ends_with(LEGACY_DB_FILE) {
+				warn!("You're using the old default filename bark.sqlite for your SQLite DB, \
+					while the new default is db.sqlite. You might want to rename your file.");
+			}
+			path
+		},
+		None => datadir_path.join(DEFAULT_DB_FILE),
 	};
 
 	// Open new connection
@@ -236,6 +248,24 @@ mod tests {
 		assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "probe created a file");
 	}
 
+	#[cfg(unix)]
+	#[test]
+	fn an_unreadable_datadir_is_an_error_not_a_missing_wallet() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let dir = tmp_datadir("unreadable");
+		write_properties(&dir.join(DEFAULT_DB_FILE), "signet", "deadbeef");
+		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+		// Permissions do not stop root, which then just sees the wallet.
+		let enforced = std::fs::metadata(dir.join(DEFAULT_DB_FILE)).is_err();
+		let result = wallet_exists(dir.to_string_lossy().into_owned());
+		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+		if enforced {
+			assert!(result.is_err(), "an unreadable datadir was reported as {:?}", result);
+		}
+	}
+
 	#[test]
 	fn database_without_properties_is_not_a_wallet() {
 		let dir = tmp_datadir("no-props");
@@ -262,6 +292,20 @@ mod tests {
 		let info = read_datadir_info(dir.to_string_lossy().into_owned()).unwrap().unwrap();
 		assert!(matches!(info.network, Network::Bitcoin));
 		assert!(info.db_file.ends_with(LEGACY_DB_FILE));
+	}
+
+	/// A `db.sqlite` that is not a file must not send inspection to the legacy
+	/// database while an open would still pick `db.sqlite`.
+	#[test]
+	fn a_db_file_that_is_not_a_file_is_an_error_for_inspection_and_open() {
+		let dir = tmp_datadir("db-is-dir");
+		std::fs::create_dir(dir.join(DEFAULT_DB_FILE)).unwrap();
+		write_properties(&dir.join(LEGACY_DB_FILE), "signet", "deadbeef");
+
+		let err = read_datadir_info(dir.to_string_lossy().into_owned()).unwrap_err();
+		assert!(err.message().contains("is not a file"), "{}", err.message());
+		let err = open_sqlite_db(&dir).err().expect("opened a datadir whose db.sqlite is a directory");
+		assert!(err.to_string().contains("is not a file"), "{:#}", err);
 	}
 
 	#[test]
@@ -313,6 +357,7 @@ mod tests {
 			"content://com.android.externalstorage.documents/tree/primary%3Abark",
 			"https://example.com/bark",
 			"foo:/bark",
+			"x://wallet",
 		] {
 			let err = resolve_datadir(uri).unwrap_err().to_string();
 			assert!(err.contains("unsupported datadir URI scheme"), "{}: {}", uri, err);

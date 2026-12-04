@@ -10,7 +10,7 @@
 //! React Native needs both: a JS reload replaces the JS runtime while the
 //! process, and this library's state, live on.
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use log::LevelFilter;
 use once_cell::sync::OnceCell;
@@ -40,6 +40,10 @@ static INSTALLED: OnceCell<bool> = OnceCell::new();
 /// The logger records are forwarded to. `None` until `set_logger` and after
 /// `clear_logger`.
 static SINK: RwLock<Option<Arc<dyn BarkLogger>>> = RwLock::new(None);
+
+/// Held while `set_logger` or `clear_logger` changes the logger and the level,
+/// so each call applies both as one change. Never held during a foreign call.
+static UPDATE: Mutex<()> = Mutex::new(());
 
 impl log::Log for Bridge {
 	fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -96,6 +100,7 @@ pub fn set_logger(
 	if !*INSTALLED.get_or_init(|| log::set_logger(&BRIDGE).is_ok()) {
 		return Err(Error::from("could not set logger"));
 	}
+	let _update = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
 	// Swap the logger before raising the level, so records the new level lets
 	// through never reach the old logger.
 	replace_sink(Some(logger));
@@ -107,9 +112,15 @@ pub fn set_logger(
 ///
 /// React Native calls this when its JS runtime starts, so a logger left by a
 /// runtime that was reloaded is never called.
+///
+/// When another logger for Rust's `log` crate was installed first, its level
+/// is left as it is: `set_logger` never took over logging.
 #[uniffi::export]
 pub fn clear_logger() {
-	log::set_max_level(LevelFilter::Off);
+	let _update = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+	if INSTALLED.get() == Some(&true) {
+		log::set_max_level(LevelFilter::Off);
+	}
 	replace_sink(None);
 }
 

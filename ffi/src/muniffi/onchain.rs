@@ -60,15 +60,17 @@ impl OnchainWallet {
 		}))
 	}
 
+	/// Sync the wallet and return its total balance in sats. A callback wallet
+	/// runs its `sync` callback, then reports what `get_balance` returns.
 	pub async fn sync(&self) -> Result<u64, Error> {
 		match &self.inner {
 			OnchainWalletInner::Bdk(core) => {
 				let core = core.clone();
 				run_async(async move { core.sync().await }).await
 			}
-			OnchainWalletInner::Callback(_) => {
-				info!("[ONCHAIN] Callback wallets manage their own sync");
-				Ok(0)
+			OnchainWalletInner::Callback(adapter) => {
+				let adapter = adapter.clone();
+				run_async(async move { adapter.write().await.sync_and_read_balance() }).await
 			}
 		}
 	}
@@ -100,11 +102,11 @@ impl OnchainWallet {
 			OnchainWalletInner::Callback(adapter) => {
 				let adapter = adapter.clone();
 				run_async(async move {
-					let a = adapter.read().await;
-					let amount = a.balance().await;
+					let amount = adapter.read().await.read_balance()?;
 					Ok(OnchainBalance {
 						confirmed_sats: amount.to_sat(),
 						pending_sats: 0,
+						immature_sats: 0,
 						total_sats: amount.to_sat(),
 					})
 				})

@@ -32,6 +32,9 @@ pub struct Wallet {
 	/// NWC as open registered it, or why it is unavailable.
 	#[cfg(feature = "nwc")]
 	nwc: Result<Arc<crate::core::nwc::Nwc>, Arc<str>>,
+	/// Held for the whole of [`Wallet::stop_daemon_wait`], so a call that
+	/// overlaps another waits for that stop to finish. Shared by clones.
+	stop_wait: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Optional arguments for [`Wallet::open`].
@@ -183,6 +186,7 @@ impl Wallet {
 			recovery_status: types::RecoveryStatus::NotRun,
 			#[cfg(feature = "nwc")]
 			nwc: Err(Arc::from("NWC is not set up for this wallet")),
+			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		}
 	}
 
@@ -309,6 +313,7 @@ impl Wallet {
 			recovery_status,
 			#[cfg(feature = "nwc")]
 			nwc,
+			stop_wait: Arc::new(tokio::sync::Mutex::new(())),
 		})
 	}
 
@@ -369,10 +374,13 @@ impl Wallet {
 	/// finished, e.g. before wiping the wallet's datadir. No-op without a
 	/// daemon.
 	///
-	/// While another call already waits for the daemon, this returns at once
-	/// without waiting. On wasm the daemon is cancelled but not waited for. A
-	/// start made while it waits goes ahead, so the daemon runs again after.
+	/// A call made while another one waits waits for that stop to finish, then
+	/// stops a daemon started in the meantime. On wasm the daemon is cancelled
+	/// but not waited for. A start made while a call waits goes ahead, so
+	/// callers that need the daemon to stay stopped must not start it during
+	/// teardown.
 	pub async fn stop_daemon_wait(&self) -> Result<(), Error> {
+		let _stop_wait = self.stop_wait.lock().await;
 		#[cfg(feature = "nwc")]
 		if let Ok(nwc) = &self.nwc {
 			nwc.stop_daemon_wait(&self.inner).await.context("Stop daemon failed")?;
@@ -1682,7 +1690,7 @@ impl Wallet {
 	) -> Result<Vec<types::ExitProgressStatus>, Error> {
 		info!("[EXIT] Progressing exits...");
 
-		let fee_rate = fee_rate_sat_per_vb.and_then(bitcoin::FeeRate::from_sat_per_vb);
+		let fee_rate = checked_fee_rate(fee_rate_sat_per_vb)?;
 
 		let result = self
 			.inner
@@ -1938,7 +1946,7 @@ impl Wallet {
 
 		let addr = parse_address(&address, self.inner.network().await?)?;
 
-		let fee_rate = fee_rate_sat_per_vb.and_then(bitcoin::FeeRate::from_sat_per_vb);
+		let fee_rate = checked_fee_rate(fee_rate_sat_per_vb)?;
 
 		let exit_guard = self.inner.exit_mgr();
 		let claimable = exit_guard.list_claimable().await;
@@ -2243,20 +2251,19 @@ impl Wallet {
 	/// already present — so a failed batch can be retried. One VTXO that cannot
 	/// be imported discards the whole batch unless
 	/// [`types::ImportVtxoArgs::allow_partial`] is set, in which case the ones
-	/// that did import are kept and the failures are logged.
+	/// that did import are kept and the failures are logged. That includes an
+	/// encoding that does not decode as a VTXO.
 	pub async fn import_vtxos(
 		&self,
 		encoded_vtxos: Vec<String>,
 		args: Option<types::ImportVtxoArgs>,
 	) -> Result<Vec<String>, Error> {
-		let vtxos = encoded_vtxos
-			.iter()
-			.map(|encoded| parse_vtxo(encoded))
-			.collect::<Result<Vec<_>, _>>()?;
+		let args = args.unwrap_or_default();
+		let vtxos = decode_vtxos(&encoded_vtxos, args.allow_partial)?;
 
 		let ids = self
 			.inner
-			.import_vtxos(&vtxos, args.unwrap_or_default().into())
+			.import_vtxos(&vtxos, args.into())
 			.await
 			.context("Failed to import VTXOs")?;
 
@@ -2525,6 +2532,21 @@ fn parse_vtxo(encoded: &str) -> Result<ark::Vtxo, Error> {
 	Ok(ark::Vtxo::deserialize(&bytes).context("Invalid VTXO data")?)
 }
 
+/// Decode a batch of encoded VTXOs. With `allow_partial`, one that cannot be
+/// decoded is logged and left out, as bark does with one it cannot import;
+/// otherwise it fails the batch.
+fn decode_vtxos(encoded_vtxos: &[String], allow_partial: bool) -> Result<Vec<ark::Vtxo>, Error> {
+	let mut vtxos = Vec::with_capacity(encoded_vtxos.len());
+	for (idx, encoded) in encoded_vtxos.iter().enumerate() {
+		match parse_vtxo(encoded) {
+			Ok(vtxo) => vtxos.push(vtxo),
+			Err(e) if allow_partial => warn!("Not importing VTXO at index {idx}: {}", e.message()),
+			Err(e) => return Err(e),
+		}
+	}
+	Ok(vtxos)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2680,7 +2702,7 @@ mod tests {
 	}
 
 	/// bark wraps the password in a Secret so it stays out of logs; the FFI
-	/// Config derives Debug, so it must not be carrying one back.
+	/// Config prints its credential fields as None when they are unset.
 	#[test]
 	fn a_config_without_credentials_prints_none_of_them() {
 		let mut config = minimal_config();
@@ -2689,6 +2711,37 @@ mod tests {
 		let rendered = format!("{:?}", config);
 		assert!(rendered.contains("bitcoind_pass: None"), "{rendered}");
 		assert!(rendered.contains("server_access_token: None"), "{rendered}");
+	}
+
+	#[test]
+	fn an_unrepresentable_fee_rate_is_refused_not_defaulted() {
+		assert!(checked_fee_rate(None).unwrap().is_none());
+		assert_eq!(checked_fee_rate(Some(2)).unwrap(), bitcoin::FeeRate::from_sat_per_vb(2));
+		assert!(checked_fee_rate(Some(u64::MAX)).is_err());
+	}
+
+	#[test]
+	fn a_config_prints_its_credentials_redacted() {
+		let mut config = minimal_config();
+		config.bitcoind_pass = Some("hunter2".to_owned());
+		config.server_access_token = Some("s3cret-token".to_owned());
+		let rendered = format!("{:?}", config);
+		assert!(!rendered.contains("hunter2"), "{rendered}");
+		assert!(!rendered.contains("s3cret-token"), "{rendered}");
+		assert!(rendered.contains("bitcoind_pass: Some(\"<redacted>\")"), "{rendered}");
+		assert!(rendered.contains(&format!("server_address: {:?}", config.server_address)), "{rendered}");
+	}
+
+	#[test]
+	fn a_partial_import_leaves_out_what_does_not_decode() {
+		let batch = vec!["not a vtxo".to_owned(), BOARD_VTXO_HEX.to_owned()];
+
+		let err = decode_vtxos(&batch, false).expect_err("strict decode accepted a malformed VTXO");
+		assert!(err.message().contains("Invalid VTXO"), "{}", err.message());
+
+		let vtxos = decode_vtxos(&batch, true).unwrap();
+		assert_eq!(vtxos.len(), 1);
+		assert_eq!(vtxos[0].serialize_hex(), BOARD_VTXO_HEX);
 	}
 
 	#[test]
@@ -2776,7 +2829,7 @@ mod tests {
 	/// when opening a wallet. Returns its base URL.
 	#[cfg(feature = "uniffi")]
 	fn stub_esplora() -> String {
-		use std::io::{Read, Write};
+		use std::io::{BufRead, Write};
 
 		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2785,9 +2838,11 @@ mod tests {
 			.to_string();
 		std::thread::spawn(move || {
 			for mut stream in listener.incoming().flatten() {
-				let mut buf = [0u8; 1024];
-				let n = stream.read(&mut buf).unwrap_or(0);
-				let (status, body) = if buf[..n].starts_with(b"GET /block-height/0 ") {
+				// A read can return part of the request, so read the whole request line.
+				let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+				let mut request_line = String::new();
+				let _ = std::io::BufReader::new(&stream).read_line(&mut request_line);
+				let (status, body) = if request_line.starts_with("GET /block-height/0 ") {
 					("200 OK", genesis.as_str())
 				} else {
 					("404 Not Found", "")
@@ -2858,6 +2913,89 @@ mod tests {
 			.unwrap_or_else(|e| panic!("offline wallet did not open: {}", e.message()));
 			Self { wallet, _datadir: datadir }
 		}
+	}
+
+	/// Wait until `holder` has a wait registered, which cancel then ends.
+	#[cfg(feature = "uniffi")]
+	async fn spawn_registered_wait(
+		holder: &std::sync::Arc<crate::core::notification::NotificationHolder>,
+	) -> tokio::task::JoinHandle<Result<Option<types::WalletNotification>, Error>> {
+		let wait = tokio::spawn(holder.clone().next_notification());
+		while !holder.has_pending_wait() {
+			tokio::task::yield_now().await;
+		}
+		wait
+	}
+
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn a_dropped_notification_wait_leaves_the_holder_usable() {
+		use crate::core::notification::NotificationHolder;
+		use std::time::Duration;
+
+		let w = OfflineWallet::open("dropped-wait").await;
+		let holder = NotificationHolder::new(w.wallet.inner());
+
+		// Times out with nothing to receive, which drops the pending wait.
+		let dropped = tokio::time::timeout(
+			Duration::from_millis(20),
+			holder.clone().next_notification(),
+		).await;
+		assert!(dropped.is_err(), "a notification arrived on an idle wallet");
+		assert!(!holder.has_pending_wait());
+
+		let wait = spawn_registered_wait(&holder).await;
+		holder.cancel_next_notification_wait();
+		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
+	}
+
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn a_cancel_reaches_only_an_admitted_wait() {
+		use crate::core::notification::NotificationHolder;
+		use std::time::Duration;
+
+		let w = OfflineWallet::open("cancel-admitted").await;
+		let holder = NotificationHolder::new(w.wallet.inner());
+
+		// With no wait admitted, a cancel has nothing to end.
+		holder.cancel_next_notification_wait();
+		let early = tokio::time::timeout(
+			Duration::from_millis(20),
+			holder.clone().next_notification(),
+		).await;
+		assert!(early.is_err(), "an earlier cancel ended a later wait");
+
+		let wait = spawn_registered_wait(&holder).await;
+		let overlapping = holder.clone().next_notification().await;
+		assert!(overlapping.is_err(), "an overlapping wait was admitted");
+		assert!(holder.has_pending_wait(), "the overlapping call cleared the active wait");
+
+		holder.cancel_next_notification_wait();
+		assert!(wait.await.expect("the wait panicked").unwrap().is_none());
+	}
+
+	#[cfg(feature = "uniffi")]
+	#[tokio::test]
+	async fn an_overlapping_stop_waits_for_the_first() {
+		use std::future::Future;
+		use std::task::Poll;
+
+		let w = OfflineWallet::open("overlapping-stop").await;
+
+		// On this current-thread runtime the daemon only runs while the test
+		// awaits, so the first stop is still waiting for it when polled once.
+		w.wallet.start_daemon().unwrap();
+		let mut first = Box::pin(w.wallet.stop_daemon_wait());
+		let mut second = Box::pin(w.wallet.stop_daemon_wait());
+		let pending = std::future::poll_fn(|cx| Poll::Ready((
+			first.as_mut().poll(cx).is_pending(),
+			second.as_mut().poll(cx).is_pending(),
+		)));
+		assert_eq!(pending.await, (true, true), "a stop returned before the daemon stopped");
+
+		first.await.unwrap();
+		second.await.unwrap();
 	}
 
 	/// The FFI `Wallet::open` takes a `file://` URI, as Expo's

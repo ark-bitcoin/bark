@@ -784,7 +784,11 @@ impl EmergencyExitFeeEstimate {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OnchainBalance {
 	pub confirmed_sats: u64,
+	/// Unconfirmed, whether sent by this wallet or received.
 	pub pending_sats: u64,
+	/// Coinbase outputs that cannot be spent until they mature.
+	pub immature_sats: u64,
+	/// The sum of `confirmed_sats`, `pending_sats` and `immature_sats`.
 	pub total_sats: u64,
 }
 
@@ -793,6 +797,7 @@ impl From<bark::onchain::bdk_wallet::Balance> for OnchainBalance {
 		Self {
 			confirmed_sats: b.confirmed.to_sat(),
 			pending_sats: b.untrusted_pending.to_sat() + b.trusted_pending.to_sat(),
+			immature_sats: b.immature.to_sat(),
 			total_sats: b.total().to_sat(),
 		}
 	}
@@ -2920,6 +2925,20 @@ mod tests {
 		assert_eq!(args.gap_limit, None);
 		assert!(!args.skip_status_check);
 		assert!(!args.allow_partial);
+	}
+
+	#[test]
+	fn an_onchain_balance_accounts_for_immature_funds() {
+		let b: OnchainBalance = bark::onchain::bdk_wallet::Balance {
+			immature: bitcoin::Amount::from_sat(1),
+			trusted_pending: bitcoin::Amount::from_sat(10),
+			untrusted_pending: bitcoin::Amount::from_sat(100),
+			confirmed: bitcoin::Amount::from_sat(1_000),
+		}.into();
+		assert_eq!(b.immature_sats, 1);
+		assert_eq!(b.pending_sats, 110);
+		assert_eq!(b.confirmed_sats, 1_000);
+		assert_eq!(b.total_sats, b.confirmed_sats + b.pending_sats + b.immature_sats);
 	}
 
 	#[test]

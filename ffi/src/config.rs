@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(
 	feature = "wasm-web",
 	derive(tsify::Tsify),
@@ -62,6 +62,56 @@ pub struct Config {
 	/// wallet is opened or created.
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub vtxo_key_gap_limit: Option<u32>,
+}
+
+/// Prints `bitcoind_pass` and `server_access_token` as `<redacted>`.
+impl std::fmt::Debug for Config {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		// Destructured so that a new field cannot be left out of the output.
+		let Config {
+			server_address,
+			server_access_token,
+			esplora_address,
+			bitcoind_address,
+			bitcoind_cookiefile,
+			bitcoind_user,
+			bitcoind_pass,
+			vtxo_refresh_expiry_threshold,
+			vtxo_exit_margin,
+			board_lifetime,
+			htlc_recv_claim_delta,
+			fallback_fee_rate,
+			round_tx_required_confirmations,
+			daemon_sync_interval_secs,
+			offboard_required_confirmations,
+			daemon_manual_sync,
+			lightning_receive_claim_retries,
+			user_agent,
+			vtxo_key_gap_limit,
+		} = self;
+		let redact = |s: &Option<String>| s.as_ref().map(|_| "<redacted>");
+		f.debug_struct("Config")
+			.field("server_address", server_address)
+			.field("server_access_token", &redact(server_access_token))
+			.field("esplora_address", esplora_address)
+			.field("bitcoind_address", bitcoind_address)
+			.field("bitcoind_cookiefile", bitcoind_cookiefile)
+			.field("bitcoind_user", bitcoind_user)
+			.field("bitcoind_pass", &redact(bitcoind_pass))
+			.field("vtxo_refresh_expiry_threshold", vtxo_refresh_expiry_threshold)
+			.field("vtxo_exit_margin", vtxo_exit_margin)
+			.field("board_lifetime", board_lifetime)
+			.field("htlc_recv_claim_delta", htlc_recv_claim_delta)
+			.field("fallback_fee_rate", fallback_fee_rate)
+			.field("round_tx_required_confirmations", round_tx_required_confirmations)
+			.field("daemon_sync_interval_secs", daemon_sync_interval_secs)
+			.field("offboard_required_confirmations", offboard_required_confirmations)
+			.field("daemon_manual_sync", daemon_manual_sync)
+			.field("lightning_receive_claim_retries", lightning_receive_claim_retries)
+			.field("user_agent", user_agent)
+			.field("vtxo_key_gap_limit", vtxo_key_gap_limit)
+			.finish()
+	}
 }
 
 /// Compile-time default user-agent. Each language wrapper sets

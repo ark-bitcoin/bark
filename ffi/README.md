@@ -71,11 +71,16 @@ rustup target add wasm32-unknown-unknown
 On Linux the distro `clang` usually has wasm32 support built-in
 (`apt install clang llvm`).
 
-Set the env vars before building:
+On macOS, point the build at that LLVM:
 
 ```sh
-export CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang  # macOS
+export CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang
 export AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar
+```
+
+On Linux the distro tools need no override. Then build:
+
+```sh
 cargo check -p bark-ffi --features wasm-web --target wasm32-unknown-unknown
 ```
 
