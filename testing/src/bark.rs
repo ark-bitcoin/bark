@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
-use bark::{BarkNetwork, Config, OpenWalletArgs, WalletSeed};
+use bark::{AutoRefreshStrategy, BarkNetwork, Config, OpenWalletArgs, WalletSeed};
 use bark::actions::{WalletActionCheckpoint as Cp, arkoor_receive, arkoor_send, board, board_legacy, offboard, recovery};
 use bark::actions::lightning::{pay, receive};
 use bark::lock_manager::memory::MemoryLockManager;
@@ -255,15 +255,15 @@ impl Bark {
 		&self.config
 	}
 
-	/// Point the wallet at a new Ark server address.
+	/// Point the wallet at a new Ark server address. The other settings of
+	/// the config file stay as they are.
 	///
 	/// Useful after a server restart, which makes the server listen on a
 	/// new port.
 	pub async fn set_server_address(&mut self, address: impl Into<String>) {
-		self.config.server_address = address.into();
-		let config_path = self.datadir.join("config.toml");
-		fs::write(&config_path, config_toml(&self.config)).await
-			.expect("error writing bark config file");
+		let address = address.into();
+		self.config.server_address = address.clone();
+		self.update_config(|c| c.server_address = address).await;
 	}
 
 	pub fn timeout(&self) -> Option<Duration> {
@@ -515,6 +515,12 @@ impl Bark {
 
 	/// Set the bark's server address.
 	pub async fn set_ark_url(&self, srv: &dyn ToArkUrl) {
+		let ark_url = srv.ark_url();
+		self.update_config(|c| c.server_address = ark_url).await;
+	}
+
+	/// Change the bark's config file. The next command picks the change up.
+	pub async fn update_config(&self, f: impl FnOnce(&mut Config)) {
 		let config_path = self.datadir.join("config.toml");
 
 		// Read the config
@@ -522,7 +528,7 @@ impl Bark {
 		let mut config = toml::from_str::<Config>(&config_str).expect("Failed to parse config.toml");
 
 		// modify the config
-		config.server_address = srv.ark_url();
+		f(&mut config);
 
 		// Write the config
 		let config_str = config_toml(&config);
@@ -951,8 +957,17 @@ impl Bark {
 		self.run(["maintain"]).await;
 	}
 
+	/// Run maintenance with a delegated refresh. Bark 0.9.0 and older take a
+	/// flag; newer ones take the refresh strategy from the config, so this
+	/// switches the wallet to the delegated strategy for good.
 	pub async fn maintain_delegated(&self) {
-		self.run(["maintain", "--delegated"]).await;
+		let version = BarkVersion::parse(&self.instance_version().await);
+		if version > BarkVersion::parse("0.9.0") {
+			self.update_config(|c| c.auto_refresh_strategy = AutoRefreshStrategy::Delegated).await;
+			self.run(["maintain"]).await;
+		} else {
+			self.run(["maintain", "--delegated"]).await;
+		}
 	}
 
 	pub async fn board_and_confirm_and_register(&self, ctx: &TestContext, amount: Amount) -> Vec<VtxoId> {

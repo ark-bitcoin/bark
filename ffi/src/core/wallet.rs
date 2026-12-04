@@ -13,6 +13,7 @@ use ark::{ProtocolEncoding, VtxoId};
 
 use bark::WalletSeed;
 use bark::onchain::OnchainWalletTrait;
+use bark::refresh::MaintenanceRefresh;
 use bark::persist::BarkPersister;
 
 use crate::config::Config;
@@ -443,11 +444,6 @@ impl Wallet {
 	/// callers can trigger the scan on demand.
 	pub async fn sync_force_exited_vtxos(&self) -> Result<(), Error> {
 		self.inner.sync_force_exited_vtxos().await?;
-		Ok(())
-	}
-
-	pub async fn maintenance_delegated(&self) -> Result<(), Error> {
-		self.inner.maintenance_delegated().await?;
 		Ok(())
 	}
 
@@ -1256,9 +1252,15 @@ impl Wallet {
 		Ok(result.map(|s| format!("{:?}", s)))
 	}
 
+	/// Refresh the VTXOs that need it, as the config's auto-refresh strategy
+	/// says. Returns the status of the round for a self-signed refresh, or the
+	/// round state id of a delegated one.
 	pub async fn maintenance_refresh(&self) -> Result<Option<String>, Error> {
 		let result = self.inner.maintenance_refresh().await?;
-		Ok(result.map(|s| format!("{:?}", s)))
+		Ok(result.map(|r| match r {
+			MaintenanceRefresh::SelfSigned(status) => format!("{:?}", status),
+			MaintenanceRefresh::Delegated(state_id) => state_id.to_string(),
+		}))
 	}
 
 	pub async fn refresh_vtxos_delegated(

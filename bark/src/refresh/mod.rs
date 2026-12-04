@@ -2,7 +2,8 @@
 //!
 //! The wallet keeps a delegated refresh scheduled for every spendable VTXO,
 //! before its expiry, so an offline wallet still gets its VTXOs refreshed.
-//! An online wallet refreshes them itself first, in the must-refresh window.
+//! An online wallet refreshes them first, in the must-refresh window, as
+//! [crate::Config::auto_refresh_strategy] says.
 //!
 //! The [planner] decides what the server must hold, and
 //! [Wallet::flush_refresh_schedule] submits it. The schedule is the set of
@@ -38,12 +39,12 @@ use ark::tree::signed::UnlockHash;
 use bitcoin_ext::BlockHeight;
 use server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS;
 
-use crate::Wallet;
+use crate::{AutoRefreshStrategy, Wallet};
 use crate::daemon::tip_watcher::TipSubscription;
 use crate::lock_manager::LockGuard;
 use crate::movement::MovementStatus;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
-use crate::round::RoundFlowState;
+use crate::round::{RoundFlowState, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::{in_flight_vtxos_from_error, rejected_vtxos_from_error};
 use crate::vtxo::{FilterVtxos, RefreshStrategy};
@@ -53,6 +54,18 @@ pub(crate) const ROUNDS_DISABLED: &str = "the server has disabled round particip
 
 /// How long a flush waits for the schedule lock another process holds.
 const REFRESH_SCHEDULE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The refresh [Wallet::maintenance_refresh] made, as
+/// [crate::Config::auto_refresh_strategy] says.
+#[derive(Debug, Clone)]
+pub enum MaintenanceRefresh {
+	/// The wallet joined a round and signed the refresh itself. Holds the
+	/// status the round ended in.
+	SelfSigned(RoundStatus),
+	/// The wallet submitted a delegated refresh for the next round. Holds its
+	/// round state.
+	Delegated(RoundStateId),
+}
 
 /// A planned participation that did not get submitted.
 #[derive(Debug)]
@@ -318,6 +331,31 @@ impl Wallet {
 			last = Some(report);
 		}
 		Ok(last)
+	}
+
+	/// [Wallet::flush_refresh_schedule_if_due], then, with the delegated
+	/// [AutoRefreshStrategy], a delegated refresh for the next round of the
+	/// VTXOs that must be refreshed, if any. The daemon runs this.
+	///
+	/// The delegated refresh does not wait for a flush to be due: a plain
+	/// flush, such as the one [Wallet::sync] ends with, may have taken this
+	/// tip already. A VTXO a next-round refresh holds is not due again.
+	pub(crate) async fn flush_refresh_schedule_and_maintain_if_due(
+		&self,
+	) -> anyhow::Result<Option<Arc<FlushReport>>> {
+		let last = self.flush_refresh_schedule_if_due().await?;
+		if self.config().auto_refresh_strategy != AutoRefreshStrategy::Delegated
+			|| self.get_vtxos_to_refresh().await?.is_empty()
+		{
+			return Ok(last);
+		}
+
+		let request = RefreshRequest::Delegated { vtxos: Vec::new() };
+		let mgr = &self.inner.refresh;
+		let _running = mgr.running.lock().await;
+		let report = Arc::new(self.flush_refresh_schedule_with(Some(&request)).await?);
+		mgr.reports.send_replace(Some(report.clone()));
+		Ok(Some(report))
 	}
 
 	/// Keep the refresh schedule up to date until `tip` stops: flush now,

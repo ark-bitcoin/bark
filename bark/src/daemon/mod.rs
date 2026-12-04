@@ -16,7 +16,7 @@ use log::{info, trace, warn};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Wallet, WalletInner};
+use crate::{AutoRefreshStrategy, Wallet, WalletInner};
 use crate::daemon::tip_watcher::{TipSubscription, TipWatcher};
 use crate::utils::{RECONNECT_BACKOFF_MAX, ReconnectBackoff};
 
@@ -309,17 +309,16 @@ impl DaemonProcess {
 	}
 
 	async fn handle_round_event(&self, wallet: &Wallet, event: &RoundEvent) -> anyhow::Result<()> {
-		// Do a refresh if you need to
-		match &event {
-			&RoundEvent::Attempt(attempt) => {
-				if attempt.attempt_seq == 0 {
-					if let Err(err) = wallet.join_round_for_maintenance_refresh(attempt).await {
-						warn!("Failed to join round for maintenance refresh: {:#}", err);
-					}
-				};
-			},
-			_ => {},
-		};
+		// With the self-signed strategy, join the round to refresh what needs it.
+		// The delegated one submits its refreshes from the refresh schedule process.
+		if let RoundEvent::Attempt(attempt) = event
+			&& attempt.attempt_seq == 0
+			&& wallet.config().auto_refresh_strategy == AutoRefreshStrategy::SelfSigned
+		{
+			if let Err(err) = wallet.join_round_for_maintenance_refresh(attempt).await {
+				warn!("Failed to join round for maintenance refresh: {:#}", err);
+			}
+		}
 
 		wallet.progress_pending_rounds(Some(event)).await
 	}
@@ -546,7 +545,9 @@ impl DaemonProcess {
 	}
 
 	/// Flush the refresh schedule when refresh inputs change, on each new
-	/// block, and at shutdown.
+	/// block, and at shutdown. With the delegated [AutoRefreshStrategy], each
+	/// flush also submits a delegated refresh for the next round of the VTXOs
+	/// that must be refreshed.
 	///
 	/// The daemon version of [Wallet::run_refresh_manager]. It upgrades its
 	/// weak wallet reference only for each flush.
@@ -567,7 +568,7 @@ impl DaemonProcess {
 		loop {
 			if self.connected.load(Ordering::Relaxed) {
 				let Some(wallet) = self.wallet() else { break };
-				if let Err(e) = wallet.flush_refresh_schedule_if_due().await {
+				if let Err(e) = wallet.flush_refresh_schedule_and_maintain_if_due().await {
 					warn!("An error occurred while updating the scheduled refreshes: {e:#}");
 				}
 			}

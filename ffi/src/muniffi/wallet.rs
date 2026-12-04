@@ -178,11 +178,6 @@ impl Wallet {
 		run_async(async move { core.maintenance().await }).await
 	}
 
-	pub async fn maintenance_delegated(&self) -> Result<(), Error> {
-		let core = self.core.clone();
-		run_async(async move { core.maintenance_delegated().await }).await
-	}
-
 	// ------------------------------------------------------------------------
 	// Address
 	// ------------------------------------------------------------------------

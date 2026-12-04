@@ -464,11 +464,6 @@ impl Wallet {
 		Ok(self.core.maintenance().await?)
 	}
 
-	#[wasm_bindgen(js_name = maintenanceDelegated)]
-	pub async fn maintenance_delegated(&self) -> Result<(), JsError> {
-		Ok(self.core.maintenance_delegated().await?)
-	}
-
 	// -- Address --------------------------------------------------------------
 
 	#[wasm_bindgen(js_name = newAddress)]

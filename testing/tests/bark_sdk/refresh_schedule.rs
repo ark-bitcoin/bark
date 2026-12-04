@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bark::movement::MovementStatus;
 use bark::persist::models::{StoredRoundState, Unlocked};
+use bark::refresh::MaintenanceRefresh;
 use bark::round::RoundFlowKind;
 use bark::vtxo::VtxoLockHolder;
 use bitcoin_ext::{BlockDelta, BlockHeight};
@@ -224,7 +225,9 @@ async fn maintenance_self_signs_before_the_schedule_and_then_leaves_it_to_the_se
 			srv.trigger_round().await;
 		},
 	);
-	let status = res.expect("maintenance refresh").expect("a round was joined");
+	let Some(MaintenanceRefresh::SelfSigned(status)) = res.expect("maintenance refresh") else {
+		panic!("a round was joined");
+	};
 	assert!(status.is_success(), "{status:?}");
 	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("the round must finish");
