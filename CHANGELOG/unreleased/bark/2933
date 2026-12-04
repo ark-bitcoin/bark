@@ -1,0 +1,5 @@
+- Add a `POST /api/v1/wallet/parse-destination` endpoint to barkd
+  It parses a destination like `send` does, without paying it, and lists
+  every payment method it offers. Apps can show the options of a BIP 321 URI
+  and why an option can't be used, then pass the chosen `kind` to `send`.
+  [#2933](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2933)
