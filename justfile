@@ -71,7 +71,7 @@ check-lib-arithmetic:
 	cargo clippy -p ark-lib --tests
 
 check-fuzz:
-	cargo check --manifest-path fuzz/Cargo.toml
+	cargo check --manifest-path fuzz/Cargo.toml --all-targets
 
 check-release:
 	cargo check --release -p bark-cli -p bark-server
