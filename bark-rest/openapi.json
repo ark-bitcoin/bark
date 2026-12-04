@@ -3510,6 +3510,61 @@
         }
       }
     },
+    "/api/v1/wallet/parse-destination": {
+      "post": {
+        "tags": [
+          "wallet"
+        ],
+        "summary": "Parse a payment destination",
+        "description": "Parses a destination the same way the `send` endpoint does, without paying it, and lists every payment method it offers. Accepts an Ark address, BOLT11 invoice, BOLT12 offer, Lightning address, LNURL, bitcoin address, or BIP 321 URI. A BIP 321 URI can offer several methods, grouped by type rather than in URI order; the other formats offer one. Each option lists the problems that make it unusable, each with a `code` such as `network_mismatch`, and tells whether `send` needs an `amount_sat` or accepts a comment for it. Pass an option's `kind` as `method` to `send` to pay with that kind of option; when the destination offers several usable options of the same kind, `send` pays the first one. An option without a `kind` can't be paid with `send`. The option marked `is_default` is the one `send` picks without a `method`.",
+        "operationId": "parse_destination",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParseDestinationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the payment methods the destination offers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParseDestinationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The destination is not a valid payment string",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wallet/refresh/all": {
       "post": {
         "tags": [
@@ -7580,6 +7635,57 @@
           }
         }
       },
+      "ParseDestinationRequest": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "The destination to parse, in any format accepted by the `send`\nendpoint: an Ark address, a BOLT11 invoice, a BOLT12 offer, a lightning\naddress, LNURL, a bitcoin address or a BIP 321 URI"
+          }
+        }
+      },
+      "ParseDestinationResponse": {
+        "type": "object",
+        "description": "A parsed payment destination with every payment method it offers.",
+        "required": [
+          "options"
+        ],
+        "properties": {
+          "amount_sat": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The amount the destination asks for (in satoshis), if it carries one",
+            "minimum": 0
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label of a BIP 321 URI"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The message of a BIP 321 URI, or the description of an invoice or\noffer"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentOption"
+            },
+            "description": "The payment methods the destination offers. Options are grouped by\ntype, not listed in the order they appear in a BIP 321 URI."
+          }
+        }
+      },
       "PaymentMethod": {
         "type": "object",
         "title": "PaymentMethod",
@@ -7616,6 +7722,82 @@
           "ark",
           "lightning",
           "onchain"
+        ]
+      },
+      "PaymentOption": {
+        "type": "object",
+        "description": "A single payment method offered by a destination.",
+        "required": [
+          "method",
+          "is_default",
+          "requires_amount",
+          "supports_comment",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentOptionError"
+            },
+            "description": "Problems that make this option unusable, such as a network mismatch.\nThe option can only be paid when this list is empty."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "Whether the `send` endpoint picks this option when no `method` is given"
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentMethodKind",
+                "description": "The kind of the payment method. Pass it as `method` to the `send`\nendpoint to pay with this kind of option; `send` pays the first usable\noption of that kind. Empty for a method `send` can't pay, such as an\nArkade address. Such an option always has errors."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "method": {
+            "$ref": "#/components/schemas/PaymentMethod",
+            "description": "The payment method"
+          },
+          "requires_amount": {
+            "type": "boolean",
+            "description": "Whether paying with this option needs an `amount_sat` because neither\nthe destination nor the payment method carries an amount"
+          },
+          "supports_comment": {
+            "type": "boolean",
+            "description": "Whether this option supports a comment"
+          }
+        }
+      },
+      "PaymentOptionError": {
+        "type": "object",
+        "description": "A problem that makes a payment option unusable.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/PaymentOptionErrorCode",
+            "description": "The kind of problem"
+          },
+          "message": {
+            "type": "string",
+            "description": "A description of the problem"
+          }
+        }
+      },
+      "PaymentOptionErrorCode": {
+        "type": "string",
+        "description": "The kind of problem that makes a payment option unusable.",
+        "enum": [
+          "network_mismatch",
+          "invalid_ark_address",
+          "amount_mismatch",
+          "invalid_amount",
+          "unsupported"
         ]
       },
       "PendingBoardInfo": {
