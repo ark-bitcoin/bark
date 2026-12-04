@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use bark::AutoRefreshStrategy;
 use bark::movement::MovementStatus;
 use bark::persist::models::{StoredRoundState, Unlocked};
 use bark::refresh::MaintenanceRefresh;
@@ -289,3 +290,124 @@ async fn a_scheduled_request_only_moves_a_refresh_earlier() {
 		"scheduled refreshes that never ran leave no movement");
 }
 
+
+/// With the delegated strategy, maintenance moves a VTXO that must be
+/// refreshed to a delegated refresh in the next round, and returns without
+/// waiting for the round.
+#[tokio::test]
+async fn delegated_maintenance_refreshes_in_the_next_round() {
+	let ctx = TestContext::new("bark_sdk/delegated_maintenance_refreshes_in_the_next_round").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+	}).funded(btc(10)).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| {
+			c.daemon.manual_sync = true;
+			c.auto_refresh_strategy = AutoRefreshStrategy::Delegated;
+		})
+		.boarded(sat(300_000))
+		.create().await;
+	let [vtxo] = wallet.spendable_vtxos().await.expect("list vtxos")
+		.try_into().expect("one boarded vtxo");
+
+	// Inside the must-refresh window, with the scheduled height not close.
+	mine_to(&ctx, &srv, vtxo.expiry_height().saturating_sub(BlockDelta::new(20))).await;
+	wallet.chain().invalidate_caches().await;
+
+	let res = wallet.maintenance_refresh().await.expect("maintenance refresh");
+	let Some(MaintenanceRefresh::Delegated(state_id)) = res else {
+		panic!("a delegated refresh was submitted: {res:?}");
+	};
+	let next_round = only(scheduled_refreshes(&wallet).await, "the vtxo has one delegated refresh");
+	assert_eq!(next_round.id(), state_id);
+	assert_eq!(next_round.state().scheduled_height(), None, "it runs in the next round");
+
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
+		.expect("the next round runs the delegated refresh");
+	assert_eq!(finished.nb_input_vtxos, 1);
+}
+
+/// With the disabled strategy, maintenance refreshes nothing early, and the
+/// scheduled refresh still runs at its height.
+#[tokio::test]
+async fn disabled_maintenance_leaves_the_refresh_to_the_schedule() {
+	let ctx = TestContext::new("bark_sdk/disabled_maintenance_leaves_the_refresh_to_the_schedule").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+	}).funded(btc(10)).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| {
+			c.daemon.manual_sync = true;
+			c.auto_refresh_strategy = AutoRefreshStrategy::Disabled;
+		})
+		.boarded(sat(300_000))
+		.create().await;
+	let [vtxo] = wallet.spendable_vtxos().await.expect("list vtxos")
+		.try_into().expect("one boarded vtxo");
+	let height = vtxo.expiry_height().saturating_sub(SCHEDULE_BEFORE_EXPIRY);
+
+	mine_to(&ctx, &srv, vtxo.expiry_height().saturating_sub(BlockDelta::new(20))).await;
+	wallet.chain().invalidate_caches().await;
+	assert!(!wallet.get_vtxos_to_refresh().await.expect("due vtxos").is_empty(),
+		"the vtxo must be refreshed");
+
+	wallet.maintenance().await.expect("maintenance");
+	let res = wallet.maintenance_refresh().await.expect("maintenance refresh");
+	assert!(res.is_none(), "nothing is refreshed early: {res:?}");
+	let scheduled = only(scheduled_refreshes(&wallet).await, "the vtxo keeps its scheduled refresh");
+	assert_eq!(scheduled.state().scheduled_height(), Some(height));
+
+	mine_to(&ctx, &srv, height).await;
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
+		.expect("the server runs the scheduled refresh");
+	assert_eq!(finished.nb_input_vtxos, 1);
+}
+
+/// With the delegated strategy, the daemon submits a delegated refresh for
+/// the next round once a VTXO must be refreshed, instead of joining the
+/// round itself.
+#[tokio::test]
+async fn delegated_daemon_submits_a_next_round_refresh() {
+	let ctx = TestContext::new("bark_sdk/delegated_daemon_submits_a_next_round_refresh").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+	}).funded(btc(10)).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.auto_refresh_strategy = AutoRefreshStrategy::Delegated)
+		.boarded(sat(300_000))
+		.create().await;
+	let [vtxo] = wallet.spendable_vtxos().await.expect("list vtxos")
+		.try_into().expect("one boarded vtxo");
+
+	// A sync flushes the schedule at the new tip first, while the daemon is
+	// stopped. The daemon must still submit the delegated refresh when it
+	// starts again. The self-signed and disabled strategies keep the refresh
+	// at its scheduled height, so a next-round one can only come from the
+	// delegated strategy.
+	wallet.stop_daemon_wait().await.expect("stop daemon");
+	mine_to(&ctx, &srv, vtxo.expiry_height().saturating_sub(BlockDelta::new(20))).await;
+	wallet.chain().invalidate_caches().await;
+	wallet.sync().await;
+	assert!(scheduled_refreshes(&wallet).await.iter().all(|s| s.state().scheduled_height().is_some()),
+		"a sync submits no next-round refresh");
+	wallet.start_daemon().expect("start daemon");
+	async {
+		loop {
+			let states = scheduled_refreshes(&wallet).await;
+			if states.iter().any(|s| s.state().scheduled_height().is_none()) {
+				break;
+			}
+			tokio::time::sleep(poll_interval()).await;
+		}
+	}.wait(Duration::from_secs(30)).await;
+
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
+		.expect("the next round runs the delegated refresh");
+	assert_eq!(finished.nb_input_vtxos, 1);
+}
