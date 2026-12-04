@@ -896,6 +896,14 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			}
 		},
 	}
+
+	// The CLI runs no daemon, so flush the refresh schedule if the command
+	// changed it.
+	if wallet.refresh_manager().generation() != 0 {
+		if let Err(e) = wallet.shutdown_refresh_manager().await {
+			warn!("Error updating the scheduled refreshes: {:#}", e);
+		}
+	}
 	Ok(())
 }
 

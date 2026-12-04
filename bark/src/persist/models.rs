@@ -420,7 +420,8 @@ enum SerdeRoundFlowState<'a> {
 		scheduled_height: Option<BlockHeight>,
 	},
 
-	/// A delegated participation replacing itself with a fresh submission
+	/// A delegated participation that lost inputs, from wallets up to 0.9.0.
+	/// Loaded as canceled: the refresh schedule takes the rest up again.
 	Redelegating {
 		scheduled_height: Option<BlockHeight>,
 	},
@@ -458,11 +459,6 @@ impl<'a> From<&'a RoundFlowState> for SerdeRoundFlowState<'a> {
 					scheduled_height: *scheduled_height,
 				}
 			},
-			RoundFlowState::Redelegating { scheduled_height } => {
-				SerdeRoundFlowState::Redelegating {
-					scheduled_height: *scheduled_height,
-				}
-			},
 			RoundFlowState::InteractivePending => SerdeRoundFlowState::InteractivePending,
 			RoundFlowState::InteractiveOngoing { round_seq, attempt_seq, state } => {
 				SerdeRoundFlowState::InteractiveOngoing {
@@ -493,9 +489,7 @@ impl<'a> From<SerdeRoundFlowState<'a>> for RoundFlowState {
 			SerdeRoundFlowState::NonInteractivePending { unlock_hash, scheduled_height } => {
 				RoundFlowState::NonInteractivePending { unlock_hash, scheduled_height }
 			},
-			SerdeRoundFlowState::Redelegating { scheduled_height } => {
-				RoundFlowState::Redelegating { scheduled_height }
-			},
+			SerdeRoundFlowState::Redelegating { .. } => RoundFlowState::Canceled,
 			SerdeRoundFlowState::InteractivePending => RoundFlowState::InteractivePending,
 			SerdeRoundFlowState::InteractiveOngoing { round_seq, attempt_seq, state } => {
 				RoundFlowState::InteractiveOngoing {
@@ -563,8 +557,9 @@ mod test {
 	use bitcoin_ext::BlockHeight;
 
 	use crate::exit::{ExitState, ExitTxOrigin};
+	use crate::round::RoundFlowState;
 	use crate::vtxo::VtxoState;
-	use super::SerdeAttemptState;
+	use super::{SerdeAttemptState, SerdeRoundFlowState};
 
 	#[test]
 	/// Each struct stored as JSON in the database should have test to check for backwards compatibility
@@ -702,5 +697,23 @@ mod test {
 			},
 			_ => panic!("wrong variant"),
 		}
+	}
+
+	/// A `Redelegating` state from wallets up to 0.9.0 must load as canceled.
+	#[test]
+	fn test_serialized_redelegating_loads_as_canceled() {
+		// The shape up to 0.9.0: the variant held only the scheduled height.
+		#[derive(serde::Serialize)]
+		enum LegacyRoundFlowState {
+			Redelegating { scheduled_height: Option<BlockHeight> },
+		}
+
+		let legacy = rmp_serde::to_vec(&LegacyRoundFlowState::Redelegating {
+			scheduled_height: Some(BlockHeight::new(123_456)),
+		}).unwrap();
+		let flow = RoundFlowState::from(
+			rmp_serde::from_slice::<SerdeRoundFlowState>(&legacy).unwrap(),
+		);
+		assert!(matches!(flow, RoundFlowState::Canceled), "a redelegating state loads as canceled");
 	}
 }

@@ -443,6 +443,7 @@ pub mod nwc;
 pub mod onchain;
 pub mod payment_request;
 pub mod persist;
+pub mod refresh;
 pub mod round;
 pub mod subsystem;
 pub mod vtxo;
@@ -511,7 +512,7 @@ use ark::vtxo::{Full, PubkeyVtxoPolicy, VtxoRef, VTXO_DUST};
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockDelta, BlockHeight, TxStatus};
 use server_rpc::{
-	protos, ServerConnection, MAX_NB_REGISTER_VTXOS, MAX_NB_ROUND_PARTICIPATION_INPUTS,
+	protos, ServerConnection, MAX_NB_REGISTER_VTXOS,
 	MAX_NB_VTXO_IDS,
 };
 use server_rpc::protos::VtxoSpendState;
@@ -528,10 +529,11 @@ use crate::persist::BarkPersister;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
 #[cfg(feature = "socks5-proxy")]
 use crate::proxy::proxy_for_url;
-use crate::round::{RoundParticipation, RoundSecretNonces, RoundStatus};
+use crate::refresh::RefreshManager;
+use crate::round::{RoundFlowKind, RoundParticipation, RoundSecretNonces, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::rejected_vtxos_from_error;
-use crate::vtxo::{FilterVtxos, RefreshStrategy, VtxoFilter, VtxoStateKind, VtxoValidationError};
+use crate::vtxo::{FilterVtxos, VtxoFilter, VtxoStateKind, VtxoValidationError};
 use crate::vtxo::selection::{InputSelection, SelectedFeeInfos};
 
 #[cfg(all(feature = "wasm-web", feature = "socks5-proxy"))]
@@ -953,6 +955,10 @@ struct WalletInner {
 	/// recovery action drops its checkpoint when it is done, so this is where the
 	/// final report is read from.
 	finished_recovery: parking_lot::Mutex<Option<RecoveryReport>>,
+
+	/// Whether the scheduled delegated refreshes need a flush.
+	/// See [`crate::refresh`].
+	refresh: RefreshManager,
 }
 
 /// The central entry point for using this library as an Ark wallet.
@@ -1401,6 +1407,8 @@ impl Wallet {
 				config.change_vtxo_split_factor,
 			);
 		}
+		// A config built in code has not been through Config::load.
+		config.check_refresh_schedule()?;
 
 		let fingerprint = seed.fingerprint();
 		let lock_manager = if let Some(lm) = args.lock_manager {
@@ -1493,6 +1501,7 @@ impl Wallet {
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
 			round_secret_nonces: RoundSecretNonces::new(),
 			finished_recovery: parking_lot::Mutex::new(None),
+			refresh: RefreshManager::new(),
 		})};
 
 		ret.inner.exit.load().await
@@ -1573,6 +1582,7 @@ impl Wallet {
 			round_secret_nonces: RoundSecretNonces::new(),
 			#[cfg(feature = "nwc")]
 			nwc: parking_lot::Mutex::new(None),
+			refresh: RefreshManager::new(),
 		})};
 		(wallet, conn)
 	}
@@ -1996,9 +2006,9 @@ impl Wallet {
 		}
 
 		// Then if there are still some participations open, try to cancel them.
+		// Delegated ones cannot be: they are the scheduled refreshes.
 		let states = self.inner.db.get_pending_round_state_ids().await?;
 		for id in states {
-			debug!("Cancelling pending round participation {}", id);
 			let mut state = match self.lock_wait_round_state(id).await {
 				Ok(Some(s)) => s,
 				Ok(None) => continue, // round disappeared, not our problem
@@ -2007,6 +2017,10 @@ impl Wallet {
 					continue;
 				}
 			};
+			if state.state().flow_kind() == RoundFlowKind::DelegatedPending {
+				continue;
+			}
+			debug!("Cancelling pending round participation {}", id);
 			if let Err(e) = state.state_mut().try_cancel(self).await {
 				warn!("Error cancelling pending round: {:#}", e);
 			}
@@ -2074,6 +2088,8 @@ impl Wallet {
 		&self,
 		attempt: &RoundAttempt,
 	) -> anyhow::Result<Option<RoundStateId>> {
+		// Joining the attempt locks the inputs right away.
+		let _guard = self.lock_refresh_schedule().await?;
 		self.maintenance_refresh_retry_loop(|part| async move {
 			info!("Joining round {} for maintenance refresh ({} vtxos)",
 				attempt.round_seq, part.inputs.len());
@@ -2083,31 +2099,33 @@ impl Wallet {
 		}).await.context("failed to join round for maintenance refresh")
 	}
 
-	/// Checks VTXOs that are due to be refreshed, and schedules a delegated refresh if any
+	/// Checks VTXOs that are due to be refreshed, and submits a delegated
+	/// refresh for the next round if any, dropping inputs the server rejects.
+	/// Also updates the scheduled refreshes of the other VTXOs (see
+	/// [crate::refresh]).
 	///
 	/// This will include any VTXOs within the expiry threshold
 	/// ([Config::vtxo_refresh_expiry_threshold]) or at the server's maximum
 	/// exit depth. If there is at least one of those, it also includes VTXOs
 	/// that should be refreshed soon, for example those which are
-	/// uneconomical to exit due to onchain network conditions.
+	/// uneconomical to exit due to onchain network conditions. It leaves out
+	/// the inputs of a scheduled refresh the server may run already.
 	///
-	/// Returns a [RoundStateId] if a refresh is scheduled.
+	/// Returns a [RoundStateId] if a refresh is submitted for the next round.
 	pub async fn maybe_schedule_maintenance_refresh_delegated(
 		&self,
 	) -> anyhow::Result<Option<RoundStateId>> {
-		self.maintenance_refresh_retry_loop(|part| async move {
-			info!("Scheduling delegated maintenance refresh ({} vtxos)", part.inputs.len());
-			Ok(Some(self.join_next_round_delegated(part, Some(RoundMovement::Refresh)).await?.id()))
-		}).await.context("failed to schedule delegated maintenance refresh")
+		let states = self.request_delegated_refresh(Vec::new(), None).await
+			.context("failed to schedule delegated maintenance refresh")?;
+		Ok(states.first().map(|s| s.id()))
 	}
 
-	/// The retry loop shared by the interactive and delegated maintenance refreshes.
+	/// The retry loop of the interactive maintenance refresh.
 	///
 	/// Selects the VTXOs due for refresh (minus any the server has already rejected
 	/// as unusable), runs `attempt_refresh` for them, and if it fails naming unusable
-	/// inputs, drops those and retries — up to 10 times. Both submission modes
-	/// validate inputs synchronously, so a rejection surfaces here rather than
-	/// poisoning the batch forever; `attempt_refresh` is the only part that differs.
+	/// inputs, drops those and retries — up to 10 times. The submission validates
+	/// inputs synchronously, so a rejection surfaces here.
 	async fn maintenance_refresh_retry_loop<F, Fut>(
 		&self,
 		attempt_refresh: F,
@@ -2187,10 +2205,20 @@ impl Wallet {
 				// on this same event stream.
 				let state = self.lock_wait_round_state(state_id).await?
 					.context("maintenance refresh round state vanished after joining")?;
-				return Ok(Some(self.drive_round_state(state, &mut events).await?));
+				let status = self.drive_round_state(state, &mut events).await?;
+				self.flush_refresh_schedule_after_round().await;
+				return Ok(Some(status));
 			}
 		}
 		Ok(None)
+	}
+
+	/// Update the scheduled refreshes after a round the caller drove to its end.
+	/// Errors are only logged: the round itself succeeded.
+	async fn flush_refresh_schedule_after_round(&self) {
+		if let Err(e) = self.flush_refresh_schedule_if_due().await {
+			warn!("Error updating the scheduled refreshes: {:#}", e);
+		}
 	}
 
 	/// Sync offchain wallet and update onchain fees. This is a much more lightweight alternative
@@ -2198,6 +2226,9 @@ impl Wallet {
 	///
 	/// Notes:
 	/// - Exits are only synced if we detect onchain activity which has force-exited our VTXO.
+	/// - Then the scheduled refreshes are updated if something changed (see
+	///   [crate::refresh]). This submits participations for VTXOs without one.
+	///   The fee is paid only when the round runs, near the VTXO's expiry.
 	pub async fn sync(&self) {
 		self.inner.chain.invalidate_caches().await;
 
@@ -2268,6 +2299,9 @@ impl Wallet {
 				}
 			}
 		);
+
+		// Last: the syncs above can store new VTXOs and free inputs.
+		self.flush_refresh_schedule_after_round().await;
 	}
 
 	/// Sync the status of emergency exits
@@ -2425,23 +2459,13 @@ impl Wallet {
 
 	/// Builds a participation that refreshes `vtxos` into a single new VTXO.
 	///
-	/// With more than [MAX_NB_ROUND_PARTICIPATION_INPUTS] VTXOs, only those
+	/// With more VTXOs than the server takes in one participation, only those
 	/// that expire first are included. Returns [None] if `vtxos` is empty.
 	pub async fn build_refresh_participation<V: VtxoRef>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<Option<RoundParticipation>> {
 		self.inner_build_refresh_participation(vtxos, None).await
-	}
-
-	/// Same as [Wallet::build_refresh_participation], with the refresh fee
-	/// calculated at `height`.
-	pub async fn build_scheduled_refresh_participation<V: VtxoRef>(
-		&self,
-		vtxos: impl IntoIterator<Item = V>,
-		height: BlockHeight,
-	) -> anyhow::Result<Option<RoundParticipation>> {
-		self.inner_build_refresh_participation(vtxos, Some(height)).await
 	}
 
 	/// Shared by the refresh builders; `height` defaults to the chain tip.
@@ -2476,24 +2500,25 @@ impl Wallet {
 			vtxos
 		};
 
-		// The server refuses more inputs, so refresh the ones expiring first
-		// and leave the rest for a later round.
-		if vtxos.len() > MAX_NB_ROUND_PARTICIPATION_INPUTS {
-			warn!("Refreshing only the {} of {} VTXOs that expire first",
-				MAX_NB_ROUND_PARTICIPATION_INPUTS, vtxos.len(),
-			);
-			vtxos.sort_by_key(|v| v.expiry_height());
-			vtxos.truncate(MAX_NB_ROUND_PARTICIPATION_INPUTS);
-		}
-		let total_amount = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
-
 		if vtxos.is_empty() {
 			info!("Skipping refresh since no VTXOs are provided.");
 			return Ok(None);
 		}
 
-		// Calculate refresh fees
+		// The server refuses more inputs than its cap, so refresh the ones
+		// expiring first and leave the rest for a later round.
 		let (_, ark_info) = self.require_server().await?;
+		let max_inputs = self.planner_config(&ark_info).max_inputs;
+		if vtxos.len() > max_inputs {
+			warn!("Refreshing only the {} of {} VTXOs that expire first",
+				max_inputs, vtxos.len(),
+			);
+			vtxos.sort_by_key(|v| v.expiry_height());
+			vtxos.truncate(max_inputs);
+		}
+		let total_amount = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
+
+		// Calculate refresh fees
 		let refresh_height = match height {
 			Some(height) => height,
 			None => self.inner.chain.tip().await?,
@@ -2507,6 +2532,23 @@ impl Wallet {
 		info!("Refreshing {} VTXOs (total amount = {}, fee = {}, output = {}).",
 			vtxos.len(), total_amount, fee, output_amount,
 		);
+		// Check the single output before a key is derived for it, so a
+		// refresh the server refuses costs no key.
+		if let Some(max) = ark_info.max_vtxo_amount {
+			ensure!(output_amount <= max,
+				"the refresh output of {} exceeds the server's maximum VTXO amount of {}",
+				output_amount, max,
+			);
+		}
+		match ark_info.max_round_amount {
+			Some(max) if max == Amount::ZERO => bail!(refresh::ROUNDS_DISABLED),
+			Some(max) => ensure!(output_amount <= max,
+				"the refresh output of {} exceeds the server's maximum round amount of {}",
+				output_amount, max,
+			),
+			None => {},
+		}
+
 		let (user_keypair, _) = self.derive_store_next_keypair().await?;
 		let req = VtxoRequest {
 			policy: VtxoPolicy::Pubkey(PubkeyVtxoPolicy { user_pubkey: user_keypair.public_key() }),
@@ -2522,9 +2564,11 @@ impl Wallet {
 
 	/// This will refresh the provided VTXOs in an interactive round and wait until end
 	///
-	/// A round participation takes at most [MAX_NB_ROUND_PARTICIPATION_INPUTS]
-	/// VTXOs, so only the ones that expire first are refreshed. The rest stay
-	/// as they are, to refresh in another call.
+	/// With more VTXOs than the server takes in one participation, only the
+	/// ones that expire first are refreshed. The rest stay for another call.
+	///
+	/// VTXOs that must or should be refreshed are added too (see
+	/// [Wallet::interactive_refresh_set]).
 	///
 	/// Returns the [RoundStatus] of the round if a successful refresh occurred.
 	/// It will return [None] if no [Vtxo] needed to be refreshed.
@@ -2532,65 +2576,99 @@ impl Wallet {
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<Option<RoundStatus>> {
-		let participation = match self.build_refresh_participation(vtxos).await? {
-			Some(participation) => participation,
+		let vtxos = vtxos.into_iter().map(|v| v.vtxo_id()).collect::<Vec<_>>();
+		if vtxos.is_empty() {
+			return Ok(None);
+		}
+		let state = match self.join_next_round_refresh(vtxos).await? {
+			Some(state) => state,
 			None => return Ok(None),
 		};
 
-		Ok(Some(self.participate_round(participation, Some(RoundMovement::Refresh)).await?))
+		info!("Waiting for a round start...");
+		let mut events = self.subscribe_round_events().await?;
+		let status = self.drive_round_state(state, &mut events).await?;
+		self.flush_refresh_schedule_after_round().await;
+		Ok(Some(status))
 	}
 
-	/// This will refresh the provided VTXOs in delegated (non-interactive) mode
+	/// Register an interactive refresh of `vtxos` for the next round.
 	///
-	/// Like [Wallet::refresh_vtxos], it refreshes at most
-	/// [MAX_NB_ROUND_PARTICIPATION_INPUTS] VTXOs, the ones that expire first.
+	/// Does not wait for the round: the caller or the daemon drives it.
+	/// VTXOs that must or should be refreshed are added too (see
+	/// [Wallet::interactive_refresh_set]).
+	///
+	/// Like [Wallet::refresh_vtxos], it refreshes at most as many VTXOs as the
+	/// server takes in one participation, the ones that expire first.
 	/// The inputs of the returned state's participation are the VTXOs that
 	/// were included.
 	///
-	/// Returns the [StoredRoundState] which can be used to track the round's
-	/// progress later by calling sync. It will return [None] if no [Vtxo]
-	/// needed to be refreshed.
+	/// Returns [None] if there is nothing to refresh.
+	pub async fn join_next_round_refresh(
+		&self,
+		vtxos: Vec<VtxoId>,
+	) -> anyhow::Result<Option<StoredRoundState>> {
+		// Held only until registration: a flush then leaves the inputs alone.
+		let _guard = self.lock_refresh_schedule().await?;
+		let set = self.interactive_refresh_set(vtxos).await?;
+		let participation = match self.build_refresh_participation(set).await? {
+			Some(participation) => participation,
+			None => return Ok(None),
+		};
+		Ok(Some(self.join_next_round(participation, Some(RoundMovement::Refresh)).await?))
+	}
+
+	/// This will refresh all provided VTXOs in delegated (non-interactive)
+	/// mode, in the next round. VTXOs that must or should be refreshed are
+	/// added too (see [Wallet::request_delegated_refresh]).
+	///
+	/// Returns the [StoredRoundState] holding the first provided VTXO, to
+	/// track the round with sync. Returns [None] if no [Vtxo] was provided.
 	pub async fn refresh_vtxos_delegated<V: VtxoRef>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
-		let part = match self.build_refresh_participation(vtxos).await? {
-			Some(participation) => participation,
-			None => return Ok(None),
-		};
-
-		Ok(Some(self.join_delegated_round(
-			part, Some(RoundMovement::Refresh), None,
-		).await?))
+		self.refresh_vtxos_delegated_at(vtxos, None).await
 	}
 
 	/// Same as [Wallet::refresh_vtxos_delegated] but it schedules the refresh for
 	/// the given block height instead of the next round (see [Wallet::join_delegated_round]).
+	/// A VTXO scheduled earlier keeps its schedule, and the returned state
+	/// is the one holding it.
 	pub async fn refresh_vtxos_scheduled<V: VtxoRef>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
 		scheduled_height: BlockHeight,
 	) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
-		let part = match self
-			.build_scheduled_refresh_participation(vtxos, scheduled_height).await?
-		{
-			Some(participation) => participation,
-			None => return Ok(None),
-		};
+		self.refresh_vtxos_delegated_at(vtxos, Some(scheduled_height)).await
+	}
 
-		Ok(Some(self.join_delegated_round(
-			part, Some(RoundMovement::Refresh), Some(scheduled_height),
-		).await?))
+	async fn refresh_vtxos_delegated_at<V: VtxoRef>(
+		&self,
+		vtxos: impl IntoIterator<Item = V>,
+		scheduled_height: Option<BlockHeight>,
+	) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
+		let vtxos = vtxos.into_iter().map(|v| v.vtxo_id()).collect::<Vec<_>>();
+		let first = match vtxos.first() {
+			Some(id) => *id,
+			None => {
+				info!("Skipping refresh since no VTXOs are provided.");
+				return Ok(None);
+			},
+		};
+		let states = self.request_delegated_refresh(vtxos, scheduled_height).await?;
+		Ok(states.into_iter().find(|s| {
+			s.state().participation().inputs.iter().any(|v| v.id() == first)
+		}))
 	}
 
 	/// This will find all VTXOs that meets must-refresh criteria. Then, if there are some VTXOs to
-	/// refresh, it will also add those that meet should-refresh criteria.
+	/// refresh, it will also add those that meet should-refresh criteria. It leaves out the
+	/// inputs of a scheduled refresh the server may run already.
 	pub async fn get_vtxos_to_refresh(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		let vtxos = self.spendable_vtxos_with(&RefreshStrategy::should_refresh_if_must(
-			self,
-			self.inner.chain.tip().await?,
-			self.inner.chain.fee_rates().await.fast,
-		)).await?;
+		let ids = self.interactive_refresh_set(Vec::new()).await?;
+		let mut vtxos = self.spendable_vtxos().await?;
+		vtxos.retain(|v| ids.contains(&v.id()));
 		Ok(vtxos)
 	}
 

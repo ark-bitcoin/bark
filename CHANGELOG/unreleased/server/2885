@@ -1,0 +1,12 @@
+- Report the scheduled height in the round participation status
+  A wallet that rebuilds a delegated participation from the server keeps the
+  height its refresh was scheduled for.
+  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+- Advertise the round participation limits in `ArkInfo`
+  `max_round_participation_inputs` (1000) and `max_round_amount` let
+  clients keep their round participations within what the server accepts.
+  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+- Name the in-flight inputs in a refused `RequestArkoorCosign`
+  An input another request of the client holds is listed under
+  `in-flight-inputs`, so the client retries instead of giving up.
+  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)

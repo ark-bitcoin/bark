@@ -112,7 +112,10 @@ async fn balance_follows_delegated_round() {
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	let balance = sync_until(&ctx, &wallet, |b| b.pending_in_round == Amount::ZERO).await;
 	assert_eq!(balance.spendable, AMOUNT, "confirmed delegated round: {balance:?}");
-	assert!(wallet.pending_round_states().await.expect("round states").is_empty(),
+	assert!(
+		wallet.pending_round_states().await.expect("round states").iter().all(|s| {
+			s.state().participation().inputs.iter().all(|v| !ids.contains(&v.id()))
+		}),
 		"the delegated participation must be finished",
 	);
 	let new_ids = wallet.spendable_vtxos().await.expect("list vtxos")
@@ -148,17 +151,17 @@ async fn balance_sets_aside_expired_vtxos() {
 	assert_eq!(balance.total(), AMOUNT, "expired: {balance:?}");
 	assert!(!balance.has_pending(), "nothing holds an expired VTXO: {balance:?}");
 
-	// Maintenance refreshes it in the next round.
-	let (res, _) = tokio::join!(
-		wallet.maintenance_refresh(),
-		async {
-			tokio::time::sleep(Duration::from_secs(2)).await;
-			srv.trigger_round().await;
-		},
-	);
-	res.expect("maintenance refresh");
+	// The VTXO's scheduled refresh is past its height, so maintenance leaves
+	// it to the server, which runs it in the next round.
+	let res = wallet.maintenance_refresh().await.expect("maintenance refresh");
+	assert!(res.is_none(), "the scheduled refresh is about to run: {res:?}");
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
+		.expect("the round must run the scheduled refresh");
+	assert_eq!(finished.nb_input_vtxos, 1, "the expired VTXO is refreshed");
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
-	let balance = sync_until(&ctx, &wallet, |b| b.pending_in_round == Amount::ZERO).await;
-	assert_eq!(balance.spendable, AMOUNT, "refreshed: {balance:?}");
+	let balance = sync_until(&ctx, &wallet, |b| b.spendable == AMOUNT).await;
+	assert_eq!(balance.pending_in_round, Amount::ZERO, "refreshed: {balance:?}");
 	assert_eq!(balance.needs_refresh, Amount::ZERO, "refreshed: {balance:?}");
 }

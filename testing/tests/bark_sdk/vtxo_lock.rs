@@ -3,6 +3,7 @@
 use ark::VtxoId;
 
 use ark_testing::{TestContext, btc};
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 use bark::movement::MovementId;
 use bark::vtxo::{VtxoLockHolder, VtxoState};
@@ -105,8 +106,10 @@ async fn unlock_returns_vtxo_to_spendable() {
 	wallet.lock_vtxos(vec![vtxo_id], Some(holder.clone())).await
 		.expect("lock should succeed");
 
+	let generation = refresh_generation(&wallet);
 	wallet.unlock_vtxos(vec![vtxo_id], Some(holder)).await
 		.expect("unlock should succeed");
+	assert_scheduled_since(&wallet, generation).await;
 
 	let state = wallet.get_vtxo_by_id(vtxo_id).await.expect("get vtxo").state;
 	assert!(

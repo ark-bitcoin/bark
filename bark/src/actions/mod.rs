@@ -435,7 +435,8 @@ impl<T, E: IntoAdvanceError> IntoAdvanceResult<T> for Result<T, E> {
 /// Extension trait that maps tonic status codes associated with rejection into
 /// the abort category and retry otherwise
 trait RetryUnlessRejected<T> {
-	/// Map the error to a [AdvanceError::Retry] unless it's a rejection
+	/// Map the error to a [AdvanceError::Retry] unless it is a rejection that
+	/// waiting cannot get past
 	///
 	/// See [StatusExt::is_rejection] for more info about rejections.
 	fn retry_unless_rejected(self) -> Result<T, AdvanceError>;
@@ -443,24 +444,27 @@ trait RetryUnlessRejected<T> {
 
 impl<T> RetryUnlessRejected<T> for Result<T, tonic::Status> {
 	fn retry_unless_rejected(self) -> Result<T, AdvanceError> {
-		self.map_err(|e| if e.is_rejection() {
-			AdvanceError::Abort(e.into())
-		} else {
-			AdvanceError::Retry(e.into())
-		})
+		self.map_err(anyhow::Error::from).retry_unless_rejected()
 	}
 }
 
 impl<T> RetryUnlessRejected<T> for anyhow::Result<T> {
 	fn retry_unless_rejected(self) -> Result<T, AdvanceError> {
-		self.map_err(|e| {
-			if let Some(s) = e.downcast_ref::<tonic::Status>() && s.is_rejection() {
-				AdvanceError::Abort(e.into())
-			} else {
-				AdvanceError::Retry(e.into())
-			}
+		self.map_err(|e| match e.downcast_ref::<tonic::Status>() {
+			Some(s) if is_final_rejection(s) => AdvanceError::Abort(e),
+			// The action stays pending, so the error must not read as a failure.
+			Some(s) if !s.in_flight_vtxos().is_empty() => AdvanceError::Retry(e.context(
+				"an input is in flight in another request; the action stays pending and is retried",
+			)),
+			_ => AdvanceError::Retry(e),
 		})
 	}
+}
+
+/// A rejection that a retry cannot get past. A rejection over inputs in
+/// flight in another request only has to wait for that request.
+fn is_final_rejection(status: &tonic::Status) -> bool {
+	status.is_rejection() && status.in_flight_vtxos().is_empty()
 }
 
 /// Whether to double-drive each action step to check reentrancy, set via the

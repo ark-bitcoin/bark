@@ -16,6 +16,7 @@ use bark::vtxo::VtxoState;
 use ark_testing::{TestContext, btc, sat};
 use ark_testing::balance::assert_balance_consistent;
 use ark_testing::daemon::captaind::{self, ArkClient};
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 use server_rpc::protos;
 
 /// An address that lists no delivery mechanism this bark can use is refused
@@ -73,12 +74,16 @@ async fn send_to_address_without_delivery_succeeds() {
 		vec![],
 	);
 
+	let generation = refresh_generation(&sender);
 	sender.send_arkoor_payment(&address, sat(100_000)).await
 		.expect("send to a delivery-less address must succeed");
 
 	// The send ran to completion and only the change remains spendable.
 	assert!(sender.pending_arkoor_sends().await.unwrap().is_empty());
 	assert_eq!(assert_balance_consistent(&sender, false).await.spendable, sat(300_000));
+
+	// The change gets a scheduled refresh.
+	assert_scheduled_since(&sender, generation).await;
 }
 
 /// Each arkoor send returns the movement that records it, also when two
@@ -99,6 +104,11 @@ async fn send_returns_its_movement_id() {
 	let first = sender.send_arkoor_payment(&address, sat(10_000)).await.expect("first send");
 	let second = sender.send_arkoor_payment(&address, sat(10_000)).await.expect("second send");
 	assert_ne!(first, second);
+
+	// The receiver stores both payments on its next sync, and schedules them.
+	let generation = refresh_generation(&receiver);
+	receiver.sync().await;
+	assert_scheduled_since(&receiver, generation).await;
 
 	let history = sender.history().await.expect("history");
 	let mut arkoor_ids = history.iter()

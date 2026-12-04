@@ -259,7 +259,6 @@ impl RoundState {
 	pub fn flow_kind(&self) -> RoundFlowKind {
 		match self.flow {
 			RoundFlowState::NonInteractivePending { .. } => RoundFlowKind::DelegatedPending,
-			RoundFlowState::Redelegating { .. } => RoundFlowKind::DelegatedPending,
 			RoundFlowState::InteractivePending => RoundFlowKind::Pending,
 			RoundFlowState::InteractiveOngoing { .. } => RoundFlowKind::Ongoing,
 			RoundFlowState::Finished { .. } => RoundFlowKind::AwaitingConfirmations,
@@ -272,7 +271,6 @@ impl RoundState {
 	pub fn scheduled_height(&self) -> Option<BlockHeight> {
 		match self.flow {
 			RoundFlowState::NonInteractivePending { scheduled_height, .. } => scheduled_height,
-			RoundFlowState::Redelegating { scheduled_height } => scheduled_height,
 			_ => None,
 		}
 	}
@@ -281,7 +279,6 @@ impl RoundState {
 	pub fn unlock_hash(&self) -> Option<UnlockHash> {
 		match self.flow {
 			RoundFlowState::NonInteractivePending { unlock_hash, .. } => Some(unlock_hash),
-			RoundFlowState::Redelegating { .. } => None,
 			RoundFlowState::InteractivePending => None,
 			RoundFlowState::InteractiveOngoing { .. } => None,
 			RoundFlowState::Failed { .. } => None,
@@ -293,7 +290,6 @@ impl RoundState {
 	pub fn funding_tx(&self) -> Option<&Transaction> {
 		match self.flow {
 			RoundFlowState::NonInteractivePending { .. } => None,
-			RoundFlowState::Redelegating { .. } => None,
 			RoundFlowState::InteractivePending => None,
 			RoundFlowState::InteractiveOngoing { .. } => None,
 			RoundFlowState::Failed { .. } => None,
@@ -309,7 +305,6 @@ impl RoundState {
 	pub fn ongoing_participation(&self) -> bool {
 		match self.flow {
 			RoundFlowState::NonInteractivePending { .. } => false,
-			RoundFlowState::Redelegating { .. } => false,
 			RoundFlowState::InteractivePending => true,
 			RoundFlowState::InteractiveOngoing { .. } => true,
 			RoundFlowState::Failed { .. } => false,
@@ -330,9 +325,7 @@ impl RoundState {
 	/// or if it was already canceled or failed
 	pub async fn try_cancel(&mut self, wallet: &Wallet) -> anyhow::Result<bool> {
 		let ret = match self.flow {
-			RoundFlowState::NonInteractivePending { .. }
-				| RoundFlowState::Redelegating { .. }
-			=> {
+			RoundFlowState::NonInteractivePending { .. } => {
 				//TODO(stevenroose) we have to cancel with server
 				bail!("it is currently not yet possible to cancel pending delegated rounds");
 			},
@@ -380,15 +373,10 @@ impl RoundState {
 			return Ok(None);
 		}
 
+		// Only an interactive participation is shrunk, and it has no
+		// scheduled height.
 		let nb_remaining = remaining.len();
-		let participation = match self.scheduled_height() {
-			Some(scheduled_height) => {
-				wallet.build_scheduled_refresh_participation(remaining, scheduled_height).await
-			},
-			None => {
-				wallet.build_refresh_participation(remaining).await
-			},
-		};
+		let participation = wallet.build_refresh_participation(remaining).await;
 
 		let built = match participation {
 			Ok(p) => p,
@@ -452,76 +440,6 @@ impl RoundState {
 		}
 		self.participation = participation;
 		Ok(())
-	}
-
-	/// Replace this participation with a fresh submission of the inputs it
-	/// has left, and hand the movement over. It ends up canceled, not
-	/// failed: it is replaced, not abandoned.
-	///
-	/// Runs from the persisted [RoundFlowState::Redelegating], so a crash can
-	/// enter it twice. It then skips the submission when a replacement
-	/// already holds our movement.
-	async fn finish_redelegation(
-		&mut self,
-		wallet: &Wallet,
-		scheduled_height: Option<BlockHeight>,
-	) -> anyhow::Result<RoundStatus> {
-		let submitted = match self.movement_id {
-			Some(mid) => {
-				// Check if the round participation was already replaced by a new one.
-				// If so, we just need to drop the current one.
-				let pending_rounds = wallet.pending_round_states().await?;
-				pending_rounds.iter().any(|stored| {
-					let state = stored.state();
-					state.movement_id == Some(mid) && matches!(state.flow,
-						RoundFlowState::NonInteractivePending { .. } | RoundFlowState::Finished { .. }
-					)
-				})
-			},
-			None => false,
-		};
-
-		if submitted {
-			info!("Re-delegated round participation was already submitted; dropping the \
-				participation it replaced",
-			);
-		} else {
-			// Shrink against the inputs as they are now: more may have gone.
-			// Read-only: the replacement locks at its own attempt start.
-			let holder = self.lock_holder();
-			let lost = wallet.unavailable_vtxos(&self.participation.inputs, holder).await?;
-			let shrunk = match self.try_shrink_participation(wallet, &lost).await? {
-				Some(p) => p,
-				None => {
-					info!("Delegated round participation cannot be shrunk after losing \
-						{} input(s); dropping it", lost.len(),
-					);
-					self.flow = RoundFlowState::Canceled;
-					persist_round_failure(wallet, &self.participation, self.movement_id).await
-						.context("failed to persist dropped delegated round failure")?;
-					return Ok(RoundStatus::Canceled);
-				},
-			};
-
-			let resubmitted = wallet.join_delegated_round_inner(
-				shrunk, self.movement_id, scheduled_height,
-			).await.context("failed to re-delegate round participation")?;
-			info!("Re-delegated round participation as #{} without its {} lost input(s)",
-				resubmitted.id(), lost.len(),
-			);
-
-			if let Some(mid) = self.movement_id {
-				wallet.sync_movement_to_participation(
-					mid, resubmitted.state().participation(),
-				).await?;
-			}
-		}
-
-		// The replacement owns the movement now, so drop our claim. A later
-		// sync must not fail a movement that is no longer ours.
-		self.movement_id = None;
-		self.flow = RoundFlowState::Canceled;
-		Ok(RoundStatus::Canceled)
 	}
 
 	/// Lock the inputs this participation can still claim for a starting round
@@ -689,7 +607,6 @@ impl RoundState {
 				};
 			},
 			RoundFlowState::NonInteractivePending { .. }
-				| RoundFlowState::Redelegating { .. }
 				| RoundFlowState::Finished { .. }
 				| RoundFlowState::Failed { .. }
 				| RoundFlowState::Canceled => return false,
@@ -709,11 +626,6 @@ impl RoundState {
 			},
 
 			RoundFlowState::InteractiveOngoing { .. } => Ok(SyncStep::Done(RoundStatus::Pending)),
-
-			RoundFlowState::Redelegating { scheduled_height } => {
-				self.finish_redelegation(wallet, scheduled_height).await.map(SyncStep::Done)
-			},
-
 			RoundFlowState::InteractivePending => {
 				// A pending participation does not lock its inputs, so another
 				// operation can have taken one while it waited. Read-only: it
@@ -742,6 +654,19 @@ impl RoundState {
 				Ok(SyncStep::Done(RoundStatus::Failed { error: error.clone() }))
 			},
 			RoundFlowState::Canceled => {
+				// A legacy re-delegating state loads as canceled. If its
+				// replacement holds the movement, leave the inputs to it.
+				if let Some(movement_id) = self.movement_id {
+					let replaced = wallet.pending_round_states().await?.iter().any(|s| {
+						s.state().movement_id == Some(movement_id) && matches!(s.state().flow,
+							RoundFlowState::NonInteractivePending { .. } | RoundFlowState::Finished { .. }
+						)
+					});
+					if replaced {
+						self.movement_id = None;
+						return Ok(SyncStep::Done(RoundStatus::Canceled));
+					}
+				}
 				persist_round_failure(wallet, &self.participation, self.movement_id).await
 					.context("failed to persist round failure")?;
 				Ok(SyncStep::Done(RoundStatus::Canceled))
@@ -750,34 +675,67 @@ impl RoundState {
 			RoundFlowState::NonInteractivePending { unlock_hash, scheduled_height } => {
 				// A pending participation does not lock its inputs either, and
 				// the server drops one as soon as one input is consumed, which
-				// kills the refresh of the others. Resubmit them before we ask
-				// about a participation the server no longer holds.
+				// kills the refresh of the others. An input counts as consumed
+				// once it is spent, exited or gone, not merely locked: a lock
+				// can still be released. The server dropped the participation:
+				// drop it here too, and let the refresh schedule take the rest.
 				//
-				// NB: only while some inputs remain. Losing every input is
+				// NB: only while some inputs remain, or while the participation
+				// is scheduled past the tip. Losing every input is otherwise
 				// indistinguishable from this participation's own round
 				// consuming them, so progress_delegated handles that case.
 				//
-				// Only record the decision here; the next sync carries it out.
 				// Read-only: a pending participation must not claim an input
 				// an interactive registration can still take.
-				let holder = self.lock_holder();
-				let lost = wallet.unavailable_vtxos(&self.participation.inputs, holder).await?;
-				if !lost.is_empty() && lost.len() < self.participation.inputs.len() {
+				let tip = wallet.inner.chain.tip().await?;
+				let before_height = scheduled_height.is_some_and(|h| h > tip);
+				let lost = wallet.gone_vtxos(&self.participation.inputs).await?;
+				let all_lost = lost.len() == self.participation.inputs.len();
+				if !lost.is_empty() && (!all_lost || before_height) {
 					info!("Delegated round participation lost {} of its {} input(s); \
-						re-delegating the rest", lost.len(), self.participation.inputs.len(),
+						dropping it so the rest gets rescheduled",
+						lost.len(), self.participation.inputs.len(),
 					);
-					self.flow = RoundFlowState::Redelegating { scheduled_height };
-					return Ok(SyncStep::Done(RoundStatus::Pending));
+					self.flow = RoundFlowState::Canceled;
+					persist_round_cancelation(wallet, &self.participation, self.movement_id).await
+						.context("failed to persist dropped delegated round participation")?;
+					return Ok(SyncStep::Done(RoundStatus::Canceled));
+				}
+
+				// Before its height, the server can only have dropped a
+				// scheduled participation. Ask once, when the tip enters the
+				// margin, so the wallet can still refresh a dropped one itself.
+				if before_height {
+					let margin = wallet.config().vtxo_refresh_schedule_margin;
+					let in_margin = scheduled_height.is_some_and(|h| tip + margin >= h);
+					if !in_margin || wallet.refresh_manager().margin_checked(unlock_hash) {
+						trace!("Delegated round participation scheduled at {:?} not due at tip {}",
+							scheduled_height, tip,
+						);
+						return Ok(SyncStep::Done(RoundStatus::Pending));
+					}
+					debug!("Checking the status of the refresh scheduled at {:?}, now in its margin",
+						scheduled_height,
+					);
 				}
 
 				//TODO(stevenroose) we failed here but we might actualy be able to
 				// succeed if we retry. should we implement some kind of limited
 				// retry after which we mark as failed?
 				let progress = progress_delegated(
-					wallet, &self.participation, self.movement_id, unlock_hash, scheduled_height,
+					wallet, &self.participation, &mut self.movement_id, unlock_hash, scheduled_height,
 				).await.context("error progressing delegated round")?;
 				match progress {
-					HarkProgressResult::RoundPending => Ok(SyncStep::Done(RoundStatus::Pending)),
+					HarkProgressResult::RoundPending => {
+						// Only an answer counts as the margin check. After an
+						// error, the next sync asks again.
+						if let Some(height) = scheduled_height && before_height {
+							wallet.refresh_manager().record_margin_check(unlock_hash, height, tip);
+						}
+						Ok(SyncStep::Done(RoundStatus::Pending))
+					},
+					// Stored before the inputs are locked under it.
+					HarkProgressResult::MovementCreated => Ok(SyncStep::Checkpoint),
 					HarkProgressResult::RoundNotFound if self.sent_forfeit_sigs => {
 						// The server holds our forfeits, so our inputs are no
 						// longer ours to spend.
@@ -908,7 +866,6 @@ impl RoundState {
 			// pending_round_input_vtxos keeps only the ones locked by this
 			// round's movement.
 			RoundFlowState::NonInteractivePending { .. }
-				| RoundFlowState::Redelegating { .. }
 				| RoundFlowState::InteractivePending
 				| RoundFlowState::InteractiveOngoing { .. }
 			=> {
@@ -939,7 +896,6 @@ impl RoundState {
 
 		match self.flow {
 			RoundFlowState::NonInteractivePending { .. }
-				| RoundFlowState::Redelegating { .. }
 				| RoundFlowState::InteractivePending
 				| RoundFlowState::InteractiveOngoing { .. }
 				| RoundFlowState::Finished { .. }
@@ -1001,16 +957,6 @@ pub enum RoundFlowState {
 		/// The block height we asked the server to schedule this participation
 		/// for, if any. We use it to verify the server honoured our schedule:
 		/// the new VTXOs must not expire before this height.
-		scheduled_height: Option<BlockHeight>,
-	},
-
-	/// A delegated participation that lost inputs and replaces itself with a
-	/// fresh submission of the ones it has left
-	///
-	/// Persisted before that submission, so a crash in between recovers:
-	/// this record still owns the movement until it is done.
-	Redelegating {
-		/// The block height the replacement is scheduled for, if any
 		scheduled_height: Option<BlockHeight>,
 	},
 
@@ -1538,6 +1484,9 @@ async fn check_funding_tx_confirmations(
 enum HarkProgressResult {
 	RoundPending,
 	RoundNotFound,
+	/// A scheduled participation got its movement. Store the state, then
+	/// progress it again to lock the inputs.
+	MovementCreated,
 	FundingTxUnconfirmed {
 		funding_txid: Txid,
 	},
@@ -1548,10 +1497,16 @@ enum HarkProgressResult {
 	},
 }
 
+/// The action that owns the movement of the delegated refresh with this
+/// unlock hash.
+fn delegated_refresh_action_id(unlock_hash: UnlockHash) -> String {
+	format!("delegated_refresh.{}", unlock_hash)
+}
+
 async fn progress_delegated(
 	wallet: &Wallet,
 	participation: &RoundParticipation,
-	movement_id: Option<MovementId>,
+	movement_id: &mut Option<MovementId>,
 	unlock_hash: UnlockHash,
 	scheduled_height: Option<BlockHeight>,
 ) -> anyhow::Result<HarkProgressResult> {
@@ -1602,6 +1557,21 @@ async fn progress_delegated(
 	// Check the confirmation status of the funding tx
 	let confirmed = check_funding_tx_confirmations(wallet, funding_txid, &funding_tx).await
 		.context("checking funding tx confirmations")?;
+
+	// A scheduled refresh gets its movement once the server has run it.
+	// The state is stored before the inputs are locked under it, and the
+	// movement is keyed by the unlock hash, so a crash finds it again.
+	if movement_id.is_none() {
+		let update = participation.to_movement_update()?;
+		let id = wallet.inner.movements.get_or_create_movement_with_action(
+			Subsystem::ROUND,
+			RoundMovement::Refresh.to_string(),
+			&delegated_refresh_action_id(unlock_hash),
+			update,
+		).await.context("failed to create the movement of an issued delegated round")?;
+		*movement_id = Some(id);
+		return Ok(HarkProgressResult::MovementCreated);
+	}
 
 	// The server has issued the round and its funding tx is in our mempool or a
 	// block: the server no longer accepts these inputs, so hold them like the
@@ -1911,7 +1881,27 @@ async fn persist_round_failure(
 	participation: &RoundParticipation,
 	movement_id: Option<MovementId>,
 ) -> anyhow::Result<()> {
-	debug!("Attempting to persist the failure of a round with the movement ID {:?}", movement_id);
+	persist_round_end(wallet, participation, movement_id, MovementStatus::Failed).await
+}
+
+/// Like [persist_round_failure], but the movement ends canceled.
+async fn persist_round_cancelation(
+	wallet: &Wallet,
+	participation: &RoundParticipation,
+	movement_id: Option<MovementId>,
+) -> anyhow::Result<()> {
+	persist_round_end(wallet, participation, movement_id, MovementStatus::Canceled).await
+}
+
+async fn persist_round_end(
+	wallet: &Wallet,
+	participation: &RoundParticipation,
+	movement_id: Option<MovementId>,
+	status: MovementStatus,
+) -> anyhow::Result<()> {
+	debug!("Attempting to persist the end ({:?}) of a round with the movement ID {:?}",
+		status, movement_id,
+	);
 	#[allow(deprecated)]
 	let holder = movement_id.map(|id| VtxoLockHolder::Movement { id });
 	// Inputs the round never locked, or that another operation holds by now,
@@ -1920,7 +1910,7 @@ async fn persist_round_failure(
 		&participation.inputs, holder,
 	).await;
 	let finish_result = if let Some(movement_id) = movement_id {
-		wallet.inner.movements.finish_movement(movement_id, MovementStatus::Failed).await
+		wallet.inner.movements.finish_movement(movement_id, status).await
 	} else {
 		Ok(())
 	};
@@ -2050,7 +2040,7 @@ impl Wallet {
 		Ok(())
 	}
 
-	async fn check_inputs_spendable(&self, inputs: &[VtxoId]) -> anyhow::Result<()> {
+	pub(crate) async fn check_inputs_spendable(&self, inputs: &[VtxoId]) -> anyhow::Result<()> {
 		for input in inputs.iter() {
 			let vtxo = self.get_vtxo_by_id(*input).await
 				.context("error loading round input VTXO")?;
@@ -2387,7 +2377,12 @@ impl Wallet {
 			error!("Not recovering round participation {}: value overflow", unlock_hash);
 			return Ok(());
 		};
-		let fee = total_in.checked_sub(total_out).unwrap_or(Amount::ZERO);
+		let Some(fee) = total_in.checked_sub(total_out) else {
+			error!("Not recovering round participation {}: its outputs of {} exceed \
+				its inputs of {}", unlock_hash, total_out, total_in,
+			);
+			return Ok(());
+		};
 		let (Some(in_scaled), Some(fee_scaled)) = (
 			total_in.checked_mul(MAX_RECOVERED_PARTICIPATION_FEE_PERCENT),
 			fee.checked_mul(100),
@@ -2545,7 +2540,7 @@ impl Wallet {
 		debug!("Syncing {} pending round states...", states.len());
 
 		let ret = Arc::new(parking_lot::Mutex::new(HashMap::with_capacity(states.len())));
-		tokio_stream::iter(states).for_each_concurrent(10, |state| {
+		let sync_one = |state: StoredRoundState<Unlocked>| {
 			let ret = ret.clone();
 			async move {
 				// Round events drive an attempt; one only waiting for its
@@ -2612,7 +2607,14 @@ impl Wallet {
 				}
 				ret.lock().insert(state.id(), status);
 			}
-		}).await;
+		};
+		// The other states go first: a pending delegated participation is
+		// dropped only once a shared input is spent.
+		let (delegated, others) = states.into_iter().partition::<Vec<_>, _>(|s| {
+			matches!(s.state().flow, RoundFlowState::NonInteractivePending { .. })
+		});
+		tokio_stream::iter(others).for_each_concurrent(10, &sync_one).await;
+		tokio_stream::iter(delegated).for_each_concurrent(10, &sync_one).await;
 
 		Ok(Arc::into_inner(ret).expect("only ref left").into_inner())
 	}
@@ -2801,32 +2803,13 @@ impl Wallet {
 		Ok(())
 	}
 
-	/// Participate in a round
-	///
-	/// This function will start a new round participation and block until
-	/// the round is finished.
-	/// After this method returns the round state will be kept active until
-	/// the round tx fully confirms.
-	pub(crate) async fn participate_round(
-		&self,
-		participation: RoundParticipation,
-		movement_kind: Option<RoundMovement>,
-	) -> anyhow::Result<RoundStatus> {
-		let state = self.join_next_round(participation, movement_kind).await?;
-
-		info!("Waiting for a round start...");
-		let mut events = self.subscribe_round_events().await?;
-
-		self.drive_round_state(state, &mut events).await
-	}
-
 	/// Drive an already-joined round state to its final [RoundStatus], blocking
 	/// on `events` and persisting each update.
 	///
-	/// Shared by [Wallet::participate_round] and the blocking maintenance
+	/// Shared by [Wallet::refresh_vtxos] and the blocking maintenance
 	/// refresh: the latter submits its participation up-front (against an
 	/// in-flight attempt) and then drives the resulting round to completion
-	/// here.
+	/// here. The round state is kept until the round tx fully confirms.
 	pub(crate) async fn drive_round_state<S>(
 		&self,
 		mut state: StoredRoundState,

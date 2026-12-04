@@ -18,6 +18,7 @@ pub mod barkd_helpers;
 pub mod postgres;
 pub mod exit;
 pub mod control_server;
+pub mod refresh_schedule;
 
 pub use context::TestContext;
 pub use daemon::{Daemon, DaemonHelper};

@@ -198,7 +198,7 @@ async fn refresh_fee_with_multiple_vtxos() {
 
 #[tokio::test]
 async fn refresh_should_refresh_vtxos() {
-	require_bark_version!(> "0.5.0");
+	require_bark_version!(> "0.9.0");
 
 	let ctx = TestContext::new("fees/refresh_should_refresh_vtxos").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -250,28 +250,26 @@ async fn refresh_should_refresh_vtxos() {
 	assert_eq!(movements.len(), 4); // 3 boards + 1 refresh
 	let refresh_mvt = movements.last().unwrap();
 
-	// A manual refresh only refreshes the VTXOs it was given: A and B merely meet the
-	// "should-refresh" criteria, which is not enough to bundle them in.
-	assert_eq!(vtxos.len(), 3, "A and B must stay untouched, C is replaced by its refresh output");
-	assert_eq!(vtxos.iter().filter(|v| v.amount == sat(100_000)).count(), 1, "VTXO A untouched");
-	assert_eq!(vtxos.iter().filter(|v| v.amount == sat(200_000)).count(), 1, "VTXO B untouched");
+	// A manual refresh takes along the VTXOs that must or should be
+	// refreshed: A and B come with C.
+	assert_eq!(vtxos.len(), 1, "A, B and C are consolidated into one refresh output");
 
-	let expected_fee = sat(3_500);
+	let expected_fee = sat(6_500);
 	assert_eq!(
-		vtxos.iter().filter(|v| v.amount == sat(296_500)).count(), 1,
-		"One VTXO which was explicitly refreshed, includes base fee",
+		vtxos.iter().filter(|v| v.amount == sat(593_500)).count(), 1,
+		"One VTXO for the three inputs, includes base fee",
 	);
 
-	// Balance = 100,000 + 200,000 + 296,500 = 596,500
 	assert_eq!(bark.spendable_balance().await, sat(600_000) - expected_fee);
 	assert_eq!(refresh_mvt.offchain_fee, expected_fee);
 	assert_eq!(refresh_mvt.effective_balance, -expected_fee.to_signed().unwrap());
-	assert_eq!(refresh_mvt.input_vtxos, vec![vtxo.id], "only C should be an input to the refresh");
+	assert_eq!(refresh_mvt.input_vtxos.len(), 3, "A, B and C are all inputs to the refresh");
+	assert!(refresh_mvt.input_vtxos.contains(&vtxo.id), "C is an input to the refresh");
 }
 
 #[tokio::test]
 async fn refresh_should_refresh_vtxos_no_dust() {
-	require_bark_version!(>= "0.9.0");
+	require_bark_version!(> "0.9.0");
 
 	let ctx = TestContext::new("fees/refresh_should_refresh_vtxos_no_dust").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -319,29 +317,22 @@ async fn refresh_should_refresh_vtxos_no_dust() {
 		bark2.try_run(["refresh", "--vtxo", id.as_str()]),
 	);
 	result.expect("refresh command failed");
-	let tip = ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
+	// A' must be refreshed and is too small to refresh alone, so the refresh
+	// of B takes it along. The fee is on their sum.
 	let vtxos = bark2.vtxos().await;
-	assert_eq!(vtxos.len(), 2, "Should have 2 VTXOs: 1 refresh output, 1 expired VTXO");
+	assert_eq!(vtxos.len(), 1, "Should have 1 VTXO: the refresh output of B and A'");
 
-	let expected_fee = (sat(200_000) * PpmFeeRate::ONE_PERCENT).to_amount_ceil().unwrap();
+	let expected_fee = (sat(200_331) * PpmFeeRate::ONE_PERCENT).to_amount_ceil().unwrap();
 	assert_eq!(
-		vtxos.iter().filter(|v| v.amount == sat(198_000)).count(), 1,
-		"One VTXO which was explicitly refreshed",
-	);
-	assert_eq!(
-		vtxos.iter().filter(|v| v.amount == sat(331) && v.expiry_height < tip).count(), 1,
-		"One VTXO which was not consolidated",
+		vtxos.iter().filter(|v| v.amount == sat(200_331) - expected_fee).count(), 1,
+		"One VTXO for both inputs",
 	);
 
-	// The expired VTXO needs a refresh before it can be sent again.
 	let balance = bark2.offchain_balance().await;
-	if is_bark_version!(> "0.7.1") {
-		assert_eq!(balance.spendable, sat(200_000) - expected_fee, "{balance:?}");
-		assert_eq!(balance.needs_refresh, sat(331), "{balance:?}");
-	} else {
-		assert_eq!(balance.spendable, sat(200_331) - expected_fee, "{balance:?}");
-	}
+	assert_eq!(balance.spendable, sat(200_331) - expected_fee, "{balance:?}");
+	assert_eq!(balance.needs_refresh, Amount::ZERO, "{balance:?}");
 
 	// Verify movement
 	let movements = bark2.history().await;
@@ -349,8 +340,8 @@ async fn refresh_should_refresh_vtxos_no_dust() {
 	let refresh_mvt = movements.last().unwrap();
 	assert_eq!(refresh_mvt.offchain_fee, expected_fee);
 	assert_eq!(refresh_mvt.effective_balance, -expected_fee.to_signed().unwrap());
-	assert_eq!(refresh_mvt.input_vtxos.len(), 1);
-	assert_eq!(refresh_mvt.input_vtxos, vec![vtxo.id]);
+	assert_eq!(refresh_mvt.input_vtxos.len(), 2, "B and A' are both inputs to the refresh");
+	assert!(refresh_mvt.input_vtxos.contains(&vtxo.id));
 }
 
 #[tokio::test]

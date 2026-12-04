@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Wallet, WalletInner};
+use crate::daemon::tip_watcher::{TipSubscription, TipWatcher};
 use crate::utils::{RECONNECT_BACKOFF_MAX, ReconnectBackoff};
 
 
@@ -172,6 +173,10 @@ struct DaemonProcess {
 
 	/// Cached [crate::Config::daemon_manual_sync].
 	manual_sync: bool,
+
+	/// The chain tip watcher shared by the sync and refresh processes,
+	/// started on demand.
+	tip_watcher: tokio::sync::Mutex<Option<TipWatcher>>,
 }
 
 impl DaemonProcess {
@@ -185,7 +190,21 @@ impl DaemonProcess {
 			sync_interval: Duration::from_secs(wallet.config().daemon_sync_interval_secs),
 			manual_sync: wallet.config().daemon_manual_sync,
 			wallet: Arc::downgrade(&wallet.inner),
+			tip_watcher: tokio::sync::Mutex::new(None),
 		}
+	}
+
+	/// Subscribe to the shared chain tip watcher, starting it if it is not
+	/// running.
+	async fn subscribe_tip(&self, wallet: &Wallet) -> anyhow::Result<TipSubscription> {
+		let mut watcher = self.tip_watcher.lock().await;
+		if let Some(running) = watcher.as_ref().filter(|w| w.is_running()) {
+			return Ok(running.subscribe());
+		}
+		let started = wallet.chain().tip_watcher(self.sync_interval).await?;
+		let subscription = started.subscribe();
+		*watcher = Some(started);
+		Ok(subscription)
 	}
 
 	/// Upgrade the weak wallet reference for one unit of work.
@@ -432,8 +451,8 @@ impl DaemonProcess {
 		// backstop. On bitcoind the watcher listens on ZMQ when configured;
 		// otherwise (including Esplora and wasm) it polls the backend.
 		let mut tip_rx = match self.wallet() {
-			Some(wallet) => match wallet.chain().tip_watcher(self.sync_interval).await {
-				Ok(watcher) => Some(watcher.subscribe()),
+			Some(wallet) => match self.subscribe_tip(&wallet).await {
+				Ok(subscription) => Some(subscription),
 				Err(e) => {
 					warn!("Daemon failed to start tip watcher, syncing on interval only: {e:#}");
 					None
@@ -520,6 +539,62 @@ impl DaemonProcess {
 				},
 				_ = self.shutdown.cancelled().fuse() => {
 					info!("Shutdown signal received! Shutting down sync processes...");
+					break;
+				},
+			}
+		}
+	}
+
+	/// Flush the refresh schedule when refresh inputs change, on each new
+	/// block, and at shutdown.
+	///
+	/// The daemon version of [Wallet::run_refresh_manager]. It upgrades its
+	/// weak wallet reference only for each flush.
+	async fn run_refresh_schedule_process(&self) {
+		let (mut changes, mut tip_rx) = {
+			let Some(wallet) = self.wallet() else { return };
+			let tip_rx = match self.subscribe_tip(&wallet).await {
+				Ok(subscription) => Some(subscription),
+				Err(e) => {
+					warn!("Refresh schedule failed to start tip watcher, flushing on interval \
+						only: {e:#}");
+					None
+				},
+			};
+			(wallet.refresh_manager().subscribe_changes(), tip_rx)
+		};
+
+		loop {
+			if self.connected.load(Ordering::Relaxed) {
+				let Some(wallet) = self.wallet() else { break };
+				if let Err(e) = wallet.flush_refresh_schedule_if_due().await {
+					warn!("An error occurred while updating the scheduled refreshes: {e:#}");
+				}
+			}
+
+			futures::select! {
+				changed = changes.changed().fuse() => if changed.is_err() { break },
+				ticked = async {
+					match tip_rx.as_mut() {
+						Some(rx) => rx.changed().await.is_ok(),
+						None => {
+							bark_runtime::sleep(self.sync_interval).await;
+							true
+						},
+					}
+				}.fuse() => if !ticked {
+					warn!("Tip watcher stopped; the refresh schedule falls back to \
+						interval-only flushing");
+					tip_rx = None;
+				},
+				_ = self.shutdown.cancelled().fuse() => {
+					// The wallet may be dropped already: then nothing is left to flush.
+					let wallet = self.wallet.upgrade().map(|inner| Wallet { inner });
+					if let Some(wallet) = wallet && self.connected.load(Ordering::Relaxed) {
+						if let Err(e) = wallet.shutdown_refresh_manager().await {
+							warn!("Error updating the scheduled refreshes at shutdown: {e:#}");
+						}
+					}
 					break;
 				},
 			}
@@ -625,6 +700,7 @@ impl DaemonProcess {
 				let p3 = Arc::clone(&proc);
 				let p4 = Arc::clone(&proc);
 				let p5 = Arc::clone(&proc);
+				let p6 = Arc::clone(&proc);
 				let _ = futures::join!(
 					supervised("exit-progress", move || {
 						let p = Arc::clone(&p4);
@@ -650,6 +726,10 @@ impl DaemonProcess {
 								let p = Arc::clone(&p5);
 								async move { p.run_mailbox_messages_process().await }
 							}),
+							supervised("refresh-schedule", move || {
+								let p = Arc::clone(&p6);
+								async move { p.run_refresh_schedule_process().await }
+							}),
 						)
 					},
 				);
@@ -666,6 +746,7 @@ impl DaemonProcess {
 							self.run_round_events_process(),
 							self.run_sync_processes(),
 							self.run_mailbox_messages_process(),
+							self.run_refresh_schedule_process(),
 						)
 					},
 				);

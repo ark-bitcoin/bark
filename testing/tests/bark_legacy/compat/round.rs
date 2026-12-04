@@ -60,6 +60,13 @@ async fn large_round() {
 	}
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
+	// The first sync after boarding registers the board and schedules its
+	// refresh. Syncing up front leaves each refresh below only the round's
+	// submission window to meet.
+	for chunk in barks.chunks(20) {
+		join_all(chunk.iter().map(|b| b.sync())).await;
+	}
+
 	let bark_refs = barks.iter().collect::<Vec<_>>();
 	ctx.refresh_all(&srv, &bark_refs).await;
 }
@@ -303,24 +310,15 @@ async fn delegated_maintenance_refresh() {
 	// Let vtxo almost expire so it needs refresh
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
 
-	// Call delegated maintenance - should return immediately
+	// Delegated maintenance returns at once. The VTXO's scheduled refresh is
+	// past its height, so maintenance leaves it to the server.
 	bark.maintain_delegated().await;
 
 	// Trigger a round so the server can complete the delegated refresh
 	srv.trigger_round().await;
 
-	// Check that a pending refresh movement was created
-	let movements = bark.history().await;
-	let refresh_movement = movements.iter().find(|m| {
-		m.subsystem.name == "bark.round" &&
-		m.subsystem.kind == "refresh" &&
-		m.status == bark_json::movements::MovementStatus::Pending
-	}).expect("should have pending refresh movement");
-	let movement_id = refresh_movement.id;
-
-	info!("Found pending refresh movement: {:?}", movement_id);
-
-	// Wait loop: call sync() until the movement shows success
+	// Sync until the refresh movement succeeds. A scheduled refresh gets its
+	// movement only once the server runs it.
 	let mut success = false;
 	for i in 0..100 {
 		// Sync the wallet
@@ -328,7 +326,9 @@ async fn delegated_maintenance_refresh() {
 
 		// Check movement status
 		let movements = bark.history().await;
-		if let Some(movement) = movements.iter().find(|m| m.id == movement_id) {
+		if let Some(movement) = movements.iter().find(|m| {
+			m.subsystem.name == "bark.round" && m.subsystem.kind == "refresh"
+		}) {
 			info!("Movement status: {:?}", movement.status);
 			if movement.status == bark_json::movements::MovementStatus::Successful {
 				success = true;
@@ -582,13 +582,14 @@ async fn delegated_round_duplicate_outputs_get_distinct_vtxos() {
 	log_round_finished.recv().wait(secs(30)).await.unwrap();
 
 	// Sync until the wallet finishes the forfeit dance and the refresh
-	// movement completes.
+	// movement completes. The VTXO's scheduled refresh has a pending
+	// movement too, so take the latest one.
 	let movements = bark.history().await;
-	let movement_id = movements.iter().find(|m| {
+	let movement_id = movements.iter().filter(|m| {
 		m.subsystem.name == "bark.round" &&
 		m.subsystem.kind == "refresh" &&
 		m.status == bark_json::movements::MovementStatus::Pending
-	}).expect("should have pending refresh movement").id;
+	}).max_by_key(|m| m.id).expect("should have pending refresh movement").id;
 
 	let mut success = false;
 	for i in 0..100 {
@@ -716,7 +717,8 @@ async fn delegated_refresh_sync_cleans_up_after_input_spent_elsewhere() {
 	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
 	let receiver = ctx.bark("receiver", &srv).create().await;
 
-	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+	let [spent] = sender.board_and_confirm_and_register(&ctx, sat(800_000)).await
+		.try_into().expect("one vtxo per board");
 
 	// Request a delegated refresh: a participation sits pending on the server and
 	// a pending delegated round state sits in the wallet; the input is unlocked.
@@ -728,16 +730,20 @@ async fn delegated_refresh_sync_cleans_up_after_input_spent_elsewhere() {
 	assert_eq!(receiver.spendable_balance().await, sat(300_000));
 
 	// Now the wallet syncs. The server reports the participation gone, so the
-	// stale delegated round state must be cleaned up.
+	// stale delegated round state must be cleaned up. The change gets its own
+	// scheduled refresh, so filter on the spent input.
 	sender.sync().await;
 
 	let wallet = sender.client().await;
 	let pending = wallet.pending_round_states().await.unwrap();
-	assert!(
-		pending.is_empty(),
+	let stale = pending.iter()
+		.filter(|p| p.state().participation().inputs.iter().any(|v| v.id() == spent))
+		.count();
+	assert_eq!(
+		stale, 0,
 		"a delegated refresh whose input was spent elsewhere must be cleaned up on \
-			sync, but {} round state(s) are still pending",
-		pending.len(),
+			sync, but {} round state(s) over it are still pending",
+		stale,
 	);
 }
 
@@ -771,7 +777,9 @@ async fn stepwise_round() {
 
 	let bark = bark.client().await; // explicitly override name to avoid cli usage
 
-	let inputs = bark.get_vtxos_to_refresh().await.unwrap();
+	// Maintenance leaves the VTXO to its due scheduled refresh, so take it
+	// directly. The server takes the interactive sign-up first.
+	let inputs = bark.spendable_vtxos().await.unwrap();
 	assert_eq!(inputs.len(), 1);
 	info!("refreshing {}", inputs[0].vtxo.id());
 
@@ -801,7 +809,8 @@ async fn stepwise_round() {
 	assert_eq!(balance.pending_in_round, Amount::ZERO, "{balance:?}");
 	assert_eq!(balance.needs_refresh, sat(800_000), "{balance:?}");
 	assert_eq!(balance.spendable, Amount::ZERO, "{balance:?}");
-	assert_eq!(bark.pending_round_balance().await.unwrap(), sat(800_000));
+	// The VTXO's scheduled refresh adds its output too.
+	assert!(bark.pending_round_balance().await.unwrap() >= sat(800_000));
 
 	let mut rpc = srv.get_public_rpc().await;
 	let mut events = rpc.subscribe_rounds(protos::Empty{}).await.unwrap().into_inner();
@@ -884,7 +893,7 @@ async fn interactive_round_redelegates_the_inputs_it_did_not_take() {
 	// rather than the current bark-wallet crate. It needs a binary that
 	// re-delegates a participation that lost inputs instead of failing it
 	// wholesale.
-	require_bark_version!(> "0.7.1");
+	require_bark_version!(> "0.9.0");
 
 	let ctx = TestContext::new("bark/interactive_round_redelegates_the_inputs_it_did_not_take").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -905,11 +914,16 @@ async fn interactive_round_redelegates_the_inputs_it_did_not_take() {
 	]).await;
 
 	{
+		// C keeps its own scheduled refresh. The request puts A and B in a
+		// participation for the next round.
 		let wallet = bark.client().await;
 		let pending = wallet.pending_round_states().await.unwrap();
-		assert_eq!(pending.len(), 1, "only the delegated participation should be pending");
-		assert_eq!(pending[0].state().flow_kind(), RoundFlowKind::DelegatedPending);
-		let inputs = pending[0].state().participation().inputs.iter()
+		let next_round = pending.iter()
+			.filter(|p| p.state().flow_kind() == RoundFlowKind::DelegatedPending)
+			.filter(|p| p.state().scheduled_height().is_none())
+			.collect::<Vec<_>>();
+		assert_eq!(next_round.len(), 1, "one delegated participation for the next round");
+		let inputs = next_round[0].state().participation().inputs.iter()
 			.map(|v| v.id()).collect::<HashSet<_>>();
 		assert_eq!(inputs, HashSet::from([a, b]), "the delegated participation holds A and B");
 	}
@@ -922,30 +936,27 @@ async fn interactive_round_redelegates_the_inputs_it_did_not_take() {
 		bark.run(["refresh", "--vtxo", &b_id, "--vtxo", &c_id]),
 	);
 
-	// The round took B and C, so the delegated participation lost B and is
-	// resubmitted with only A. The inputs are only marked spent once the
-	// round tx is deeply confirmed, so the sync that settles the round is
-	// the one that records the re-delegation; the next one carries it out.
+	// The round took B and C. The sync that settles the round drops the
+	// delegated participation and schedules A again.
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	bark.sync().await;
-	bark.sync().await;
 
-	// The interactive participation stays around until the round tx confirms,
-	// so look for the delegated one specifically.
+	// The round outputs get their own scheduled refreshes, so filter on the
+	// three inputs.
 	let wallet = bark.client().await;
 	let pending = wallet.pending_round_states().await.unwrap();
-	let delegated = pending.iter()
+	let holding = |id| pending.iter()
 		.filter(|p| p.state().flow_kind() == RoundFlowKind::DelegatedPending)
+		.filter(|p| p.state().participation().inputs.iter().any(|v| v.id() == id))
 		.collect::<Vec<_>>();
-	assert_eq!(delegated.len(), 1,
-		"exactly one delegated participation should be pending, got {:?}",
+	assert_eq!(holding(a).len(), 1,
+		"exactly one delegated participation should hold A, got {:?}",
 		pending.iter().map(|p| p.state().flow_kind()).collect::<Vec<_>>(),
 	);
-	let inputs = delegated[0].state().participation().inputs.iter()
-		.map(|v| v.id()).collect::<HashSet<_>>();
-	assert_eq!(inputs, HashSet::from([a]),
-		"only A should be left in the re-delegated participation (A={}, B={}, C={})",
-		a, b, c,
+	assert!(holding(a)[0].state().scheduled_height().is_some(),
+		"A is rescheduled rather than left for the next round");
+	assert!(holding(b).is_empty() && holding(c).is_empty(),
+		"B and C were taken by the round (A={}, B={}, C={})", a, b, c,
 	);
 
 	// B and C were consumed by the interactive round; A is still untouched.
@@ -1269,9 +1280,13 @@ async fn refresh_consolidates_vtxos() {
 	ctx.refresh_all(&srv, &[&bark1]).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
+	// The round output's scheduled refresh has its own movement, so find the
+	// one that consolidated.
 	let movements = bark1.history().await;
-	let refresh_mvt = movements.last().unwrap();
-	assert_eq!(refresh_mvt.input_vtxos.len(), 3);
+	let refresh_mvt = movements.iter()
+		.find(|m| m.subsystem.kind == "refresh" && m.input_vtxos.len() == 3
+			&& m.status == bark_json::movements::MovementStatus::Successful)
+		.expect("a successful refresh movement over the three boards");
 	assert_eq!(refresh_mvt.output_vtxos.len(), 1);
 	assert_eq!(refresh_mvt.effective_balance, signed_sat(0));
 	assert_eq!(refresh_mvt.offchain_fee, Amount::ZERO);

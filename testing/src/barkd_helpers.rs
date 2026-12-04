@@ -94,18 +94,28 @@ pub async fn wait_for_boards_synced(barkd: &Barkd) {
 ///
 /// Uses `pending_rounds()` which internally syncs round state via the REST
 /// endpoint — no explicit `wallet.sync()` call needed.
+///
+/// Scheduled refreshes above the tip are not waited for: only the chain
+/// reaching their height completes them.
 pub async fn wait_for_rounds_complete(ctx: &TestContext, barkd: &Barkd) {
 	let timeout = Duration::from_secs(60);
 	let poll_interval = Duration::from_millis(250);
 	let start = std::time::Instant::now();
 
+	let due_rounds = async || {
+		let tip = ctx.bitcoind().get_block_count().await as u32;
+		barkd.pending_rounds().await.into_iter()
+			.filter(|r| r.scheduled_height.is_none_or(|h| h <= tip))
+			.collect::<Vec<_>>()
+	};
+
 	// A daemon-driven round may not be registered yet when we get here;
 	// only conclude there is nothing to wait for after this grace period.
 	let registration_grace = Duration::from_secs(3);
-	let mut pending = barkd.pending_rounds().await;
+	let mut pending = due_rounds().await;
 	while pending.is_empty() && start.elapsed() < registration_grace {
 		tokio::time::sleep(poll_interval).await;
-		pending = barkd.pending_rounds().await;
+		pending = due_rounds().await;
 	}
 
 	loop {
@@ -129,7 +139,7 @@ pub async fn wait_for_rounds_complete(ctx: &TestContext, barkd: &Barkd) {
 			ctx.generate_blocks(1).await;
 		}
 		tokio::time::sleep(poll_interval).await;
-		pending = barkd.pending_rounds().await;
+		pending = due_rounds().await;
 	}
 }
 

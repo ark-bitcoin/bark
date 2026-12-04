@@ -18,5 +18,6 @@ mod mailbox;
 mod offboard;
 mod payment_request;
 mod recovery;
+mod refresh_schedule;
 mod round;
 mod vtxo_lock;

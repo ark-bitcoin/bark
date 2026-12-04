@@ -659,7 +659,7 @@ async fn max_vtxo_amount() {
 		&format!("is above the maximum {}", cfg_max_amount)
 	), "err: {err}");
 
-	// then try send in a round
+	// A refresh over the limit is refused by the wallet before it submits.
 	bark1.set_timeout(srv.max_round_delay());
 	let (res, _) = tokio::join!(
 		bark1.try_refresh_all_no_retry(),
@@ -667,7 +667,7 @@ async fn max_vtxo_amount() {
 	);
 	let err = res.unwrap_err().to_alt_string();
 	assert!(err.contains(
-		&format!("output exceeds maximum vtxo amount of {}", cfg_max_amount),
+		&format!("exceeds the server's maximum VTXO amount of {}", cfg_max_amount),
 	), "err: {err}");
 
 	// but we can offboard the entire amount!
@@ -695,21 +695,22 @@ async fn max_round_amount() {
 	bark1.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	// the refresh's total output amount exceeds the limit
+	// The refresh exceeds the limit in the server's info, so the wallet
+	// refuses it before submitting.
 	let spendable = bark1.spendable_balance().await;
 	let (res, _) = tokio::join!(
 		bark1.try_refresh_all_no_retry(),
 		srv.trigger_round(),
 	);
 	let err = res.unwrap_err().to_alt_string();
-	assert!(err.contains("round participation amount exceeds limit of 0.00100000 BTC"), "err: {err}");
+	assert!(err.contains("exceeds the server's maximum round amount of 0.00100000 BTC"), "err: {err}");
 
 	// A refused round must leave its registered vtxos spendable.
 	bark1.assert_unchanged_after_refusal(spendable).await;
 
-	// a delegated participation is rejected at registration, no round needed
+	// A delegated refresh is refused the same way, before submission.
 	let err = bark1.try_refresh_all_delegated_no_sync().await.unwrap_err().to_alt_string();
-	assert!(err.contains("round participation amount exceeds limit of 0.00100000 BTC"), "err: {err}");
+	assert!(err.contains("exceeds the server's maximum round amount of 0.00100000 BTC"), "err: {err}");
 	bark1.assert_unchanged_after_refusal(spendable).await;
 
 	// zero disables round participation entirely
@@ -723,8 +724,9 @@ async fn max_round_amount() {
 		bark1.try_refresh_all_no_retry(),
 		srv.trigger_round(),
 	);
+	// The wallet refuses before submitting.
 	let err = res.unwrap_err().to_alt_string();
-	assert!(err.contains("round participation is temporarily disabled"), "err: {err}");
+	assert!(err.contains("the server has disabled round participation"), "err: {err}");
 	bark1.assert_unchanged_after_refusal(spendable).await;
 }
 

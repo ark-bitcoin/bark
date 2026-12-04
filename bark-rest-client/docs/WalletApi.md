@@ -552,7 +552,7 @@ This endpoint does not need any parameter.
 > models::PendingRoundInfo refresh_all()
 Refresh all VTXOs
 
-Registers all spendable VTXOs for refresh in the next Ark round. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+Registers the spendable VTXOs for refresh in the next Ark round, as many as one round participation holds, soonest expiry first: the server limits its number of inputs and the amount of its output, and the rest stays scheduled for a delegated refresh. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 
@@ -579,7 +579,7 @@ This endpoint does not need any parameter.
 > models::PendingRoundInfo refresh_counterparty()
 Refresh received VTXOs
 
-Registers all out-of-round VTXOs held by the wallet for refresh in the next Ark round. Refreshing replaces out-of-round VTXOs under arkoor trust assumptions with trustless, in-round VTXOs. Out-of-round VTXOs whose entire transaction chain originates from your own in-round VTXOs are excluded. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+Registers the out-of-round VTXOs held by the wallet for refresh in the next Ark round, as many as one round participation holds, soonest expiry first. Refreshing replaces out-of-round VTXOs under arkoor trust assumptions with trustless, in-round VTXOs. Out-of-round VTXOs whose entire transaction chain originates from your own in-round VTXOs are excluded. Every VTXO that is due for a refresh comes along: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as the participation has room. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 
@@ -606,7 +606,7 @@ This endpoint does not need any parameter.
 > models::PendingRoundInfo refresh_delegated(delegated_refresh_request)
 Refresh VTXOs in delegated mode
 
-Registers the specified VTXOs for refresh as a delegated participation: the wallet hands the server a signed participation and the server carries it through the round, so the wallet doesn't need to follow the round interactively. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry.  Set `height` to schedule the refresh for a future block height: the refresh fee is priced at that height and the server includes the participation in the first round once the chain tip reaches it. When `height` is omitted, the participation is eligible for the next round. Use the `rounds` endpoint to track progress.
+Registers the specified VTXOs for refresh as a delegated participation: the wallet hands the server a signed participation and the server carries it through the round, so the wallet doesn't need to follow the round interactively. The input VTXOs are only locked once the server has issued the round, and are forfeited once it completes, yielding new VTXOs with a fresh expiry.  When `height` is omitted, the participation is eligible for the next round, and every VTXO that is due for a refresh comes along: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit. Set `height` to schedule the refresh for a future block height instead: the refresh fee is priced at that height and the server includes the participation in the first round once the chain tip reaches it. The wallet keeps a delegated refresh scheduled for every VTXO it holds anyway, so a VTXO already scheduled for an earlier height keeps that schedule, and the returned participation is the one holding the first specified VTXO. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 
@@ -636,7 +636,7 @@ Name | Type | Description  | Required | Notes
 > models::PendingRoundInfo refresh_vtxos(refresh_request)
 Refresh specific VTXOs
 
-Registers the specified VTXOs for refresh in the next Ark round. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+Registers the specified VTXOs for refresh in the next Ark round, along with every VTXO that is due for a refresh: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as one round participation holds them next to the specified ones. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 

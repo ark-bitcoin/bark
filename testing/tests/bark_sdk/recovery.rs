@@ -16,6 +16,7 @@ use ark_testing::{sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use ark_testing::util::action_drive_factor;
+use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 /// The gap limit must tolerate a run of unused key indices *between* matches,
 /// not only before the first one.
@@ -47,7 +48,9 @@ async fn recovery_finds_vtxos_separated_by_the_gap_limit() {
 
 	source.send_arkoor_payment(&first, sat(10_000)).await.expect("arkoor send");
 	source.send_arkoor_payment(&second, sat(20_000)).await.expect("arkoor send");
+	let generation = refresh_generation(&target);
 	target.sync().await;
+	assert_scheduled_since(&target, generation).await;
 	assert_eq!(target.spendable_vtxos().await.expect("list target vtxos").len(), 2,
 		"target should hold both received vtxos",
 	);
@@ -68,6 +71,8 @@ async fn recovery_finds_vtxos_separated_by_the_gap_limit() {
 	assert_eq!(recovered_ids.len(), 2,
 		"both vtxos should be recovered, got {recovered_ids:?}",
 	);
+	// A new wallet starts at generation zero.
+	assert_scheduled_since(&recovered, 0).await;
 }
 
 /// Acknowledges every post to the recovery mailbox without forwarding it, so the

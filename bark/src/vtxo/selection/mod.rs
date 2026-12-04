@@ -263,8 +263,6 @@ enum InnerRefreshStrategy {
 	/// Same as [InnerRefreshStrategy::ShouldRefreshInclusive], but it excludes VTXOs that meet the
 	/// [InnerRefreshStrategy::MustRefresh] criteria.
 	ShouldRefreshExclusive,
-	/// If any VTXOs _MUST_ be refreshed, then both _MUST_ and _SHOULD_ VTXOs will be included.
-	ShouldRefreshIfMustRefresh,
 }
 
 /// Strategy to select VTXOs that need proactive refreshing.
@@ -279,12 +277,9 @@ enum InnerRefreshStrategy {
 ///   (e.g., approaching expiry thresholds or uneconomical unilateral exit).
 /// - [RefreshStrategy::should_refresh_exclusive]: same as [RefreshStrategy::should_refresh], but
 ///   excludes VTXOs that meet the [RefreshStrategy::must_refresh] criteria.
-/// - [RefreshStrategy::should_refresh_if_must]: same as [RefreshStrategy::should_refresh], but
-///   only keeps the _SHOULD_ VTXOs if at least one VTXO meets the _MUST_ criteria.
 ///
 /// Notes:
 /// - This type implements [FilterVtxos], so it can be passed directly to [`Wallet::vtxos_with`].
-/// - Calling [FilterVtxos::matches] on `RefreshStrategy::should_refresh_if_must` is invalid.
 pub struct RefreshStrategy<'a> {
 	inner: InnerRefreshStrategy,
 	tip: BlockHeight,
@@ -388,18 +383,6 @@ impl<'a> RefreshStrategy<'a> {
 		}
 	}
 
-	/// Similar to calling [RefreshStrategy::must_refresh] and then
-	/// [RefreshStrategy::should_refresh_exclusive], but it only keeps the _SHOULD_ VTXOs if at
-	/// least one VTXO meets the _MUST_ criteria.
-	pub fn should_refresh_if_must(wallet: &'a Wallet, tip: BlockHeight, fee_rate: FeeRate) -> Self {
-		Self {
-			inner: InnerRefreshStrategy::ShouldRefreshIfMustRefresh,
-			tip,
-			wallet,
-			fee_rate,
-		}
-	}
-
 	/// Returns the `max_vtxo_exit_depth` advertised by the server, or `None` if the wallet
 	/// has no active server connection.
 	async fn server_max_arkoor_depth(&self) -> anyhow::Result<Option<u16>> {
@@ -489,49 +472,7 @@ impl FilterVtxos for RefreshStrategy<'_> {
 				!self.check_must_refresh(vtxo).await? &&
 				self.check_should_refresh_depth(vtxo).await?
 			),
-			InnerRefreshStrategy::ShouldRefreshIfMustRefresh =>
-				bail!("FilterVtxos::matches called on RefreshStrategy::should_refresh_if_must"),
 		}
-	}
-
-	async fn filter_vtxos<V: Borrow<WalletVtxo> + Send>(
-		&self,
-		vtxos: &mut Vec<V>,
-	) -> anyhow::Result<()> {
-		match self.inner {
-			InnerRefreshStrategy::ShouldRefreshIfMustRefresh => {
-				let mut must_refresh = false;
-				for i in (0..vtxos.len()).rev() {
-					let keep = {
-						let vtxo = vtxos[i].borrow();
-						let is_must = self.check_must_refresh(vtxo).await?;
-						if is_must {
-							must_refresh = true;
-							true
-						} else {
-							self.check_should_refresh_depth(vtxo).await?
-						}
-					};
-					if !keep {
-						vtxos.swap_remove(i);
-					}
-				}
-				// We can safely clear the container since we should only keep the should-refresh
-				// vtxos if we found at least one must-refresh vtxo.
-				if !must_refresh {
-					vtxos.clear();
-				}
-			},
-			_ => {
-				for i in (0..vtxos.len()).rev() {
-					let vtxo = vtxos[i].borrow();
-					if !self.matches(vtxo).await? {
-						vtxos.swap_remove(i);
-					}
-				}
-			},
-		}
-		Ok(())
 	}
 }
 

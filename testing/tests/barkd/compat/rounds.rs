@@ -27,6 +27,16 @@ struct RejectVtxoProxy {
 	bad: Arc<Mutex<Option<VtxoId>>>,
 }
 
+impl RejectVtxoProxy {
+	fn rejection(bad: VtxoId) -> tonic::Status {
+		let mut status = tonic::Status::invalid_argument(
+			format!("input vtxo(s) not spendable: [{}]", bad),
+		);
+		status.metadata_mut().insert("identifiers", bad.to_string().parse().unwrap());
+		status
+	}
+}
+
 #[async_trait::async_trait]
 impl captaind::proxy::ArkRpcProxy for RejectVtxoProxy {
 	async fn submit_payment(
@@ -37,14 +47,29 @@ impl captaind::proxy::ArkRpcProxy for RejectVtxoProxy {
 		let bad = *self.bad.lock().unwrap();
 		if let Some(bad) = bad {
 			if req.input_vtxos.iter().any(|i| i.vtxo_id == bad.to_bytes().to_vec()) {
-				let mut status = tonic::Status::invalid_argument(
-					format!("input vtxo(s) not spendable: [{}]", bad),
-				);
-				status.metadata_mut().insert("identifiers", bad.to_string().parse().unwrap());
-				return Err(status);
+				return Err(Self::rejection(bad));
 			}
 		}
 		Ok(upstream.submit_payment(req).await?.into_inner())
+	}
+
+	/// Refuses every delegated submission until armed, then only the bad VTXO.
+	/// This stops scheduled refreshes before the test arms it.
+	async fn submit_round_participation(
+		&self,
+		upstream: &mut ArkClient,
+		req: protos::RoundParticipationRequest,
+	) -> Result<protos::RoundParticipationResponse, tonic::Status> {
+		let bad = *self.bad.lock().unwrap();
+		match bad {
+			None => return Err(tonic::Status::unavailable("delegated refreshes are off")),
+			Some(bad) => {
+				if req.input_vtxos.iter().any(|i| i.vtxo_id == bad.to_bytes().to_vec()) {
+					return Err(Self::rejection(bad));
+				}
+			},
+		}
+		Ok(upstream.submit_round_participation(req).await?.into_inner())
 	}
 }
 
@@ -60,6 +85,23 @@ async fn setup_barkd_with_rejected_vtxo(
 	captaind::proxy::ArkRpcProxyServer,
 	VtxoId,
 	VtxoId,
+) {
+	let (barkd, proxy, bad_id, good_id, bad) = setup_barkd_with_unarmed_proxy(ctx, srv).await;
+	*bad.lock().unwrap() = Some(bad_id);
+	(barkd, proxy, bad_id, good_id)
+}
+
+/// [setup_barkd_with_rejected_vtxo] with an unarmed proxy. Store the bad id
+/// in the returned slot to arm it.
+async fn setup_barkd_with_unarmed_proxy(
+	ctx: &TestContext,
+	srv: &Captaind,
+) -> (
+	ark_testing::daemon::barkd::Barkd,
+	captaind::proxy::ArkRpcProxyServer,
+	VtxoId,
+	VtxoId,
+	Arc<Mutex<Option<VtxoId>>>,
 ) {
 	let bad = Arc::new(Mutex::new(None::<VtxoId>));
 	let proxy = srv.start_proxy_no_mailbox(RejectVtxoProxy { bad: bad.clone() }).await;
@@ -85,9 +127,7 @@ async fn setup_barkd_with_rejected_vtxo(
 	let bad_id = vtxos.iter().min_by_key(|v| v.vtxo.amount).unwrap().vtxo.id;
 	let good_id = vtxos.iter().max_by_key(|v| v.vtxo.amount).unwrap().vtxo.id;
 
-	*bad.lock().unwrap() = Some(bad_id);
-
-	(barkd, proxy, bad_id, good_id)
+	(barkd, proxy, bad_id, good_id, bad)
 }
 
 /// Verify that the daemon's round-event loop automatically schedules a
@@ -175,7 +215,7 @@ async fn manual_refresh_does_not_drop_rejected_vtxo_barkd() {
 /// VTXO the server rejects as unusable.
 #[tokio::test]
 async fn maintenance_refresh_skips_rejected_vtxo_barkd() {
-	require_bark_version!(> "0.5.0");
+	require_bark_version!(> "0.9.0");
 
 	let ctx = TestContext::new("barkd/maintenance_refresh_skips_rejected_vtxo_barkd").await;
 	// Short vtxo lifetime so the test doesn't have to mine 432 blocks
@@ -184,11 +224,23 @@ async fn maintenance_refresh_skips_rejected_vtxo_barkd() {
 		.cfg(|cfg| cfg.vtxo_lifetime = BlockDelta::new(32))
 		.create().await;
 
-	let (barkd, _proxy, bad_id, good_id) = setup_barkd_with_rejected_vtxo(&ctx, &srv).await;
+	let (barkd, _proxy, bad_id, good_id, bad) = setup_barkd_with_unarmed_proxy(&ctx, &srv).await;
 
 	// Age both so the daemon's auto-maintenance considers them due for refresh.
+	// Once armed, the daemon submits the overdue pair for the next round.
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
 	wait_for_tip(&barkd, ctx.bitcoind().get_block_count().await).await;
+	*bad.lock().unwrap() = Some(bad_id);
+
+	// A new tip makes the daemon flush its schedule with the proxy armed.
+	let tip = ctx.generate_blocks(1).await;
+	wait_for_tip(&barkd, tip.to_u32().into()).await;
+	let start = std::time::Instant::now();
+	while !barkd.pending_rounds().await.iter().any(|r| r.participation.inputs == [good_id]) {
+		assert!(start.elapsed() < Duration::from_secs(30),
+			"the daemon should submit the healthy vtxo alone after the rejection");
+		tokio::time::sleep(Duration::from_millis(200)).await;
+	}
 
 	// A SINGLE round must refresh the healthy vtxo: the daemon submits
 	// [bad, good], the server rejects `bad`, and the daemon re-submits just
@@ -227,23 +279,17 @@ async fn maintenance_refresh_skips_rejected_vtxo_barkd() {
 		.filter(|m| m.subsystem.name == "bark.round" && m.subsystem.kind == "refresh")
 		.collect::<Vec<_>>();
 
+	// Match by inputs: the daemon keeps scheduling the rejected VTXO alone,
+	// which leaves extra failed movements.
 	let failed = refreshes.iter()
-		.find(|m| m.status == MovementStatus::Failed)
-		.expect("expected a failed refresh movement for the rejected batch");
-	assert!(
-		failed.input_vtxos.contains(&bad_id) && failed.input_vtxos.contains(&good_id),
-		"the failed refresh movement should have attempted both inputs; got {:?}",
-		failed.input_vtxos,
-	);
+		.find(|m| m.status == MovementStatus::Failed
+			&& m.input_vtxos.contains(&bad_id) && m.input_vtxos.contains(&good_id))
+		.expect("expected a failed refresh movement that attempted both inputs");
 
 	let succeeded = refreshes.iter()
-		.find(|m| m.status == MovementStatus::Successful)
-		.expect("expected a successful refresh movement for the healthy input");
-	assert!(
-		succeeded.input_vtxos.contains(&good_id) && !succeeded.input_vtxos.contains(&bad_id),
-		"the successful refresh movement should have dropped the rejected input; got {:?}",
-		succeeded.input_vtxos,
-	);
+		.find(|m| m.status == MovementStatus::Successful
+			&& m.input_vtxos.contains(&good_id) && !m.input_vtxos.contains(&bad_id))
+		.expect("expected a successful refresh movement that dropped the rejected input");
 
 	assert_ne!(failed.id, succeeded.id, "the two refreshes should be distinct movements");
 	assert_ne!(
