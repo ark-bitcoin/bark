@@ -1646,13 +1646,6 @@ impl Wallet {
 			builder = builder.proxy(&proxy)
 		}
 
-		#[allow(deprecated)]
-		{
-			if let Some(ref token) = config.server_access_token {
-				builder = builder.access_token(token);
-			}
-		}
-
 		if let Some(ref ua) = config.user_agent {
 			builder = builder.user_agent(ua);
 		}

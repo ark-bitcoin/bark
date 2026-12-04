@@ -221,13 +221,6 @@ pub struct Config {
 	/// The address of your ark server.
 	pub server_address: String,
 
-	/// An access token used to access a private server.
-	#[deprecated(
-		since = "0.2.4",
-		note = "access tokens are not enforced by the server; this field will be removed",
-	)]
-	pub server_access_token: Option<String>,
-
 	/// Client identifier sent on every RPC to the Ark server (as the
 	/// `x-user-agent` header) so server-side telemetry can attribute traffic
 	/// per implementation.
@@ -417,10 +410,8 @@ impl Config {
 	///
 	/// The [Default::default] provides a sane default for mainnet
 	pub fn network_default(network: Network) -> Self {
-		#[allow(deprecated)]
 		let mut ret = Self {
 			server_address: "http://127.0.0.1:3535".to_owned(),
-			server_access_token: None,
 			user_agent: None,
 			esplora_address: None,
 			bitcoind_address: None,
@@ -597,6 +588,18 @@ mod test {
 			"a missing gap limit should fall back to the default");
 
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// `bark create --access-token` wrote `server_access_token` into config files
+	/// until the field was removed, so those files must still load.
+	#[test]
+	fn config_file_with_a_removed_access_token_loads() {
+		let config = Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			server_access_token = \"old-token\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+		").expect("a config with the removed access token should load");
+		assert_eq!(config.server_address, "http://127.0.0.1:3535");
 	}
 
 	/// An out-of-range gap limit is refused when the config loads, rather than

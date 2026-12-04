@@ -58,8 +58,6 @@ impl From<bark::AutoRefreshStrategy> for AutoRefreshStrategy {
 pub struct Config {
 	pub server_address: String,
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
-	pub server_access_token: Option<String>,
-	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub esplora_address: Option<String>,
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub bitcoind_address: Option<String>,
@@ -118,13 +116,12 @@ pub struct Config {
 	pub vtxo_key_gap_limit: Option<u32>,
 }
 
-/// Prints `bitcoind_pass` and `server_access_token` as `<redacted>`.
+/// Prints `bitcoind_pass` as `<redacted>`.
 impl std::fmt::Debug for Config {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		// Destructured so that a new field cannot be left out of the output.
 		let Config {
 			server_address,
-			server_access_token,
 			esplora_address,
 			bitcoind_address,
 			bitcoind_cookiefile,
@@ -147,7 +144,6 @@ impl std::fmt::Debug for Config {
 		let redact = |s: &Option<String>| s.as_ref().map(|_| "<redacted>");
 		f.debug_struct("Config")
 			.field("server_address", server_address)
-			.field("server_access_token", &redact(server_access_token))
 			.field("esplora_address", esplora_address)
 			.field("bitcoind_address", bitcoind_address)
 			.field("bitcoind_cookiefile", bitcoind_cookiefile)
@@ -188,11 +184,6 @@ impl Config {
 		let mut ret = bark::Config::network_default(network);
 
 		ret.server_address = self.server_address;
-		// upstream deprecated this field; the FFI keeps exposing it until it's removed
-		#[allow(deprecated)]
-		{
-			ret.server_access_token = self.server_access_token;
-		}
 		ret.user_agent = self.user_agent.or_else(default_user_agent);
 		ret.esplora_address = self.esplora_address;
 		ret.bitcoind_address = self.bitcoind_address;
@@ -265,7 +256,6 @@ mod tests {
 	fn minimal() -> Config {
 		Config {
 			server_address: "http://127.0.0.1:3535".to_owned(),
-			server_access_token: None,
 			esplora_address: None,
 			bitcoind_address: None,
 			bitcoind_cookiefile: None,

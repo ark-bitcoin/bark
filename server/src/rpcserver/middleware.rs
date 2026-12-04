@@ -12,8 +12,6 @@ use tonic::transport::server::TcpConnectInfo;
 use tower::{Layer, Service};
 use tracing::{debug, info_span, trace, Instrument};
 
-#[allow(deprecated)]
-use server_rpc::client::ACCESS_TOKEN_HEADER;
 use server_rpc::client::USER_AGENT_HEADER;
 use server_rpc::{lookup_grpc_method, PROTOCOL_VERSION_HEADER};
 
@@ -363,7 +361,6 @@ where
 		trace!("Started gRPC call: {}", rpc_method_details.format_path());
 
 		let start_time = Instant::now();
-		#[allow(deprecated)]
 		let grpc_span = info_span!(
 			telemetry::TRACE_GRPC,
 			otel.kind = "server",
@@ -372,8 +369,6 @@ where
 			{ telemetry::RPC_METHOD } = rpc_method_details.method,
 			{ telemetry::USER_AGENT_NAME } = rpc_method_details.user_agent_name,
 			{ telemetry::ATTRIBUTE_PROTOCOL_VERSION } = pver,
-			{ telemetry::RPC_ACCESS_TOKEN } = req.headers().get(ACCESS_TOKEN_HEADER)
-				.and_then(|v| v.to_str().ok()),
 
 			// Fields hoisted onto every log line emitted while serving this
 			// request as top-level fields (see server_log::InheritedFields).

@@ -176,10 +176,8 @@ impl Barkd {
 		mnemonic: Option<String>,
 		birthday_height: Option<u32>,
 	) -> anyhow::Result<()> {
-		#[allow(deprecated)]
 		let req = CreateWalletRequest {
 			ark_server: None,
-			ark_server_access_token: None,
 			chain_source: None,
 			mnemonic,
 			network: BarkNetwork::Regtest,
@@ -197,7 +195,6 @@ impl Barkd {
 	///
 	/// Fills in the Ark server and chain source the harness holds privately.
 	/// Modify a field to exercise a create-time config option.
-	#[allow(deprecated)]
 	pub fn create_wallet_request(&self) -> CreateWalletRequest {
 		let chain_source = match &self.inner.chain_source {
 			BarkdChainSource::Esplora(url) => ChainSourceConfig::Esplora { url: url.clone() },
@@ -211,7 +208,6 @@ impl Barkd {
 
 		CreateWalletRequest {
 			ark_server: Some(self.inner.ark_server_url.clone()),
-			ark_server_access_token: None,
 			chain_source: Some(chain_source),
 			mnemonic: None,
 			network: BarkNetwork::Regtest,
