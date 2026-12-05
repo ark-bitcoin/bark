@@ -170,8 +170,13 @@ docs/OnchainDrainRequest.md
 docs/OnchainFeeRatesResponse.md
 docs/OnchainSendManyRequest.md
 docs/OnchainSendRequest.md
+docs/ParseDestinationRequest.md
+docs/ParseDestinationResponse.md
 docs/PaymentMethod.md
 docs/PaymentMethodKind.md
+docs/PaymentOption.md
+docs/PaymentOptionError.md
+docs/PaymentOptionErrorCode.md
 docs/PendingBoardInfo.md
 docs/PendingRoundInfo.md
 docs/PpmExpiryFeeEntry.md
@@ -402,8 +407,13 @@ src/models/onchain_drain_request.rs
 src/models/onchain_fee_rates_response.rs
 src/models/onchain_send_many_request.rs
 src/models/onchain_send_request.rs
+src/models/parse_destination_request.rs
+src/models/parse_destination_response.rs
 src/models/payment_method.rs
 src/models/payment_method_kind.rs
+src/models/payment_option.rs
+src/models/payment_option_error.rs
+src/models/payment_option_error_code.rs
 src/models/pending_board_info.rs
 src/models/pending_round_info.rs
 src/models/ppm_expiry_fee_entry.rs

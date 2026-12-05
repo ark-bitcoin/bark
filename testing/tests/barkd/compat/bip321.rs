@@ -1,7 +1,10 @@
 
 use bark_rest_client::apis::Error;
 use bark_rest_client::apis::wallet_api;
-use bark_rest_client::models::{PaymentMethodKind, SendRequest};
+use bark_rest_client::models::{
+	ParseDestinationRequest, PaymentMethod, PaymentMethodKind, PaymentOptionErrorCode,
+	SendRequest,
+};
 
 use ark_testing::{btc, require_bark_version, sat, TestContext};
 
@@ -96,4 +99,99 @@ async fn send_to_bip321_uri_barkd() {
 	wallet_api::send(&config, send(&uri, None, Some(PaymentMethodKind::Ark))).await
 		.expect("sending to a URI with an amount failed");
 	wait_for_spendable(&recipient, sat(80_000)).await;
+}
+
+/// `POST /wallet/parse-destination` lists every payment method of a BIP 321
+/// URI without paying it, marks the one `send` would pick, and refuses a
+/// destination it cannot parse.
+#[tokio::test]
+async fn parse_destination_barkd() {
+	require_bark_version!(> "0.9.0");
+
+	let ctx = TestContext::new("barkd/parse_destination_barkd").await;
+
+	let srv = ctx.captaind("server").create().await;
+	let barkd = ctx.barkd("barkd1", &srv).create().await;
+	let config = barkd.client_config();
+	let parse = |destination: &str| ParseDestinationRequest {
+		destination: destination.to_string(),
+	};
+
+	let resp = barkd.bip321_uri(None, true, None, None, false).await;
+	let parsed = wallet_api::parse_destination(&config, parse(&resp.bip321)).await
+		.expect("parsing the URI failed");
+	assert_eq!(parsed.amount_sat, None);
+	assert_eq!(parsed.options.len(), 2, "expected an ark and an onchain option");
+
+	let ark = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Ark))
+		.expect("missing ark option");
+	assert_eq!(ark.method, PaymentMethod::Ark(resp.ark.clone().unwrap()));
+	assert!(ark.is_default, "ark should be the default option");
+	assert!(ark.requires_amount, "a URI without amount needs one");
+	assert!(!ark.supports_comment);
+	assert!(ark.errors.is_empty(), "unexpected errors: {:?}", ark.errors);
+
+	let onchain = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Onchain))
+		.expect("missing onchain option");
+	assert_eq!(onchain.method, PaymentMethod::Bitcoin(resp.onchain.clone().unwrap()));
+	assert!(!onchain.is_default, "only one option should be the default");
+	assert!(onchain.errors.is_empty(), "unexpected errors: {:?}", onchain.errors);
+
+	let uri = format!("bitcoin:?amount=0.0003&ark={}", resp.ark.unwrap());
+	let parsed = wallet_api::parse_destination(&config, parse(&uri)).await
+		.expect("parsing a URI with an amount failed");
+	assert_eq!(parsed.amount_sat, Some(30_000));
+	assert_eq!(parsed.options.len(), 1);
+	assert!(!parsed.options[0].requires_amount, "the URI carries the amount");
+
+	match wallet_api::parse_destination(&config, parse("not a destination")).await {
+		Err(Error::ResponseError(rc)) => assert_eq!(rc.status, 400),
+		other => panic!("expected 400 for an invalid destination, got {:?}", other.is_ok()),
+	}
+}
+
+/// `POST /wallet/parse-destination` reports why an option can't be paid, and
+/// `is_default` skips such an option.
+#[tokio::test]
+async fn parse_destination_errors_barkd() {
+	require_bark_version!(> "0.9.0");
+
+	let ctx = TestContext::new("barkd/parse_destination_errors_barkd").await;
+
+	let srv = ctx.captaind("server").create().await;
+	let srv2 = ctx.captaind("server2").create().await;
+	let barkd = ctx.barkd("barkd1", &srv).create().await;
+	let other = ctx.barkd("barkd2", &srv2).create().await;
+	let config = barkd.client_config();
+	let parse = |destination: String| ParseDestinationRequest { destination };
+
+	// An Ark address of another server can't be paid, so the on-chain
+	// address becomes the default.
+	let onchain = barkd.bip321_uri(None, true, None, None, false).await.onchain.unwrap();
+	let uri = format!("bitcoin:?tb={}&ark={}", onchain, other.ark_address().await);
+	let parsed = wallet_api::parse_destination(&config, parse(uri)).await
+		.expect("parsing the URI failed");
+	let ark = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Ark))
+		.expect("missing ark option");
+	assert_eq!(ark.errors.len(), 1, "unexpected errors: {:?}", ark.errors);
+	assert_eq!(ark.errors[0].code, PaymentOptionErrorCode::InvalidArkAddress);
+	assert!(!ark.is_default, "an option with errors can't be the default");
+	let onchain = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Onchain))
+		.expect("missing onchain option");
+	assert!(onchain.errors.is_empty(), "unexpected errors: {:?}", onchain.errors);
+	assert!(onchain.is_default, "the on-chain option should be the default");
+
+	// A mainnet address doesn't match the regtest wallet.
+	let mainnet = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+	let uri = format!("bitcoin:{}?ark={}", mainnet, barkd.ark_address().await);
+	let parsed = wallet_api::parse_destination(&config, parse(uri)).await
+		.expect("parsing the URI failed");
+	let onchain = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Onchain))
+		.expect("missing onchain option");
+	assert_eq!(onchain.errors.len(), 1, "unexpected errors: {:?}", onchain.errors);
+	assert_eq!(onchain.errors[0].code, PaymentOptionErrorCode::NetworkMismatch);
+	assert!(!onchain.is_default, "an option with errors can't be the default");
+	let ark = parsed.options.iter().find(|o| o.kind == Some(PaymentMethodKind::Ark))
+		.expect("missing ark option");
+	assert!(ark.is_default, "the ark option should be the default");
 }

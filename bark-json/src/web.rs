@@ -491,6 +491,13 @@ impl PaymentMethodKind {
 			PaymentMethodKind::Onchain => method.is_bitcoin(),
 		}
 	}
+
+	/// The kind of `method`, or [None] for a custom payment method.
+	pub fn of(method: &bark::payment_request::PaymentMethod) -> Option<Self> {
+		[PaymentMethodKind::Ark, PaymentMethodKind::Lightning, PaymentMethodKind::Onchain]
+			.into_iter()
+			.find(|k| k.matches(method))
+	}
 }
 
 impl std::fmt::Display for PaymentMethodKind {
@@ -514,6 +521,99 @@ pub struct SendResponse {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
 	pub payment_hash: Option<PaymentHash>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ParseDestinationRequest {
+	/// The destination to parse, in any format accepted by the `send`
+	/// endpoint: an Ark address, a BOLT11 invoice, a BOLT12 offer, a lightning
+	/// address, LNURL, a bitcoin address or a BIP 321 URI
+	pub destination: String,
+}
+
+/// A parsed payment destination with every payment method it offers.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ParseDestinationResponse {
+	/// The amount the destination asks for (in satoshis), if it carries one
+	pub amount_sat: Option<u64>,
+	/// The label of a BIP 321 URI
+	pub label: Option<String>,
+	/// The message of a BIP 321 URI, or the description of an invoice or
+	/// offer
+	pub message: Option<String>,
+	/// The payment methods the destination offers. Options are grouped by
+	/// type, not listed in the order they appear in a BIP 321 URI.
+	pub options: Vec<PaymentOption>,
+}
+
+/// A single payment method offered by a destination.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct PaymentOption {
+	/// The payment method
+	pub method: crate::movements::PaymentMethod,
+	/// The kind of the payment method. Pass it as `method` to the `send`
+	/// endpoint to pay with this kind of option; `send` pays the first usable
+	/// option of that kind. Empty for a method `send` can't pay, such as an
+	/// Arkade address. Such an option always has errors.
+	#[serde(default)]
+	pub kind: Option<PaymentMethodKind>,
+	/// Whether the `send` endpoint picks this option when no `method` is given
+	pub is_default: bool,
+	/// Whether paying with this option needs an `amount_sat` because neither
+	/// the destination nor the payment method carries an amount
+	pub requires_amount: bool,
+	/// Whether this option supports a comment
+	pub supports_comment: bool,
+	/// Problems that make this option unusable, such as a network mismatch.
+	/// The option can only be paid when this list is empty.
+	pub errors: Vec<PaymentOptionError>,
+}
+
+/// A problem that makes a payment option unusable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct PaymentOptionError {
+	/// The kind of problem
+	pub code: PaymentOptionErrorCode,
+	/// A description of the problem
+	pub message: String,
+}
+
+impl From<&bark::payment_request::PaymentMethodParsingError> for PaymentOptionError {
+	fn from(e: &bark::payment_request::PaymentMethodParsingError) -> Self {
+		use bark::payment_request::PaymentMethodParsingError as E;
+
+		let code = match e {
+			E::NetworkMismatch => PaymentOptionErrorCode::NetworkMismatch,
+			E::InvalidArkAddress(_) => PaymentOptionErrorCode::InvalidArkAddress,
+			E::AmountMismatch { .. } => PaymentOptionErrorCode::AmountMismatch,
+			E::InvalidAmount => PaymentOptionErrorCode::InvalidAmount,
+			E::Unsupported => PaymentOptionErrorCode::Unsupported,
+		};
+		PaymentOptionError { code, message: e.to_string() }
+	}
+}
+
+/// The kind of problem that makes a payment option unusable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentOptionErrorCode {
+	/// The payment method is for a different bitcoin network than the wallet
+	NetworkMismatch,
+	/// The Ark address can't be paid, for example because it belongs to a
+	/// different Ark server
+	InvalidArkAddress,
+	/// The amount of the destination doesn't match the amount of the payment
+	/// method, such as a BIP 321 URI amount that differs from its invoice
+	AmountMismatch,
+	/// The amount of the payment method is invalid
+	InvalidAmount,
+	/// The wallet doesn't support this payment method
+	Unsupported,
 }
 
 /// Request to sign an arbitrary message with one of the wallet's keys

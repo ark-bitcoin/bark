@@ -100,6 +100,7 @@ Class | Method | HTTP request | Description
 *WalletApi* | [**next_round**](docs/WalletApi.md#next_round) | **GET** /api/v1/wallet/next-round | Get next round time
 *WalletApi* | [**offboard_all**](docs/WalletApi.md#offboard_all) | **POST** /api/v1/wallet/offboard/all | Offboard all VTXOs
 *WalletApi* | [**offboard_vtxos**](docs/WalletApi.md#offboard_vtxos) | **POST** /api/v1/wallet/offboard/vtxos | Offboard specific VTXOs
+*WalletApi* | [**parse_destination**](docs/WalletApi.md#parse_destination) | **POST** /api/v1/wallet/parse-destination | Parse a payment destination
 *WalletApi* | [**peek_address**](docs/WalletApi.md#peek_address) | **GET** /api/v1/wallet/addresses/index/{index} | Get Ark address by index
 *WalletApi* | [**pending_rounds**](docs/WalletApi.md#pending_rounds) | **GET** /api/v1/wallet/rounds | List round participations
 *WalletApi* | [**refresh_all**](docs/WalletApi.md#refresh_all) | **POST** /api/v1/wallet/refresh/all | Refresh all VTXOs
@@ -273,8 +274,13 @@ Class | Method | HTTP request | Description
  - [OnchainFeeRatesResponse](docs/OnchainFeeRatesResponse.md)
  - [OnchainSendManyRequest](docs/OnchainSendManyRequest.md)
  - [OnchainSendRequest](docs/OnchainSendRequest.md)
+ - [ParseDestinationRequest](docs/ParseDestinationRequest.md)
+ - [ParseDestinationResponse](docs/ParseDestinationResponse.md)
  - [PaymentMethod](docs/PaymentMethod.md)
  - [PaymentMethodKind](docs/PaymentMethodKind.md)
+ - [PaymentOption](docs/PaymentOption.md)
+ - [PaymentOptionError](docs/PaymentOptionError.md)
+ - [PaymentOptionErrorCode](docs/PaymentOptionErrorCode.md)
  - [PendingBoardInfo](docs/PendingBoardInfo.md)
  - [PendingRoundInfo](docs/PendingRoundInfo.md)
  - [PpmExpiryFeeEntry](docs/PpmExpiryFeeEntry.md)

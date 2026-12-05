@@ -46,6 +46,7 @@ pub fn router() -> Router<Arc<ServerState>> {
 		.route("/movements", get(movements))
 		.route("/history", get(history))
 		.route("/send", post(send))
+		.route("/parse-destination", post(parse_destination))
 		.route("/refresh/vtxos", post(refresh_vtxos))
 		.route("/refresh/delegated/vtxos", post(refresh_delegated))
 		.route("/refresh/all", post(refresh_all))
@@ -80,6 +81,7 @@ pub fn router() -> Router<Arc<ServerState>> {
 		movements,
 		history,
 		send,
+		parse_destination,
 		refresh_vtxos,
 		refresh_delegated,
 		refresh_all,
@@ -115,6 +117,12 @@ pub fn router() -> Router<Arc<ServerState>> {
 		bark_json::web::SendRequest,
 		bark_json::web::PaymentMethodKind,
 		bark_json::web::SendResponse,
+		bark_json::web::ParseDestinationRequest,
+		bark_json::web::ParseDestinationResponse,
+		bark_json::web::PaymentOption,
+		bark_json::web::PaymentOptionError,
+		bark_json::web::PaymentOptionErrorCode,
+		bark_json::movements::PaymentMethod,
 		bark_json::web::RefreshRequest,
 		bark_json::web::DelegatedRefreshRequest,
 		bark_json::web::OffboardVtxosRequest,
@@ -803,6 +811,63 @@ pub async fn send(
 		},
 	};
 	Ok(axum::Json(bark_json::web::SendResponse { message, payment_hash }))
+}
+
+#[utoipa::path(
+	post,
+	path = "/parse-destination",
+	summary = "Parse a payment destination",
+	request_body = bark_json::web::ParseDestinationRequest,
+	responses(
+		(status = 200, description = "Returns the payment methods the destination offers",
+			body = bark_json::web::ParseDestinationResponse),
+		(status = 400, description = "The destination is not a valid payment string",
+			body = error::BadRequestError),
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
+	),
+	description = "Parses a destination the same way the `send` endpoint does, without \
+		paying it, and lists every payment method it offers. Accepts an Ark address, BOLT11 \
+		invoice, BOLT12 offer, Lightning address, LNURL, bitcoin address, or BIP 321 URI. \
+		A BIP 321 URI can offer several methods, grouped by type rather than in URI order; \
+		the other formats offer one. Each option lists the problems that make it unusable, \
+		each with a `code` such as `network_mismatch`, and tells whether `send` needs an \
+		`amount_sat` or accepts a comment for it. Pass an option's `kind` as `method` to \
+		`send` to pay with that kind of option; when the destination offers several usable \
+		options of the same kind, `send` pays the first one. An option without a `kind` \
+		can't be paid with `send`. The option marked `is_default` is the one `send` picks \
+		without a `method`.",
+	tag = "wallet"
+)]
+#[debug_handler]
+pub async fn parse_destination(
+	State(state): State<Arc<ServerState>>,
+	Json(body): Json<bark_json::web::ParseDestinationRequest>,
+) -> HandlerResult<Json<bark_json::web::ParseDestinationResponse>> {
+	let wallet = state.require_wallet()?;
+
+	let request = match wallet.parse_payment_request(&body.destination).await {
+		Ok(request) => request,
+		Err(e) => badarg!("invalid destination: {:#}", e),
+	};
+
+	let default = request.default_option();
+	let options = request.options.iter()
+		.map(|o| bark_json::web::PaymentOption {
+			method: o.method.clone().into(),
+			kind: bark_json::web::PaymentMethodKind::of(&o.method),
+			is_default: default.is_some_and(|d| std::ptr::eq(d, o)),
+			requires_amount: request.amount.is_none() && o.method.requires_amount(),
+			supports_comment: o.method.supports_comment(),
+			errors: o.errors.iter().map(From::from).collect(),
+		})
+		.collect::<Vec<_>>();
+
+	Ok(axum::Json(bark_json::web::ParseDestinationResponse {
+		amount_sat: request.amount.map(|a| a.to_sat()),
+		label: request.label,
+		message: request.message,
+		options,
+	}))
 }
 
 #[utoipa::path(
