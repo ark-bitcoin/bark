@@ -294,24 +294,29 @@ impl Server {
 		let spend_map: HashMap<VtxoId, Txid> = builder.spend_info().collect();
 		let mut replay = true;
 		for v in &input_vtxo_states {
+			let spending_txid = spend_map.get(&v.vtxo_id)
+				.context("missing spend info for input vtxo")?;
+			let replayed = v.is_oor_spent_by(*spending_txid);
+
 			// An expired vtxo can only leave the Ark through a round or an
 			// offboard. Passing it on as an arkoor would hand the receiver
 			// a coin it cannot exit while the server can already sweep it.
-			if !self.config.allow_expired_arkoor && v.vtxo.expiry_height() <= chain_tip {
+			// A spend that we cosigned before the expiry is not new.
+			let expired = v.vtxo.expiry_height() <= chain_tip;
+			if expired && !replayed && !self.config.allow_expired_arkoor {
 				return badarg!("vtxo {} expired at height {} (tip = {})",
 					v.vtxo_id, v.vtxo.expiry_height(), chain_tip,
 				);
 			}
-			let spending_txid = spend_map.get(&v.vtxo_id)
-				.context("missing spend info for input vtxo")?;
 			v.check_spendable_for_oor(chain_tip, *spending_txid)?;
-			replay &= v.is_oor_spent_by(*spending_txid);
+			replay &= replayed;
 		}
 
 		// A client that lost our response sends the same request again. We
 		// marked its inputs as spent the first time, so we have to cosign
-		// again even when an htlc output has expired since. Refusing would
-		// leave the client with inputs that it can't spend and no outputs.
+		// again even when an input or an htlc output has expired since.
+		// Refusing would leave the client with inputs that it can't spend
+		// and no outputs.
 		if !replay {
 			check_htlc_outputs(&validation, &builder).badarg("invalid cosign request")?;
 		}

@@ -1295,6 +1295,38 @@ async fn reject_expired_arkoor_cosign() {
 	assert!(err.message().contains("expired"), "unexpected error: {}", err.message());
 }
 
+/// A client that lost the response to an arkoor cosign request sends the same
+/// request again. The server marked the input as spent the first time, so it
+/// must cosign again even when the input has expired since.
+#[tokio::test]
+async fn arkoor_cosign_is_replayed_after_input_expiry() {
+	let ctx = TestContext::new("server/arkoor_cosign_is_replayed_after_input_expiry").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	let cosign = async |rpc: &mut ArkClient| {
+		let policy = VtxoPolicy::new_pubkey(*RANDOM_PK);
+		let builder = ArkoorPackageBuilder::new_claim_all([input.clone()], policy)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_arkoor_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await
+	};
+	cosign(&mut rpc).await.expect("the first request is cosigned");
+
+	let height = ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32() + 1).await;
+	srv.wait_for_sync_height(height).await;
+
+	cosign(&mut rpc).await.expect("the repeated request is cosigned again");
+}
+
 /// A request that spends the same input into another HTLC is not a replay of
 /// the request the server cosigned, whatever the server compares to tell.
 #[tokio::test]
