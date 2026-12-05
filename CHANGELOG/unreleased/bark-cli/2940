@@ -1,0 +1,4 @@
+- `bark-legacy maintain` follows the `auto_refresh_strategy` setting
+  [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+  - **BREAKING:** The `--delegated` flag is removed. Set
+    `auto_refresh_strategy = "delegated"` in the config instead.

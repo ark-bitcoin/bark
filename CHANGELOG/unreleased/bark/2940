@@ -1,0 +1,18 @@
+- Add the `auto_refresh_strategy` setting and a `[daemon]` config table
+  `auto_refresh_strategy` picks how the daemon and maintenance refresh VTXOs:
+  `delegated`, `self-signed` (default) or `disabled`. The daemon settings move
+  into `[daemon]` as `sync_interval_secs` and `manual_sync`; the old keys and
+  environment variables still work.
+  [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+  - **BREAKING:** `Wallet::maintenance_delegated` is removed. Set
+    `auto_refresh_strategy` to `delegated` and call `Wallet::maintenance`.
+  - **BREAKING:** `Wallet::maybe_schedule_maintenance_refresh_delegated` is
+    removed. With `auto_refresh_strategy` set to `delegated`, call
+    `Wallet::maintenance_refresh`; its `MaintenanceRefresh::Delegated` holds
+    the `RoundStateId`.
+  - **BREAKING:** `Wallet::maintenance_refresh` returns
+    `Option<MaintenanceRefresh>` instead of `Option<RoundStatus>`. The
+    `RoundStatus` is in `MaintenanceRefresh::SelfSigned`.
+  - **BREAKING:** `Config::daemon_sync_interval_secs` is now
+    `Config::daemon.sync_interval_secs` and `Config::daemon_manual_sync` is now
+    `Config::daemon.manual_sync`.
