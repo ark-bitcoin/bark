@@ -6,7 +6,10 @@ use std::time::Instant;
 use bitcoin::Amount;
 use tokio::io::AsyncReadExt;
 
+use ark::lightning::Preimage;
 use bark_json::notifications::WalletNotification;
+use bark_json::primitives::VtxoInfo;
+use bark_json::web::{HtlcClaimPubkeyResponse, HtlcPreimageResponse, HtlcVtxoInfo};
 use bark_rest_client::apis::lightning_api;
 
 use ark_testing::{btc, require_bark_version, sat, BarkClient, Barkd, TestContext};
@@ -43,6 +46,54 @@ async fn send_to_bip321_uri() {
 	bark.run(["send", &uri, "50000 sats", "--method", "ark"]).await;
 
 	wait_for_spendable(&recipient, sat(50_000)).await;
+}
+
+/// The `htlc` commands take an HTLC from its creation to the claim, and the
+/// payer reads the preimage afterwards.
+#[tokio::test]
+async fn htlc_claim_flow() {
+	require_bark_version!(> "0.9.1");
+
+	let ctx = TestContext::new("bark_client/htlc_claim_flow").await;
+
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let payer_barkd = ctx.barkd("payer", &srv).boarded(sat(1_000_000)).create().await;
+	let claimer_barkd = ctx.barkd("claimer", &srv).create().await;
+	let payer = BarkClient::new("bark-payer", payer_barkd.datadir(), Some(payer_barkd.base_url()));
+	let claimer = BarkClient::new(
+		"bark-claimer", claimer_barkd.datadir(), Some(claimer_barkd.base_url()),
+	);
+
+	let preimage = Preimage::random();
+	let payment_hash = preimage.compute_payment_hash().to_string();
+
+	let claim_pubkey = claimer.run(["htlc", "claim-pubkey"]).await;
+	let claim_pubkey = serde_json::from_str::<HtlcClaimPubkeyResponse>(&claim_pubkey)
+		.expect("a claim pubkey").claim_pubkey.to_string();
+
+	let htlc_expiry = (payer_barkd.tip().await.tip_height + 64).to_string();
+	let created = payer.run([
+		"htlc", "create", "300000 sats", "--claim-pubkey", &claim_pubkey,
+		"--payment-hash", &payment_hash, "--expiry", &htlc_expiry,
+	]).await;
+	let htlc_vtxos = serde_json::from_str::<Vec<HtlcVtxoInfo>>(&created).expect("htlc vtxos");
+	let listed = payer.run(["htlc", "list"]).await;
+	assert_eq!(serde_json::from_str::<Vec<HtlcVtxoInfo>>(&listed).expect("htlc vtxos"), htlc_vtxos);
+
+	let mut claim_args = vec!["htlc", "claim", "--preimage"];
+	let preimage_hex = preimage.to_string();
+	claim_args.push(&preimage_hex);
+	claim_args.extend(htlc_vtxos.iter().map(|v| v.encoded.0.as_str()));
+	let claimed = claimer.run(claim_args).await;
+	let claimed = serde_json::from_str::<Vec<VtxoInfo>>(&claimed).expect("claimed vtxos");
+	assert_eq!(claimed.iter().map(|v| v.amount).sum::<Amount>(), sat(300_000));
+	wait_for_spendable(&claimer_barkd, sat(300_000)).await;
+
+	// The payer gets the preimage once its barkd noticed the claim.
+	payer_barkd.sync().await;
+	let resp = payer.run(["htlc", "preimage", &payment_hash]).await;
+	let resp = serde_json::from_str::<HtlcPreimageResponse>(&resp).expect("a preimage response");
+	assert_eq!(resp.preimage, Some(preimage));
 }
 
 /// `bip321` prints a URI with the requested destinations.
