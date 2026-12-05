@@ -58,6 +58,9 @@ service ArkService {
 	// Refund htlc vtxos through the cosigned refund clause, only granted
 	// after the htlc expiry.
 	rpc RequestHtlcRefundCosign(ArkoorPackageCosignRequest) returns (ArkoorPackageCosignResponse) {}
+	// Ask for the preimage of a payment hash. The server knows it from the
+	// moment that a claim reveals it.
+	rpc CheckHtlcSettlement(CheckHtlcSettlementRequest) returns (CheckHtlcSettlementResponse) {}
 
 	// * SEND LN payments
 
@@ -395,6 +398,15 @@ message HtlcClaimCosignRequest {
 	repeated ArkoorCosignRequest parts = 1;
 	// preimage of the payment hash of the htlc vtxos being claimed
 	bytes payment_preimage = 2;
+}
+
+message CheckHtlcSettlementRequest {
+	bytes payment_hash = 1;
+}
+
+message CheckHtlcSettlementResponse {
+	// unset as long as no claim revealed the preimage
+	optional bytes payment_preimage = 1;
 }
 
 

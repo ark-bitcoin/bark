@@ -504,6 +504,19 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(response.into()))
 	}
 
+	#[tracing::instrument(skip(self, req))]
+	async fn check_htlc_settlement(
+		&self,
+		req: tonic::Request<protos::CheckHtlcSettlementRequest>,
+	) -> Result<tonic::Response<protos::CheckHtlcSettlementResponse>, tonic::Status> {
+		let payment_hash = PaymentHash::from_bytes(req.into_inner().payment_hash)?;
+
+		let preimage = self.htlc_settler.is_settled(payment_hash).await.to_status()?;
+		Ok(tonic::Response::new(protos::CheckHtlcSettlementResponse {
+			payment_preimage: preimage.map(|p| p.to_vec()),
+		}))
+	}
+
 	// lightning
 
 	#[tracing::instrument(skip(self, req))]
