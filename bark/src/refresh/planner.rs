@@ -1044,6 +1044,18 @@ mod tests {
 
 	#[cfg_attr(not(target_arch = "wasm32"), test)]
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_vtxo_expiring_below_the_threshold_is_scheduled_before_its_expiry() {
+		// Its expiry, 60, is below the threshold (216) and the margin (72).
+		// The latest height that leaves the grace (12) and the exit margin
+		// (12) is 36.
+		let s = WalletSnapshot { vtxos: vec![vtxo(1, 60)], pending: vec![], tip: h(5), cfg: cfg() };
+		let schedule = plan_checked(&s, None);
+		let p = only_participation(&schedule, &[1]);
+		assert_eq!(p.height, Some(h(36)));
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 	fn vtxos_left_for_the_next_round_share_a_participation_whatever_their_expiry() {
 		let mut vtxos = vec![vtxo(1, TIP - 300), vtxo(2, TIP - 100), vtxo(3, TIP + 5)];
 		vtxos.iter_mut().for_each(|v| v.must_refresh = true);
