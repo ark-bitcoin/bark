@@ -732,7 +732,7 @@ async fn expiring_vtxo_ids(
 		.into_iter()
 		.filter(|v| {
 			matches!(v.state, VtxoStateInfo::Spendable)
-				&& v.vtxo.expiry_height < tip + threshold
+				&& v.vtxo.expiry_height <= tip + threshold
 		})
 		.map(|v| v.vtxo.id.to_string())
 		.collect())
