@@ -2,7 +2,7 @@
 //! (see `bark::refresh`).
 //!
 //! With the harness config, a VTXO that expires at `E` is scheduled at
-//! `E - 12`, must be refreshed from `E - 23`, and its scheduled
+//! `E - 12`, must be refreshed from `E - 24`, and its scheduled
 //! participation is left alone from `E - 14`.
 
 use std::time::Duration;
@@ -410,4 +410,59 @@ async fn delegated_daemon_submits_a_next_round_refresh() {
 	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("the next round runs the delegated refresh");
 	assert_eq!(finished.nb_input_vtxos, 1);
+}
+
+/// Mine up to `height` and wait until the wallet sees it as its tip.
+async fn mine_wallet_to(
+	ctx: &TestContext,
+	srv: &ark_testing::daemon::captaind::Captaind,
+	wallet: &bark::Wallet,
+	height: BlockHeight,
+) {
+	mine_to(ctx, srv, height).await;
+	for _ in 0..100 {
+		wallet.chain().invalidate_caches().await;
+		if wallet.chain().tip().await.expect("chain tip") == height {
+			return;
+		}
+		tokio::time::sleep(poll_interval()).await;
+	}
+	panic!("wallet tip did not reach {height}");
+}
+
+/// A VTXO must be refreshed once `vtxo_refresh_expiry_threshold` blocks are
+/// left before its expiry. The refresh selection, `get_expiring_vtxos` and
+/// `get_next_required_refresh_blockheight` agree on that height.
+#[tokio::test]
+async fn must_refresh_starts_at_the_next_required_refresh_height() {
+	let ctx = TestContext::new("bark_sdk/must_refresh_starts_at_the_next_required_refresh_height").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+	}).funded(btc(10)).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(300_000))
+		.create().await;
+
+	let [vtxo] = wallet.spendable_vtxos().await.expect("list vtxos")
+		.try_into().expect("one boarded vtxo");
+	let threshold = wallet.config().vtxo_refresh_expiry_threshold;
+	let refresh_at = wallet.get_next_required_refresh_blockheight().await.expect("refresh height")
+		.expect("a boarded vtxo");
+	assert_eq!(refresh_at, vtxo.expiry_height().saturating_sub(threshold),
+		"threshold blocks before the expiry");
+
+	mine_wallet_to(&ctx, &srv, &wallet, refresh_at.saturating_sub(BlockDelta::new(1))).await;
+	assert!(wallet.get_vtxos_to_refresh().await.expect("due vtxos").is_empty(),
+		"nothing must be refreshed one block before {refresh_at}");
+	assert!(wallet.get_expiring_vtxos(threshold).await.expect("expiring vtxos").is_empty(),
+		"nothing expires within the threshold one block before {refresh_at}");
+
+	mine_wallet_to(&ctx, &srv, &wallet, refresh_at).await;
+	let due = wallet.get_vtxos_to_refresh().await.expect("due vtxos");
+	assert_eq!(due.iter().map(|v| v.id()).collect::<Vec<_>>(), vec![vtxo.id()],
+		"the vtxo must be refreshed at {refresh_at}");
+	let expiring = wallet.get_expiring_vtxos(threshold).await.expect("expiring vtxos");
+	assert_eq!(expiring.iter().map(|v| v.id()).collect::<Vec<_>>(), vec![vtxo.id()],
+		"the vtxo expires within the threshold at {refresh_at}");
 }

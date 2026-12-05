@@ -234,8 +234,8 @@ async fn refresh_should_refresh_vtxos() {
 	assert_eq!(bark.spendable_balance().await, sat(600_000));
 
 	// Advance 60 more blocks so that:
-	// - VTXO A is in must_refresh zone (blocks_left < 24)
-	// - VTXO B is in should_refresh zone (24 < blocks_left < 52)
+	// - VTXO A is in must_refresh zone (blocks_left <= 24)
+	// - VTXO B is in should_refresh zone (24 < blocks_left <= 52)
 	// - VTXO C is not in any refresh zone (blocks_left > 52)
 	ctx.generate_blocks(60).await;
 	let (_, result) = tokio::join!(
