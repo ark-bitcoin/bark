@@ -4,17 +4,19 @@ use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::secp256k1::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use ark::VtxoId;
-use ark::lightning::PaymentHash;
+use ark::{ProtocolEncoding, Vtxo, VtxoId};
+use ark::lightning::{PaymentHash, Preimage};
 use ark::offboard::OffboardRequest;
 use ark::tree::signed::UnlockHash;
-use ark::vtxo::VtxoPolicyKind;
+use ark::vtxo::{Full, VtxoPolicyKind};
 use bark::round::RoundFlowKind;
+use bitcoin_ext::{BlockDelta, BlockHeight};
 
 #[cfg(feature = "utoipa")]
 use utoipa::ToSchema;
 
 use crate::cli::RoundStatus;
+use crate::primitives::{EncodedVtxo, VtxoInfo};
 
 
 /// Query parameters for filtering wallet history by payment method.
@@ -754,6 +756,97 @@ pub struct LightningPayResponse {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
 	pub payment_hash: Option<PaymentHash>,
+}
+
+/// Response of the HTLC claim public key endpoint.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct HtlcClaimPubkeyResponse {
+	/// A new public key of this wallet. The payer of an HTLC needs it to
+	/// create an HTLC that this wallet can claim.
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub claim_pubkey: PublicKey,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct HtlcCreateRequest {
+	/// The amount of the HTLC (in satoshis).
+	pub amount_sat: u64,
+	/// The claim public key that the claimer gave to the payer.
+	pub claim_pubkey: String,
+	/// The payment hash of the HTLC, hex-encoded. The claimer claims the
+	/// HTLC with the preimage of this hash.
+	pub payment_hash: String,
+	/// The block height after which the payer can take the refund. It must
+	/// be above the chain tip and below the expiry height of the VTXOs that
+	/// fund the HTLC.
+	pub htlc_expiry: u32,
+}
+
+/// An HTLC VTXO of an HTLC between two users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct HtlcVtxoInfo {
+	/// The VTXO details.
+	#[serde(flatten)]
+	pub vtxo: VtxoInfo,
+	/// The payment hash of the HTLC.
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub payment_hash: PaymentHash,
+	/// The public key of the claimer, who claims the HTLC with the preimage.
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub claim_pubkey: PublicKey,
+	/// The public key of the payer, who takes the refund after the HTLC
+	/// expiry.
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub refund_pubkey: PublicKey,
+	/// The block height after which the payer can take the refund.
+	#[cfg_attr(feature = "utoipa", schema(value_type = u32))]
+	pub htlc_expiry: BlockHeight,
+	/// The relative timelock, in blocks, of the claim in an emergency exit.
+	#[cfg_attr(feature = "utoipa", schema(value_type = u16))]
+	pub claim_exit_delta: BlockDelta,
+	/// Hex-encoded serialized HTLC VTXO. The payer hands it to the claimer,
+	/// who passes it to the HTLC claim endpoint.
+	pub encoded: EncodedVtxo,
+}
+
+impl HtlcVtxoInfo {
+	/// Returns `None` if the VTXO is not an HTLC VTXO.
+	pub fn new(vtxo: &Vtxo<Full>) -> Option<HtlcVtxoInfo> {
+		let htlc = vtxo.policy().as_htlc()?;
+		Some(HtlcVtxoInfo {
+			vtxo: VtxoInfo::from(vtxo),
+			payment_hash: htlc.payment_hash,
+			claim_pubkey: htlc.claim_pubkey,
+			refund_pubkey: htlc.refund_pubkey,
+			htlc_expiry: htlc.htlc_expiry,
+			claim_exit_delta: htlc.claim_exit_delta,
+			encoded: EncodedVtxo(vtxo.serialize_hex()),
+		})
+	}
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct HtlcClaimRequest {
+	/// The hex-encoded HTLC VTXOs that the payer handed over. They must all
+	/// belong to the same HTLC.
+	pub vtxos: Vec<String>,
+	/// The preimage of the payment hash of the HTLC, hex-encoded.
+	pub preimage: String,
+}
+
+/// Response of the HTLC preimage endpoint.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct HtlcPreimageResponse {
+	/// The preimage of the payment hash. Absent if the wallet does not know
+	/// it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
+	pub preimage: Option<Preimage>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -59,6 +59,11 @@ Class | Method | HTTP request | Description
 *FeesApi* | [**send_onchain_fee**](docs/FeesApi.md#send_onchain_fee) | **GET** /api/v1/fees/send-onchain | Estimate send-onchain fee
 *HistoryApi* | [**list**](docs/HistoryApi.md#list) | **GET** /api/v1/history | Get wallet history
 *HistoryApi* | [**update_metadata**](docs/HistoryApi.md#update_metadata) | **POST** /api/v1/history/{id}/metadata | Patch movement metadata
+*HtlcsApi* | [**claim**](docs/HtlcsApi.md#claim) | **POST** /api/v1/htlcs/claim | Claim an HTLC
+*HtlcsApi* | [**claim_pubkey**](docs/HtlcsApi.md#claim_pubkey) | **POST** /api/v1/htlcs/claim-pubkey | Generate a claim public key
+*HtlcsApi* | [**create**](docs/HtlcsApi.md#create) | **POST** /api/v1/htlcs/create | Create an HTLC
+*HtlcsApi* | [**get_preimage**](docs/HtlcsApi.md#get_preimage) | **GET** /api/v1/htlcs/preimages/{payment_hash} | Get the preimage of an HTLC
+*HtlcsApi* | [**list_vtxos**](docs/HtlcsApi.md#list_vtxos) | **GET** /api/v1/htlcs/vtxos | List HTLC VTXOs
 *LightningApi* | [**cancel_receive**](docs/LightningApi.md#cancel_receive) | **DELETE** /api/v1/lightning/receives/{identifier} | Cancel a pending receive
 *LightningApi* | [**generate_invoice**](docs/LightningApi.md#generate_invoice) | **POST** /api/v1/lightning/receives/invoice | Create a BOLT11 invoice
 *LightningApi* | [**generate_invoice_for_address**](docs/LightningApi.md#generate_invoice_for_address) | **POST** /api/v1/lightning/receives/invoice/for-address | Create a BOLT11 invoice for an Ark address
@@ -233,6 +238,11 @@ Class | Method | HTTP request | Description
  - [FeeEstimateResponse](docs/FeeEstimateResponse.md)
  - [FeeInfo](docs/FeeInfo.md)
  - [FeeSchedule](docs/FeeSchedule.md)
+ - [HtlcClaimPubkeyResponse](docs/HtlcClaimPubkeyResponse.md)
+ - [HtlcClaimRequest](docs/HtlcClaimRequest.md)
+ - [HtlcCreateRequest](docs/HtlcCreateRequest.md)
+ - [HtlcPreimageResponse](docs/HtlcPreimageResponse.md)
+ - [HtlcVtxoInfo](docs/HtlcVtxoInfo.md)
  - [ImportVtxoRequest](docs/ImportVtxoRequest.md)
  - [InternalServerError](docs/InternalServerError.md)
  - [InvoiceInfo](docs/InvoiceInfo.md)

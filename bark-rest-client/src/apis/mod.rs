@@ -117,6 +117,7 @@ pub mod default_api;
 pub mod exits_api;
 pub mod fees_api;
 pub mod history_api;
+pub mod htlcs_api;
 pub mod lightning_api;
 pub mod message_api;
 pub mod notifications_api;

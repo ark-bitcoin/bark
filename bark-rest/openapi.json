@@ -1534,6 +1534,251 @@
         }
       }
     },
+    "/api/v1/htlcs/claim": {
+      "post": {
+        "tags": [
+          "htlcs"
+        ],
+        "summary": "Claim an HTLC",
+        "description": "Claims an HTLC as its claimer by revealing the preimage to the Ark server, which co-signs the claim into spendable VTXOs of this wallet. Takes every HTLC VTXO of the HTLC, as the payer got them from the create endpoint. The claim shows up in the history as a `bark.htlc` movement of kind `receive`. Once the request reached the Ark server, the wallet does not give up on the HTLC. If this call fails, the movement stays pending and the background daemon tries the claim again; the same request can also be sent again. The claim only fails when the payer took the refund first. If the Ark server does not co-sign in time, the wallet starts an emergency exit of the HTLC VTXOs.",
+        "operationId": "claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HtlcClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the claimed VTXOs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VtxoInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No VTXOs provided, invalid VTXO hex, a VTXO that is not an HTLC VTXO, or a preimage that does not match the payment hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/htlcs/claim-pubkey": {
+      "post": {
+        "tags": [
+          "htlcs"
+        ],
+        "summary": "Generate a claim public key",
+        "description": "Generates a new public key of this wallet for the claimer side of an HTLC. The claimer gives it to the payer, who passes it to the create endpoint. Each call returns a new key.",
+        "operationId": "claim_pubkey",
+        "responses": {
+          "200": {
+            "description": "Returns the claim public key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HtlcClaimPubkeyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/htlcs/create": {
+      "post": {
+        "tags": [
+          "htlcs"
+        ],
+        "summary": "Create an HTLC",
+        "description": "Creates an HTLC between two Ark users, with this wallet as the payer. The claimer can claim the amount with the preimage of the payment hash. The response holds the HTLC VTXOs: hand the `encoded` value of every one of them to the claimer. There is one HTLC VTXO for each VTXO that funds the HTLC. The HTLC shows up in the history as a `bark.htlc` movement of kind `send` that is pending until the HTLC is settled. The background daemon settles it: when the claimer claimed the HTLC, the movement succeeds and the preimage endpoint returns the preimage. After `htlc_expiry` the daemon takes the refund and the movement fails without a change in balance.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HtlcCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the HTLC VTXOs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HtlcVtxoInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The claim public key or the payment hash is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/htlcs/preimages/{payment_hash}": {
+      "get": {
+        "tags": [
+          "htlcs"
+        ],
+        "summary": "Get the preimage of an HTLC",
+        "description": "Returns the preimage of a payment hash, if the wallet knows it. The payer of an HTLC gets the preimage from the Ark server once the claimer claimed the HTLC and the background daemon noticed the claim, so for the payer `preimage` is present once the `send` movement of the HTLC is successful. This is a read from the wallet's database, so it does not trigger a sync.",
+        "operationId": "get_preimage",
+        "parameters": [
+          {
+            "name": "payment_hash",
+            "in": "path",
+            "description": "The payment hash of the HTLC",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the preimage if the wallet knows it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HtlcPreimageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/htlcs/vtxos": {
+      "get": {
+        "tags": [
+          "htlcs"
+        ],
+        "summary": "List HTLC VTXOs",
+        "description": "Returns the HTLC VTXOs in the wallet that are not spent yet: the ones of HTLCs that this wallet created and that are not settled, and the ones of HTLCs that this wallet is still claiming.",
+        "operationId": "list_vtxos",
+        "responses": {
+          "200": {
+            "description": "Returns the HTLC VTXOs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HtlcVtxoInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/lightning/pay": {
       "post": {
         "tags": [
@@ -6606,6 +6851,133 @@
           }
         }
       },
+      "HtlcClaimPubkeyResponse": {
+        "type": "object",
+        "description": "Response of the HTLC claim public key endpoint.",
+        "required": [
+          "claim_pubkey"
+        ],
+        "properties": {
+          "claim_pubkey": {
+            "type": "string",
+            "description": "A new public key of this wallet. The payer of an HTLC needs it to\ncreate an HTLC that this wallet can claim."
+          }
+        }
+      },
+      "HtlcClaimRequest": {
+        "type": "object",
+        "required": [
+          "vtxos",
+          "preimage"
+        ],
+        "properties": {
+          "preimage": {
+            "type": "string",
+            "description": "The preimage of the payment hash of the HTLC, hex-encoded."
+          },
+          "vtxos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The hex-encoded HTLC VTXOs that the payer handed over. They must all\nbelong to the same HTLC."
+          }
+        }
+      },
+      "HtlcCreateRequest": {
+        "type": "object",
+        "required": [
+          "amount_sat",
+          "claim_pubkey",
+          "payment_hash",
+          "htlc_expiry"
+        ],
+        "properties": {
+          "amount_sat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount of the HTLC (in satoshis).",
+            "minimum": 0
+          },
+          "claim_pubkey": {
+            "type": "string",
+            "description": "The claim public key that the claimer gave to the payer."
+          },
+          "htlc_expiry": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The block height after which the payer can take the refund. It must\nbe above the chain tip and below the expiry height of the VTXOs that\nfund the HTLC.",
+            "minimum": 0
+          },
+          "payment_hash": {
+            "type": "string",
+            "description": "The payment hash of the HTLC, hex-encoded. The claimer claims the\nHTLC with the preimage of this hash."
+          }
+        }
+      },
+      "HtlcPreimageResponse": {
+        "type": "object",
+        "description": "Response of the HTLC preimage endpoint.",
+        "properties": {
+          "preimage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The preimage of the payment hash. Absent if the wallet does not know\nit."
+          }
+        }
+      },
+      "HtlcVtxoInfo": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/VtxoInfo",
+            "description": "The VTXO details."
+          },
+          {
+            "type": "object",
+            "required": [
+              "payment_hash",
+              "claim_pubkey",
+              "refund_pubkey",
+              "htlc_expiry",
+              "claim_exit_delta",
+              "encoded"
+            ],
+            "properties": {
+              "claim_exit_delta": {
+                "type": "integer",
+                "format": "int32",
+                "description": "The relative timelock, in blocks, of the claim in an emergency exit.",
+                "minimum": 0
+              },
+              "claim_pubkey": {
+                "type": "string",
+                "description": "The public key of the claimer, who claims the HTLC with the preimage."
+              },
+              "encoded": {
+                "$ref": "#/components/schemas/EncodedVtxo",
+                "description": "Hex-encoded serialized HTLC VTXO. The payer hands it to the claimer,\nwho passes it to the HTLC claim endpoint."
+              },
+              "htlc_expiry": {
+                "type": "integer",
+                "format": "int32",
+                "description": "The block height after which the payer can take the refund.",
+                "minimum": 0
+              },
+              "payment_hash": {
+                "type": "string",
+                "description": "The payment hash of the HTLC."
+              },
+              "refund_pubkey": {
+                "type": "string",
+                "description": "The public key of the payer, who takes the refund after the HTLC\nexpiry."
+              }
+            }
+          }
+        ],
+        "description": "An HTLC VTXO of an HTLC between two users."
+      },
       "ImportVtxoRequest": {
         "type": "object",
         "required": [
@@ -8990,6 +9362,10 @@
     {
       "name": "history",
       "description": "Inspect and annotate wallet movement history."
+    },
+    {
+      "name": "htlcs",
+      "description": "Create and claim HTLCs between two Ark users."
     },
     {
       "name": "lightning",
