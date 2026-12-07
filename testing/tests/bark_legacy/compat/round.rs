@@ -932,7 +932,10 @@ async fn interactive_round_redelegates_the_inputs_it_did_not_take() {
 	// participation, which must be left untouched until the round settles it.
 	let (b_id, c_id) = (b.to_string(), c.to_string());
 	tokio::join!(
-		srv.trigger_round(),
+		async {
+			tokio::time::sleep(Duration::from_secs(2)).await;
+			srv.trigger_round().await;
+		},
 		bark.run(["refresh", "--vtxo", &b_id, "--vtxo", &c_id]),
 	);
 
