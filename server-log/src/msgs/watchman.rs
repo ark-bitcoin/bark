@@ -186,6 +186,30 @@ pub struct FrontierRepairedVtxo {
 impl_slog!(FrontierRepairedVtxo, INFO, "Repaired missing frontier VTXO");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnchainExitDetected {
+	pub vtxo_id: VtxoId,
+	pub amount: Amount,
+}
+impl_slog!(OnchainExitDetected, INFO, "A unilateral exit put a user VTXO on-chain");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnilateralExitClaimed {
+	pub vtxo_id: VtxoId,
+	pub policy: VtxoPolicyKind,
+	pub amount: Amount,
+}
+impl_slog!(UnilateralExitClaimed, INFO, "A user claimed an on-chain VTXO");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenesisTxConfirmed {
+	pub txid: Txid,
+	pub height: BlockHeight,
+	/// The VTXOs this tx put on-chain.
+	pub vtxo_ids: Vec<VtxoId>,
+}
+impl_slog!(GenesisTxConfirmed, INFO, "A genesis tx confirmed and put VTXOs on-chain");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrontierUnresolvedSpend {
 	pub vtxo_id: VtxoId,
 }

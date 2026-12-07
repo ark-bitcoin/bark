@@ -8,6 +8,7 @@ use log::{error, info, warn};
 use parking_lot::Mutex;
 use bitcoincore_rpc::RpcApi;
 
+use ark::VtxoId;
 use ark::lightning::PaymentHash;
 use bark::exit::ExitState;
 use bark_json::primitives::VtxoStateInfo;
@@ -23,9 +24,11 @@ use server::vtxopool::VtxoTarget;
 use server_log::{
 	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
+	GenesisTxConfirmed, UnilateralExitClaimed, OnchainExitDetected,
 };
+use tokio::sync::mpsc;
 
-use ark_testing::{TestContext, btc, require_bark_version, require_bitcoind_chain_source, sat};
+use ark_testing::{Bark, TestContext, btc, require_bark_version, require_bitcoind_chain_source, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::SlogHandler;
 use ark_testing::daemon::watchmand::Watchmand;
@@ -63,6 +66,46 @@ impl WatchmanFailureCollector {
 			panic!("watchman had failures");
 		}
 	}
+}
+
+/// The VTXOs and amounts of the [OnchainExitDetected] logs received so far, sorted.
+fn received_onchain_exits(
+	logs: &mut mpsc::UnboundedReceiver<OnchainExitDetected>,
+) -> Vec<(VtxoId, Amount)> {
+	let mut exits = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		exits.push((log.vtxo_id, log.amount));
+	}
+	exits.sort();
+	exits
+}
+
+/// The VTXOs and amounts of the [UnilateralExitClaimed] logs received so far, sorted.
+fn received_claims(
+	logs: &mut mpsc::UnboundedReceiver<UnilateralExitClaimed>,
+) -> Vec<(VtxoId, Amount)> {
+	let mut claims = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		claims.push((log.vtxo_id, log.amount));
+	}
+	claims.sort();
+	claims
+}
+
+/// The [GenesisTxConfirmed] logs received so far.
+fn received_genesis_txs(
+	logs: &mut mpsc::UnboundedReceiver<GenesisTxConfirmed>,
+) -> Vec<GenesisTxConfirmed> {
+	let mut txs = Vec::new();
+	while let Ok(log) = logs.try_recv() {
+		txs.push(log);
+	}
+	txs
+}
+
+/// The VTXOs and amounts in the wallet, to compare with [received_onchain_exits].
+async fn wallet_exits(bark: &Bark) -> Vec<(VtxoId, Amount)> {
+	bark.vtxos().await.into_iter().map(|v| (v.vtxo.id, v.vtxo.amount)).collect()
 }
 
 
@@ -225,17 +268,23 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
 	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
+	let mut boards = [wallet_exits(&bark1).await, wallet_exits(&bark2).await].concat();
+	boards.sort();
 
 	bark1.send_oor(bark2.address().await, sat(50_000)).await;
 
 	bark1.sync().await;
 	bark2.sync().await;
 
+	let claimed = wallet_exits(&bark2).await;
 	bark2.start_exit_all().await;
 	complete_exit(&ctx, &bark2).await;
 	bark2.claim_all_exits(bark2.get_onchain_address().await).await;
@@ -254,6 +303,25 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	assert_eq!(2, msg.vtxo_ids.len());
 	assert_eq!(250_000, msg.total_input_value.to_sat());
 	assert_eq!(248_561, msg.total_output_value.to_sat());
+
+	// Exiting the arkoor VTXO puts bark1's board VTXO on-chain first; only
+	// that one counts, not the checkpoint and arkoor VTXOs after it.
+	assert_eq!(boards, received_onchain_exits(&mut log_exits));
+
+	// bark2 claimed its board and arkoor VTXOs; the server swept the rest.
+	let mut claimed = claimed;
+	claimed.sort();
+	assert_eq!(claimed, received_claims(&mut log_claims));
+
+	// Both board exit txs, the checkpoint tx with its 3 outputs and the
+	// arkoor tx.
+	let genesis = received_genesis_txs(&mut log_genesis);
+	assert_eq!(4, genesis.len(), "{:#?}", genesis);
+	let genesis_vtxos = genesis.iter().flat_map(|g| g.vtxo_ids.iter()).collect::<HashSet<_>>();
+	assert_eq!(6, genesis_vtxos.len());
+	for (id, _) in &claimed {
+		assert!(genesis_vtxos.contains(id), "{} not put on-chain by a genesis tx", id);
+	}
 }
 
 /// The watchman correctly rebuilds a frontier with erased state through the
@@ -456,6 +524,9 @@ async fn watchman_reindexes_frontier() {
 	wm.add_slog_handler(failures.clone());
 	let mut log_repaired = wm.subscribe_log::<FrontierRepairedSpend>();
 	let mut log_complete = wm.subscribe_log::<FrontierReindexComplete>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 	// An empty block, so that bark3's board tx stays in the mempool.
 	generate_empty_blocks(&wm_bitcoind, 1);
 	wm.wait_for_sync_height(tip + 1).await;
@@ -497,6 +568,37 @@ async fn watchman_reindexes_frontier() {
 	assert_eq!(msg.vtxo_id.to_string(), checkpoint_id);
 	let msg = log_complete.recv().wait_millis(15_000).await.expect("no reindex complete log");
 	assert_eq!(3, msg.spends_repaired);
+
+	// The telemetry of what the erased rows hid.
+	let (change_txid, change_amount, board1_spent_txid) = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT c.vtxo_txid, c.amount, b.onchain_spent_txid \
+			FROM vtxo c, vtxo b WHERE c.vtxo_id = $1 AND b.vtxo_id = $2",
+			&[&change_id, &board1_id],
+		).await?;
+		Ok((row.get::<_, String>(0), row.get::<_, i64>(1), row.get::<_, String>(2)))
+	}).await.unwrap();
+	let board1_vtxo = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT vtxo_id FROM vtxo WHERE vtxo_txid = $1", &[&board1_spent_txid],
+		).await?;
+		Ok(VtxoId::from_str(&row.get::<_, String>(0)).unwrap())
+	}).await.unwrap();
+	let genesis = received_genesis_txs(&mut log_genesis);
+	// bark1's exit put its 300k board VTXO on-chain. The change continues that
+	// exit through a checkpoint, so it isn't a new one.
+	assert_eq!(received_onchain_exits(&mut log_exits), vec![(board1_vtxo, sat(300_000))]);
+	// bark1's claim of the change, whose spend was erased.
+	let change = VtxoId::from_str(&change_id).unwrap();
+	assert_eq!(received_claims(&mut log_claims), vec![(change, sat(change_amount as u64))]);
+	// The board exit tx put bark1's board VTXO on-chain, and the checkpoint
+	// spend the re-added change.
+	let board_tx = genesis.iter().find(|g| g.txid.to_string() == board1_spent_txid)
+		.expect("no genesis log for bark1's board exit tx");
+	assert_eq!(board_tx.vtxo_ids, vec![board1_vtxo]);
+	let change_tx = genesis.iter().find(|g| g.txid.to_string() == change_txid)
+		.expect("no genesis log for the checkpoint spend");
+	assert_eq!(change_tx.vtxo_ids, vec![change]);
 
 	// Verify the database was repaired.
 	let repaired = db.read(async |t| {
@@ -646,6 +748,9 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+	let mut log_exits = wm.subscribe_log::<OnchainExitDetected>();
+	let mut log_claims = wm.subscribe_log::<UnilateralExitClaimed>();
+	let mut log_genesis = wm.subscribe_log::<GenesisTxConfirmed>();
 
 	// Create 10 barks
 	let mut barks = Vec::new();
@@ -683,6 +788,9 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	assert_eq!(all_vtxo_ids.len(), 10);
 
 	// 2 barks exit their vtxos
+	let claimed = wallet_exits(&barks[0]).await;
+	let mut exited = [claimed.clone(), wallet_exits(&barks[1]).await].concat();
+	exited.sort();
 	barks[0].start_exit_all().await;
 	barks[1].start_exit_all().await;
 	tokio::join!(
@@ -711,6 +819,24 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 		);
 	}
 	assert_eq!(3_600_000, msg.total_input_value.to_sat());
+
+	// Only the two exited leaves count, not the round's funding outputs or
+	// the tree nodes on their way.
+	assert_eq!(exited, received_onchain_exits(&mut log_exits));
+
+	// Only bark0 claimed its exit.
+	assert_eq!(claimed, received_claims(&mut log_claims));
+
+	// The tree node txs and both leaf txs; how many tree nodes depends on
+	// where the two leaves ended up in the tree.
+	let genesis = received_genesis_txs(&mut log_genesis);
+	for g in &genesis {
+		assert!(g.vtxo_ids.iter().all(|id| id.to_point().txid == g.txid), "{:#?}", g);
+	}
+	let genesis_vtxos = genesis.iter().flat_map(|g| g.vtxo_ids.iter()).collect::<HashSet<_>>();
+	for (id, _) in &exited {
+		assert!(genesis_vtxos.contains(id), "{} not put on-chain by a genesis tx", id);
+	}
 }
 
 #[tokio::test]
