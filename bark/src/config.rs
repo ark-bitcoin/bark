@@ -53,6 +53,44 @@ impl fmt::Debug for BarkNetwork {
 	}
 }
 
+/// How the wallet refreshes the VTXOs that must be refreshed: the daemon on
+/// each round, and [Wallet::maintenance](crate::Wallet::maintenance) and
+/// [Wallet::maintenance_refresh](crate::Wallet::maintenance_refresh) when
+/// called.
+///
+/// Every strategy keeps a delegated refresh scheduled before each VTXO's
+/// expiry (see [crate::refresh]), so an offline wallet still gets its VTXOs
+/// refreshed. The strategy only picks what happens once a VTXO enters the
+/// must-refresh window, [Config::vtxo_refresh_expiry_threshold] blocks
+/// before its expiry.
+///
+/// Explicit refreshes, such as [Wallet::refresh_vtxos](crate::Wallet::refresh_vtxos),
+/// ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoRefreshStrategy {
+	/// Submit a delegated refresh for the next round. The server signs the
+	/// refresh on the wallet's behalf, so the wallet need not stay online
+	/// during the round.
+	Delegated,
+	/// Join the next round and sign the refresh. The wallet trusts no one,
+	/// but must stay online until the round ends.
+	SelfSigned,
+	/// Refresh nothing early. The scheduled delegated refresh runs at its
+	/// height.
+	Disabled,
+}
+
+impl fmt::Display for AutoRefreshStrategy {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Delegated => f.write_str("delegated"),
+			Self::SelfSigned => f.write_str("self-signed"),
+			Self::Disabled => f.write_str("disabled"),
+		}
+	}
+}
+
 /// Consecutive unused seed-derived VTXO key indices we tolerate before
 /// concluding a VTXO isn't ours.
 ///
@@ -70,6 +108,92 @@ pub const MAX_VTXO_KEY_GAP_LIMIT: u32 = 100_000;
 ///
 /// Below this, the freeze window, a sixth of the margin, is one block or none.
 pub const MIN_VTXO_REFRESH_SCHEDULE_MARGIN: BlockDelta = BlockDelta::new(12);
+
+/// Settings of the daemon, the `[daemon]` table of the config file:
+///
+/// ```toml
+/// [daemon]
+/// sync_interval_secs = 60
+/// manual_sync = false
+/// ```
+///
+/// [Config::load] and [Config::load_str] also read these settings from their
+/// former top-level keys, `daemon_sync_interval_secs` and `daemon_manual_sync`,
+/// and from the `BARK_DAEMON_SYNC_INTERVAL_SECS` and `BARK_DAEMON_MANUAL_SYNC`
+/// environment variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaemonConfig {
+	/// How often, in seconds, the daemon syncs the wallet (on-chain funds,
+	/// fee rates, boards, rounds, offboards, and pending arkoor and lightning
+	/// payments), progresses exits, polls the chain tip and retries a lost
+	/// server connection. A new block also triggers a wallet sync.
+	///
+	/// Default value: 60
+	pub sync_interval_secs: u64,
+
+	/// When set, the daemon skips all automatic wallet syncing — startup
+	/// sync, the fast/slow sync intervals, round event subscription, and
+	/// the mailbox subscription. Only the server connection heartbeat
+	/// keeps running. The operator is responsible for triggering syncs
+	/// via the REST API (e.g. `POST /sync`).
+	///
+	/// Default value: false
+	pub manual_sync: bool,
+}
+
+impl Default for DaemonConfig {
+	fn default() -> Self {
+		DaemonConfig {
+			sync_interval_secs: 60,
+			manual_sync: false,
+		}
+	}
+}
+
+/// The [DaemonConfig] settings that were top-level keys before the `[daemon]`
+/// table existed, with their key in that table.
+const TOP_LEVEL_DAEMON_KEYS: [(&str, &str); 2] = [
+	("daemon_sync_interval_secs", "sync_interval_secs"),
+	("daemon_manual_sync", "manual_sync"),
+];
+
+/// A config source that moves the former top-level daemon keys of the source
+/// it wraps into the `daemon` table.
+///
+/// Moving them per source keeps the precedence of the sources: a top-level
+/// key in the environment still overrides the `[daemon]` table of the file.
+#[derive(Debug, Clone)]
+struct TopLevelDaemonKeys(Box<dyn config::Source + Send + Sync>);
+
+impl config::Source for TopLevelDaemonKeys {
+	fn clone_into_box(&self) -> Box<dyn config::Source + Send + Sync> {
+		Box::new(self.clone())
+	}
+
+	fn collect(&self) -> Result<config::Map<String, config::Value>, config::ConfigError> {
+		let mut map = self.0.collect()?;
+		for (top_level, key) in TOP_LEVEL_DAEMON_KEYS {
+			let Some(value) = map.remove(top_level) else { continue };
+
+			let dotted = format!("daemon.{key}");
+			let in_table = match map.get("daemon") {
+				Some(table) => table.clone().into_table()?.get(key).cloned(),
+				None => None,
+			};
+			for existing in [in_table, map.get(&dotted).cloned()].into_iter().flatten() {
+				if existing.to_string() != value.to_string() {
+					return Err(config::ConfigError::Message(format!(
+						"{top_level} ({value}) and daemon.{key} ({existing}) are both set \
+						and differ, remove {top_level}",
+					)));
+				}
+			}
+			map.insert(dotted, value);
+		}
+		Ok(map)
+	}
+}
 
 /// Configuration of the Bark wallet.
 ///
@@ -162,9 +286,10 @@ pub struct Config {
 	/// Default value: 216 (36h) for mainnet, 36 for testnets
 	pub vtxo_refresh_expiry_threshold: BlockDelta,
 
-	/// The head start an online wallet gets to refresh a VTXO itself, without
-	/// trusting the server, before the server runs its scheduled delegated
-	/// refresh.
+	/// The head start an online wallet gets to refresh a VTXO as
+	/// [Config::auto_refresh_strategy] says, before the server runs its
+	/// scheduled delegated refresh. With the self-signed strategy, the wallet
+	/// refreshes it without trusting the server.
 	///
 	/// The must-refresh window opens `vtxo_refresh_expiry_threshold` blocks
 	/// before expiry, and the scheduled refresh runs this many blocks into it.
@@ -189,6 +314,13 @@ pub struct Config {
 	///
 	/// Default value: 24 (4h) for mainnet, 12 for testnets
 	pub vtxo_refresh_schedule_grace: BlockDelta,
+
+	/// How the daemon and maintenance refresh the VTXOs that must be
+	/// refreshed: `delegated`, `self-signed` or `disabled`. See
+	/// [AutoRefreshStrategy].
+	///
+	/// Default value: `self-signed`
+	pub auto_refresh_strategy: AutoRefreshStrategy,
 
 	/// An upper limit of the number of blocks we expect to need to
 	/// safely exit the vtxos.
@@ -256,27 +388,12 @@ pub struct Config {
 	/// Default value: 3600 (one hour)
 	pub offboard_lost_tx_grace_period_secs: u64,
 
-	/// Daemon sync interval in seconds for periodic tasks (onchain, exits,
-	/// boards, offboards, lightning sends, maintenance, rounds, mailbox).
-	///
-	/// Default value: 60
-	pub daemon_sync_interval_secs: u64,
-
 	/// The number of pieces to split arkoor, lightning-send and on-chain send change into,
 	/// between 1 (no splitting) and 3 (the server's default arkoor fanout
 	/// limit of 4, minus the payment output).
 	///
 	/// Default value: 2
 	pub change_vtxo_split_factor: u8,
-
-	/// When set, the daemon skips all automatic wallet syncing — startup
-	/// sync, the fast/slow sync intervals, round event subscription, and
-	/// the mailbox subscription. Only the server connection heartbeat
-	/// keeps running. The operator is responsible for triggering syncs
-	/// via the REST API (e.g. `POST /sync`).
-	///
-	/// Default value: false
-	pub daemon_manual_sync: bool,
 
 	/// How many consecutive unused seed-derived VTXO key indices a scan crosses
 	/// before concluding a VTXO isn't ours.
@@ -289,6 +406,10 @@ pub struct Config {
 	///
 	/// Default value: 250
 	pub vtxo_key_gap_limit: u32,
+
+	/// The daemon settings, the `[daemon]` table of the config file.
+	#[serde(default)]
+	pub daemon: DaemonConfig,
 }
 
 impl Config {
@@ -313,6 +434,7 @@ impl Config {
 			vtxo_refresh_schedule_margin: BlockDelta::new(72),
 			vtxo_refresh_participation_delta: BlockDelta::new(144),
 			vtxo_refresh_schedule_grace: BlockDelta::new(24),
+			auto_refresh_strategy: AutoRefreshStrategy::SelfSigned,
 			vtxo_exit_margin: BlockDelta::new(12),
 			board_lifetime: BlockDelta::new(72 * 6),
 			htlc_recv_claim_delta: BlockDelta::new(18),
@@ -321,10 +443,9 @@ impl Config {
 			round_tx_required_confirmations: BlockDelta::new(1),
 			offboard_required_confirmations: BlockDelta::new(2),
 			offboard_lost_tx_grace_period_secs: 3600,
-			daemon_sync_interval_secs: 60,
-			daemon_manual_sync: false,
 			change_vtxo_split_factor: 2,
 			vtxo_key_gap_limit: DEFAULT_VTXO_KEY_GAP_LIMIT,
+			daemon: DaemonConfig::default(),
 		};
 
 		if network != Network::Bitcoin {
@@ -349,16 +470,28 @@ impl Config {
 	/// 2. Config file values
 	/// 3. Network defaults
 	pub fn load(network: Network, path: impl AsRef<Path>) -> anyhow::Result<Config> {
-		Self::load_with_source(network, config::File::from(path.as_ref()).required(false))
+		Self::load_with_sources(
+			network,
+			config::File::from(path.as_ref()).required(false),
+			config::Environment::with_prefix("BARK"),
+		)
 	}
 
 	/// Load config from TOML contents instead of a file, with the same
 	/// defaults and priority order as [Config::load].
 	pub fn load_str(network: Network, contents: &str) -> anyhow::Result<Config> {
-		Self::load_with_source(network, config::File::from_str(contents, config::FileFormat::Toml))
+		Self::load_with_sources(
+			network,
+			config::File::from_str(contents, config::FileFormat::Toml),
+			config::Environment::with_prefix("BARK"),
+		)
 	}
 
-	fn load_with_source<T>(network: Network, file: T) -> anyhow::Result<Config>
+	fn load_with_sources<T>(
+		network: Network,
+		file: T,
+		env: config::Environment,
+	) -> anyhow::Result<Config>
 	where
 		T: config::Source + Send + Sync + 'static,
 	{
@@ -367,8 +500,8 @@ impl Config {
 
 		let config = config::Config::builder()
 			.add_source(default)
-			.add_source(file)
-			.add_source(config::Environment::with_prefix("BARK"))
+			.add_source(TopLevelDaemonKeys(Box::new(file)))
+			.add_source(TopLevelDaemonKeys(Box::new(env)))
 			.build().context("error building config")?
 			.try_deserialize::<Config>().context("error parsing config")?;
 
@@ -515,5 +648,127 @@ mod test {
 		cfg.check_refresh_schedule().expect_err("a margin below the minimum");
 		cfg.vtxo_refresh_schedule_margin = BlockDelta::new(216);
 		cfg.check_refresh_schedule().expect_err("a margin as wide as the threshold");
+	}
+
+	#[test]
+	fn auto_refresh_strategy_loads_from_the_config_file() {
+		let config = Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+		").expect("a config without the strategy should load");
+		assert_eq!(config.auto_refresh_strategy, AutoRefreshStrategy::SelfSigned,
+			"a missing strategy should fall back to the default");
+
+		for (value, strategy) in [
+			("delegated", AutoRefreshStrategy::Delegated),
+			("self-signed", AutoRefreshStrategy::SelfSigned),
+			("disabled", AutoRefreshStrategy::Disabled),
+		] {
+			let config = Config::load_str(Network::Regtest, &format!("\
+				server_address = \"http://127.0.0.1:3535\"\n\
+				auto_refresh_strategy = \"{value}\"\n\
+			")).unwrap_or_else(|e| panic!("{value}: {e:#}"));
+			assert_eq!(config.auto_refresh_strategy, strategy);
+			assert_eq!(strategy.to_string(), value);
+		}
+
+		Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			auto_refresh_strategy = \"sometimes\"\n\
+		").expect_err("an unknown strategy should be refused");
+	}
+
+	/// Loads `contents` with `env` as the only environment variables.
+	fn load_with_env(contents: &str, env: &[(&str, &str)]) -> anyhow::Result<Config> {
+		let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+		Config::load_with_sources(
+			Network::Regtest,
+			config::File::from_str(contents, config::FileFormat::Toml),
+			config::Environment::with_prefix("BARK").source(Some(env)),
+		)
+	}
+
+	#[test]
+	fn daemon_settings_load_from_the_daemon_table() {
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+		", &[]).unwrap();
+		assert_eq!(config.daemon, DaemonConfig::default());
+
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			[daemon]\n\
+			sync_interval_secs = 3\n\
+			manual_sync = true\n\
+		", &[]).unwrap();
+		assert_eq!(config.daemon, DaemonConfig { sync_interval_secs: 3, manual_sync: true });
+
+		// A partial table keeps the default of the other setting.
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			[daemon]\n\
+			manual_sync = true\n\
+		", &[]).unwrap();
+		assert_eq!(config.daemon, DaemonConfig { sync_interval_secs: 60, manual_sync: true });
+	}
+
+	/// Config files written before the `[daemon]` table existed keep loading.
+	#[test]
+	fn daemon_settings_load_from_their_top_level_keys() {
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			daemon_sync_interval_secs = 3\n\
+			daemon_manual_sync = true\n\
+		", &[]).unwrap();
+		assert_eq!(config.daemon, DaemonConfig { sync_interval_secs: 3, manual_sync: true });
+
+		// Both forms with the same value load, so one file serves bark versions
+		// on either side of the move.
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			daemon_sync_interval_secs = 3\n\
+			[daemon]\n\
+			sync_interval_secs = 3\n\
+		", &[]).unwrap();
+		assert_eq!(config.daemon.sync_interval_secs, 3);
+
+		let err = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			daemon_sync_interval_secs = 3\n\
+			[daemon]\n\
+			sync_interval_secs = 4\n\
+		", &[]).expect_err("conflicting values should be refused");
+		assert!(format!("{err:#}").contains("daemon_sync_interval_secs"), "err: {err:#}");
+	}
+
+	#[test]
+	fn daemon_environment_variables_override_the_file() {
+		let file = "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			[daemon]\n\
+			sync_interval_secs = 3\n\
+			manual_sync = false\n\
+		";
+		let config = load_with_env(file, &[
+			("BARK_DAEMON_SYNC_INTERVAL_SECS", "7"),
+			("BARK_DAEMON_MANUAL_SYNC", "true"),
+		]).unwrap();
+		assert_eq!(config.daemon, DaemonConfig { sync_interval_secs: 7, manual_sync: true });
+
+		// The file's top-level keys yield to the environment too.
+		let config = load_with_env("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			daemon_sync_interval_secs = 3\n\
+		", &[("BARK_DAEMON_SYNC_INTERVAL_SECS", "7")]).unwrap();
+		assert_eq!(config.daemon.sync_interval_secs, 7);
+	}
+
+	/// A file without the `[daemon]` table, read without [Config::load], gets
+	/// the default daemon settings.
+	#[test]
+	fn a_config_without_the_daemon_table_deserializes() {
+		let mut value = serde_json::to_value(Config::network_default(Network::Regtest)).unwrap();
+		value.as_object_mut().unwrap().remove("daemon");
+		let config = serde_json::from_value::<Config>(value).unwrap();
+		assert_eq!(config.daemon, DaemonConfig::default());
 	}
 }

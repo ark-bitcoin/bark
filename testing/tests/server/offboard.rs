@@ -59,7 +59,7 @@ async fn offboard_validates_requests_and_replays_retries() {
 	// provides the vtxos and their keys; the test talks to the server itself.
 	// Manual sync stops the wallet from spending its coins on CPFPs for the exits the test mines.
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(btc(5))
 		.create().await;
 	let mut rpc = srv.get_public_rpc().await;

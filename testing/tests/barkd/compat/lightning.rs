@@ -18,7 +18,7 @@ use server::database::Db;
 use server_rpc::protos;
 
 /// Verify that lightning receives are claimed via the mailbox path by
-/// running barkd in `daemon_manual_sync` mode and driving the claim with
+/// running barkd in `daemon.manual_sync` mode and driving the claim with
 /// explicit `POST /sync/mailbox` calls. Any other code path would be unable
 /// to advance the claim in this configuration, so a successful balance
 /// update is proof that the mailbox did the work.
@@ -39,7 +39,7 @@ async fn ln_receive_via_mailbox(
 	// connection heartbeat keeps running. Every sync has to come from a
 	// REST call below.
 	let barkd = ctx.barkd("barkd", srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.create().await;
 
 	// Generate two lightning invoices

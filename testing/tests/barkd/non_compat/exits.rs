@@ -316,7 +316,7 @@ async fn cancel_pending_exit_keeps_vtxo_spendable_barkd() {
 	let sender = ctx.barkd("sender", &srv).boarded(sat(500_000)).create().await;
 	// Subject is manual-sync (we control exit broadcasting) and funded for CPFP fees.
 	let bark = ctx.barkd("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 
@@ -376,7 +376,7 @@ async fn cannot_cancel_broadcast_exit_barkd() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	// Manual-sync so we control exactly when the exit tx is broadcast; funded for CPFP fees.
 	let bark = ctx.barkd("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 
@@ -423,7 +423,7 @@ async fn exit_tx_confirms_before_its_child_barkd() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	// Manual-sync so we control each progress pass; funded for CPFP fees.
 	let bark = ctx.barkd("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 
@@ -468,7 +468,7 @@ async fn restart_exit_after_cancel_barkd() {
 
 	let sender = ctx.barkd("sender", &srv).boarded(sat(500_000)).create().await;
 	let bark = ctx.barkd("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 
@@ -535,7 +535,7 @@ async fn exit_status_endpoints_barkd() {
 	let sender = ctx.barkd("sender", &srv).boarded(sat(500_000)).create().await;
 	// Manual sync so no exit transaction is broadcast, keeping cancellation available.
 	let bark = ctx.barkd("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(1_000_000))
 		.create().await;
 
@@ -596,7 +596,7 @@ async fn presign_exit_fully_signed_barkd() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
 	// Manual sync so nothing progresses exits behind the test's back.
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
@@ -714,7 +714,7 @@ async fn presign_exit_partially_signed_barkd() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender1 = ctx.bark("sender1", &srv).funded(sat(1_000_000)).create().await;
 	let sender2 = ctx.bark("sender2", &srv).funded(sat(500_000)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	// First VTXO: a five-transaction exit chain (board plus two arkoor hops).
 	sender1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
@@ -811,7 +811,7 @@ async fn presign_exit_unsigned_barkd() {
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 	let addr = barkd.ark_address().await;
@@ -851,7 +851,7 @@ async fn presign_exit_waits_for_mempool_package_barkd() {
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 	let addr = barkd.ark_address().await;
@@ -911,7 +911,7 @@ async fn presign_exit_concurrent_chains_barkd() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender1 = ctx.bark("sender1", &srv).funded(sat(1_000_000)).create().await;
 	let sender2 = ctx.bark("sender2", &srv).funded(sat(500_000)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	// Two independent three-transaction chains from different senders.
 	let addr = barkd.ark_address().await;
@@ -989,7 +989,7 @@ async fn remaining_exit_transactions_barkd() {
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon.manual_sync = true).create().await;
 
 	// Two VTXOs sharing a two-transaction chain prefix, as in the presign tests.
 	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;

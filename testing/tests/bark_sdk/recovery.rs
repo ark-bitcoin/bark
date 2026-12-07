@@ -699,7 +699,7 @@ async fn recovered_wallet_gets_a_board_registered_before_recovery() {
 	let srv = ctx.captaind("server").create().await;
 
 	let lost = ctx.bark_sdk("lost", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(500_000))
 		.create().await;
 	let pending = lost.board_amount(sat(100_000)).await.expect("board");
@@ -708,7 +708,7 @@ async fn recovered_wallet_gets_a_board_registered_before_recovery() {
 
 	let recovered = ctx.bark_sdk("recovered", &srv)
 		.mnemonic(read_mnemonic(&ctx, "lost").await)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.create().await;
 	sync_until_recovered(&recovered).await;
 

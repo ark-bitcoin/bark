@@ -13,6 +13,7 @@ use ark::{ProtocolEncoding, VtxoId};
 
 use bark::WalletSeed;
 use bark::onchain::OnchainWalletTrait;
+use bark::refresh::MaintenanceRefresh;
 use bark::persist::BarkPersister;
 
 use crate::config::Config;
@@ -443,11 +444,6 @@ impl Wallet {
 	/// callers can trigger the scan on demand.
 	pub async fn sync_force_exited_vtxos(&self) -> Result<(), Error> {
 		self.inner.sync_force_exited_vtxos().await?;
-		Ok(())
-	}
-
-	pub async fn maintenance_delegated(&self) -> Result<(), Error> {
-		self.inner.maintenance_delegated().await?;
 		Ok(())
 	}
 
@@ -1256,9 +1252,15 @@ impl Wallet {
 		Ok(result.map(|s| format!("{:?}", s)))
 	}
 
+	/// Refresh the VTXOs that need it, as the config's auto-refresh strategy
+	/// says. Returns the status of the round for a self-signed refresh, or the
+	/// round state id of a delegated one.
 	pub async fn maintenance_refresh(&self) -> Result<Option<String>, Error> {
 		let result = self.inner.maintenance_refresh().await?;
-		Ok(result.map(|s| format!("{:?}", s)))
+		Ok(result.map(|r| match r {
+			MaintenanceRefresh::SelfSigned(status) => format!("{:?}", status),
+			MaintenanceRefresh::Delegated(state_id) => state_id.to_string(),
+		}))
 	}
 
 	pub async fn refresh_vtxos_delegated(
@@ -1385,13 +1387,14 @@ impl Wallet {
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: Some(cfg.vtxo_refresh_expiry_threshold.to_u16()),
 			vtxo_exit_margin: Some(cfg.vtxo_exit_margin.to_u16()),
+			auto_refresh_strategy: Some(cfg.auto_refresh_strategy.into()),
 			board_lifetime: Some(cfg.board_lifetime.to_u16()),
 			htlc_recv_claim_delta: Some(cfg.htlc_recv_claim_delta.to_u16()),
 			fallback_fee_rate: cfg.fallback_fee_rate.map(|r| r.to_sat_per_kwu()),
 			round_tx_required_confirmations: Some(cfg.round_tx_required_confirmations.to_u32()),
-			daemon_sync_interval_secs: Some(cfg.daemon_sync_interval_secs),
+			daemon_sync_interval_secs: Some(cfg.daemon.sync_interval_secs),
 			offboard_required_confirmations: Some(cfg.offboard_required_confirmations.to_u32()),
-			daemon_manual_sync: Some(cfg.daemon_manual_sync),
+			daemon_manual_sync: Some(cfg.daemon.manual_sync),
 			lightning_receive_claim_retries: Some(cfg.lightning_receive_claim_retries),
 			user_agent: cfg.user_agent.clone(),
 			vtxo_key_gap_limit: Some(cfg.vtxo_key_gap_limit),
@@ -2516,6 +2519,7 @@ mod tests {
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: None,
 			vtxo_exit_margin: None,
+			auto_refresh_strategy: None,
 			board_lifetime: None,
 			htlc_recv_claim_delta: None,
 			fallback_fee_rate: None,

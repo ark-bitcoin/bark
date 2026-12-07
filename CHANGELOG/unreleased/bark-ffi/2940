@@ -1,0 +1,7 @@
+- Expose `auto_refresh_strategy` in the wallet config
+  [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+  - **BREAKING:** `maintenance_delegated` is removed. Set the config's
+    `auto_refresh_strategy` to `delegated` and call `maintenance`.
+  - **BREAKING:** With `auto_refresh_strategy` set to `delegated`,
+    `maintenance_refresh` returns the round state id of the submitted refresh
+    instead of a round status.

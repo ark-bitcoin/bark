@@ -34,7 +34,7 @@ async fn failed_board_leaves_the_onchain_wallet_untouched() {
 		.cfg(|cfg| cfg.min_board_amount = MIN_BOARD_AMOUNT)
 		.create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(MIN_BOARD_AMOUNT)
 		.create().await;
 
@@ -129,7 +129,7 @@ async fn board_psbt_legacy_funding_address() {
 	let ctx = TestContext::new("bark_sdk/board_psbt_legacy_funding_address").await;
 	let srv = ctx.captaind("server").create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(100_000))
 		.create().await;
 
@@ -159,7 +159,7 @@ async fn board_with_expiry_and_external_funding() {
 	let ctx = TestContext::new("bark_sdk/board_with_expiry_and_external_funding").await;
 	let srv = ctx.captaind("server").create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(500_000))
 		.create().await;
 
@@ -217,7 +217,7 @@ async fn board_psbt_rejects_nearly_expired_funding_address() {
 	let ctx = TestContext::new("bark_sdk/board_psbt_rejects_nearly_expired_funding_address").await;
 	let srv = ctx.captaind("server").create().await;
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.funded(sat(100_000))
 		.create().await;
 
@@ -247,7 +247,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// the board expired
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("funding_double_spent", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(100_000))
 			.create().await;
 
@@ -316,7 +316,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Refuse a PSBT that pays another script
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("wrong_funding_address", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
 
@@ -345,7 +345,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Refuse a PSBT that pays a dust amount to the funding address
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("dust_amount", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
 
@@ -374,7 +374,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Refuse a PSBT that spends a non-segwit input
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("non_segwit_input", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
 
@@ -402,7 +402,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Find the board output at any index, not only vout 0
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("output_at_any_index", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(300_000))
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
@@ -436,7 +436,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Never broadcast an unfinalised funding tx, not at cosign nor on a later drive
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("unfinalized_not_broadcast", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
@@ -469,7 +469,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Refuse a funding tx that can't be mined in the next block
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("locked_funding", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
 		let funding = wallet.board().funding_address().await.unwrap();
@@ -492,7 +492,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Fail a board whose funding tx isn't on the network by the board funding deadline
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("funding_past_deadline", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
 		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
@@ -524,7 +524,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	// Confirm an unfinalised board once the other party broadcasts it
 	Box::pin(async {
 		let wallet = ctx.bark_sdk("other_party_broadcasts", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.create().await;
 		// Two funded utxos so the transaction genuinely needs two inputs, which also
 		// gives the conflict probe more than one outpoint to check.
@@ -585,7 +585,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	Box::pin(async {
 		// A single utxo, so the conflicting tx below is forced to spend the same input.
 		let wallet = ctx.bark_sdk("unfinalized_input_double_spent", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
 		let min_lifetime = wallet.config().vtxo_exit_margin.to_u32() + BOARD_CONFIRMATIONS;
@@ -636,7 +636,7 @@ async fn board_refuses_bad_psbts_and_tears_down_double_spends() {
 	Box::pin(async {
 		// A single utxo, so the conflicting tx below is forced to spend the same input.
 		let wallet = ctx.bark_sdk("input_double_spent_before_broadcast", &srv)
-			.cfg(|c| c.daemon_manual_sync = true)
+			.cfg(|c| c.daemon.manual_sync = true)
 			.funded(sat(200_000))
 			.create().await;
 

@@ -20,7 +20,7 @@ mod error;
 mod functions;
 mod types;
 
-pub use config::Config;
+pub use config::{AutoRefreshStrategy, Config};
 pub use error::Error;
 pub use functions::*;
 pub use types::*;

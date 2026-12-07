@@ -1,5 +1,53 @@
 use serde::{Deserialize, Serialize};
 
+// Serde/TS names are kebab-case (`"delegated"` | `"self-signed"` |
+// `"disabled"`), as in bark's config file. Kept out of the doc comment, which
+// uniffi copies into the native bindings, where the strategy is a native enum.
+/// How the wallet refreshes the VTXOs that must be refreshed: the daemon on
+/// each round, and `maintenance` and `maintenance_refresh` when called.
+///
+/// Every strategy keeps a delegated refresh scheduled before each VTXO's
+/// expiry, so an offline wallet still gets its VTXOs refreshed. The strategy
+/// only picks what happens once a VTXO enters the must-refresh window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+	feature = "wasm-web",
+	derive(tsify::Tsify),
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum AutoRefreshStrategy {
+	/// Submit a delegated refresh for the next round. The server signs the
+	/// refresh on the wallet's behalf.
+	Delegated,
+	/// Join the next round and sign the refresh. The wallet must stay online
+	/// until the round ends.
+	SelfSigned,
+	/// Refresh nothing early. The scheduled delegated refresh runs at its
+	/// height.
+	Disabled,
+}
+
+impl From<AutoRefreshStrategy> for bark::AutoRefreshStrategy {
+	fn from(s: AutoRefreshStrategy) -> Self {
+		match s {
+			AutoRefreshStrategy::Delegated => bark::AutoRefreshStrategy::Delegated,
+			AutoRefreshStrategy::SelfSigned => bark::AutoRefreshStrategy::SelfSigned,
+			AutoRefreshStrategy::Disabled => bark::AutoRefreshStrategy::Disabled,
+		}
+	}
+}
+
+impl From<bark::AutoRefreshStrategy> for AutoRefreshStrategy {
+	fn from(s: bark::AutoRefreshStrategy) -> Self {
+		match s {
+			bark::AutoRefreshStrategy::Delegated => AutoRefreshStrategy::Delegated,
+			bark::AutoRefreshStrategy::SelfSigned => AutoRefreshStrategy::SelfSigned,
+			bark::AutoRefreshStrategy::Disabled => AutoRefreshStrategy::Disabled,
+		}
+	}
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(
 	feature = "wasm-web",
@@ -25,6 +73,12 @@ pub struct Config {
 	pub vtxo_refresh_expiry_threshold: Option<u16>,
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub vtxo_exit_margin: Option<u16>,
+	/// How the daemon and maintenance refresh the VTXOs that must be
+	/// refreshed.
+	///
+	/// Default: self-signed
+	#[cfg_attr(feature = "wasm-web", tsify(optional))]
+	pub auto_refresh_strategy: Option<AutoRefreshStrategy>,
 	/// The default lifetime of a board VTXO, in blocks.
 	///
 	/// Capped at the server's `ArkInfo.vtxo_lifetime`. Override it per board
@@ -78,6 +132,7 @@ impl std::fmt::Debug for Config {
 			bitcoind_pass,
 			vtxo_refresh_expiry_threshold,
 			vtxo_exit_margin,
+			auto_refresh_strategy,
 			board_lifetime,
 			htlc_recv_claim_delta,
 			fallback_fee_rate,
@@ -100,6 +155,7 @@ impl std::fmt::Debug for Config {
 			.field("bitcoind_pass", &redact(bitcoind_pass))
 			.field("vtxo_refresh_expiry_threshold", vtxo_refresh_expiry_threshold)
 			.field("vtxo_exit_margin", vtxo_exit_margin)
+			.field("auto_refresh_strategy", auto_refresh_strategy)
 			.field("board_lifetime", board_lifetime)
 			.field("htlc_recv_claim_delta", htlc_recv_claim_delta)
 			.field("fallback_fee_rate", fallback_fee_rate)
@@ -151,6 +207,9 @@ impl Config {
 		if let Some(margin) = self.vtxo_exit_margin {
 			ret.vtxo_exit_margin = margin.into();
 		}
+		if let Some(strategy) = self.auto_refresh_strategy {
+			ret.auto_refresh_strategy = strategy.into();
+		}
 		if let Some(lifetime) = self.board_lifetime {
 			ret.board_lifetime = lifetime.into();
 		}
@@ -164,13 +223,13 @@ impl Config {
 			ret.round_tx_required_confirmations = block_delta(confs, "round_tx_required_confirmations")?;
 		}
 		if let Some(secs) = self.daemon_sync_interval_secs {
-			ret.daemon_sync_interval_secs = secs;
+			ret.daemon.sync_interval_secs = secs;
 		}
 		if let Some(confs) = self.offboard_required_confirmations {
 			ret.offboard_required_confirmations = block_delta(confs, "offboard_required_confirmations")?;
 		}
 		if let Some(manual) = self.daemon_manual_sync {
-			ret.daemon_manual_sync = manual;
+			ret.daemon.manual_sync = manual;
 		}
 		if let Some(retries) = self.lightning_receive_claim_retries {
 			ret.lightning_receive_claim_retries = retries;
@@ -214,6 +273,7 @@ mod tests {
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: None,
 			vtxo_exit_margin: None,
+			auto_refresh_strategy: None,
 			board_lifetime: None,
 			htlc_recv_claim_delta: None,
 			fallback_fee_rate: None,
@@ -280,5 +340,16 @@ mod tests {
 		let err = config.into_bark(bitcoin::Network::Regtest)
 			.expect_err("a confirmation count above u16::MAX should be refused");
 		assert!(err.message().contains("offboard_required_confirmations"), "{}", err.message());
+	}
+
+	#[test]
+	fn auto_refresh_strategy_is_forwarded() {
+		let cfg = minimal().into_bark(bitcoin::Network::Regtest).unwrap();
+		assert_eq!(cfg.auto_refresh_strategy, bark::AutoRefreshStrategy::SelfSigned);
+
+		let mut config = minimal();
+		config.auto_refresh_strategy = Some(AutoRefreshStrategy::Delegated);
+		let cfg = config.into_bark(bitcoin::Network::Regtest).unwrap();
+		assert_eq!(cfg.auto_refresh_strategy, bark::AutoRefreshStrategy::Delegated);
 	}
 }

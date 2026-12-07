@@ -11,7 +11,9 @@ use ark::rounds::RoundEvent;
 use ark::tree::signed::UnlockPreimage;
 use ark::vtxo::VTXO_DUST;
 use bark::movement::MovementStatus;
+use bark::AutoRefreshStrategy;
 use bark::persist::models::{StoredRoundState, Unlocked};
+use bark::refresh::MaintenanceRefresh;
 use bark::round::RoundFlowKind;
 use bark::subsystem::RoundMovement;
 use bark::vtxo::{VtxoLockHolder, VtxoState};
@@ -87,18 +89,22 @@ impl captaind::proxy::ArkRpcProxy for RejectVtxoProxy {
 /// smaller one as unusable. Returns `(wallet, proxy, bad_id, good_id)`; keep
 /// `proxy` alive (dropping it shuts it down).
 ///
-/// The wallet runs in `daemon_manual_sync` mode: the background daemon's
+/// The wallet runs in `daemon.manual_sync` mode: the background daemon's
 /// round-event process is disabled so it can't race the test's own refresh
 /// calls to join the same attempt for the same vtxos.
 async fn setup_bark_sdk_with_rejected_vtxo(
 	ctx: &TestContext,
 	srv: &Captaind,
+	strategy: AutoRefreshStrategy,
 ) -> (bark::Wallet, captaind::proxy::ArkRpcProxyServer, VtxoId, VtxoId) {
 	let bad = Arc::new(Mutex::new(None));
 	let proxy = srv.start_proxy_no_mailbox(RejectVtxoProxy { bad: bad.clone() }).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(move |c| {
+			c.daemon.manual_sync = true;
+			c.auto_refresh_strategy = strategy;
+		})
 		.boarded(sat(300_000))
 		.boarded(sat(400_000))
 		.create().await;
@@ -146,7 +152,9 @@ async fn assert_dropped_and_retried_movements(
 async fn manual_refresh_delegated_does_not_drop_rejected_vtxo() {
 	let ctx = TestContext::new("bark_sdk/manual_refresh_delegated_does_not_drop_rejected_vtxo").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(&ctx, &srv).await;
+	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(
+		&ctx, &srv, AutoRefreshStrategy::SelfSigned,
+	).await;
 
 	// An explicit delegated refresh of BOTH vtxos must error out, not silently drop the
 	// rejected input and submit the rest.
@@ -173,7 +181,9 @@ async fn manual_refresh_delegated_does_not_drop_rejected_vtxo() {
 async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 	let ctx = TestContext::new("bark_sdk/manual_maintenance_refresh_drops_server_rejected_vtxo").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(&ctx, &srv).await;
+	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(
+		&ctx, &srv, AutoRefreshStrategy::SelfSigned,
+	).await;
 
 	// Age both vtxos so they are due for refresh.
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
@@ -189,7 +199,8 @@ async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 		},
 	);
 	let status = res.expect("maintenance refresh must not fail wholesale around a rejected input");
-	assert!(status.is_some(), "maintenance refresh should have refreshed the healthy vtxo");
+	assert!(matches!(status, Some(MaintenanceRefresh::SelfSigned(_))),
+		"maintenance refresh should have refreshed the healthy vtxo: {status:?}");
 
 	// Confirm the round and sync until the refresh settles: `good` is forfeited and replaced
 	// by the round output (back to two spendable vtxos), while `bad` is left untouched. We
@@ -250,7 +261,7 @@ async fn interactive_participation_wins_over_delegated() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 
@@ -298,7 +309,7 @@ async fn finished_round_supersedes_pending_delegated_participation() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 
@@ -349,7 +360,7 @@ async fn resubmission_over_in_flight_delegated_inputs_is_rejected() {
 	}).funded(btc(10)).create().await;
 
 	let delegated = ctx.bark_sdk("delegated", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 	let [vtxo] = delegated.spendable_vtxos().await.expect("list vtxos")
@@ -359,7 +370,7 @@ async fn resubmission_over_in_flight_delegated_inputs_is_rejected() {
 	// An interactive participant we drive by hand: it keeps the attempt open
 	// in its signing phase, which comes after the delegated sign-ups.
 	let interactive = ctx.bark_sdk("interactive", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 	let [other] = interactive.spendable_vtxos().await.expect("list vtxos")
@@ -435,7 +446,7 @@ async fn scheduled_delegated_refresh_waits_for_height() {
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -499,7 +510,7 @@ async fn scheduled_delegated_refresh_refuses_unexitable_replacements() {
 		.create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -592,7 +603,7 @@ async fn delegated_refresh_rechecks_exit_room_after_failed_forfeit_nonces() {
 	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy_srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -659,7 +670,7 @@ async fn delegated_refresh_completes_with_expired_inputs() {
 		.create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -784,7 +795,7 @@ async fn delegated_refresh_keeps_forfeited_round_when_server_withholds_preimage(
 	let proxy_srv = srv.start_proxy_no_mailbox(proxy.clone()).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy_srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(300_000))
 		.create().await;
 
@@ -878,7 +889,10 @@ async fn maintenance_refresh_delegated_errors_when_all_inputs_unspendable() {
 	let proxy = srv.start_proxy_no_mailbox(RejectVtxoProxy { bad: bad.clone() }).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| {
+			c.daemon.manual_sync = true;
+			c.auto_refresh_strategy = AutoRefreshStrategy::Delegated;
+		})
 		.boarded(sat(300_000))
 		.boarded(sat(400_000))
 		.create().await;
@@ -892,7 +906,7 @@ async fn maintenance_refresh_delegated_errors_when_all_inputs_unspendable() {
 
 	// The batch is submitted, every input is rejected and excluded, and the loop
 	// then finds nothing left to refresh — which must be an error, not `Ok(None)`.
-	let res = wallet.maybe_schedule_maintenance_refresh_delegated().await;
+	let res = wallet.maintenance_refresh().await;
 	assert!(
 		res.is_err(),
 		"delegated maintenance must error when every input is rejected as unusable; got {res:?}",
@@ -907,11 +921,14 @@ async fn maintenance_refresh_delegated_errors_when_all_inputs_unspendable() {
 async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 	let ctx = TestContext::new("bark_sdk/maintenance_refresh_delegated_drops_server_rejected_vtxo").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(&ctx, &srv).await;
+	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(
+		&ctx, &srv, AutoRefreshStrategy::Delegated,
+	).await;
 
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;
-	wallet.maybe_schedule_maintenance_refresh_delegated().await
+	let res = wallet.maintenance_refresh().await
 		.expect("delegated maintenance should schedule a refresh, dropping the rejected input");
+	assert!(matches!(res, Some(MaintenanceRefresh::Delegated(_))), "{res:?}");
 	srv.trigger_round().await;
 
 	// Confirm the round and sync until the refresh settles: `good` is forfeited and replaced
@@ -951,7 +968,7 @@ async fn delegated_round_locks_inputs_once_issued() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|c| c.daemon_manual_sync = true)
+		.cfg(|c| c.daemon.manual_sync = true)
 		.boarded(sat(800_000))
 		.create().await;
 

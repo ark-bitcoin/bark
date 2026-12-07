@@ -395,18 +395,15 @@ enum Command {
 	/// Run wallet maintenance
 	///
 	/// This syncs the off-chain wallet, progresses pending rounds and refreshes
-	/// VTXOs that need it. With `--delegated`, the refresh is only scheduled and
-	/// the command does not wait for it to finish.
+	/// VTXOs that need it, as the `auto_refresh_strategy` setting says. With
+	/// `delegated`, the refresh is only submitted and the command does not wait
+	/// for it to finish. With `disabled`, it refreshes nothing.
 	///
 	/// It does not sync the on-chain wallet. If it finds a VTXO force-exited
 	/// on-chain, it syncs all exits, but it never creates CPFP transactions.
 	/// Use `bark exit progress` to progress exits.
 	#[command()]
-	Maintain {
-		/// Perform the maintenance in delegated (non-interactive) mode
-		#[arg(long)]
-		delegated: bool,
-	},
+	Maintain,
 
 	/// developer commands
 	#[command(subcommand)]
@@ -888,12 +885,8 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			}
 			info!("Notification stream closed");
 		},
-		Command::Maintain { delegated } => {
-			if delegated {
-				wallet.maintenance_delegated().await?;
-			} else {
-				wallet.maintenance().await?;
-			}
+		Command::Maintain => {
+			wallet.maintenance().await?;
 		},
 	}
 

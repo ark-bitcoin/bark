@@ -348,7 +348,7 @@ async fn receive_claim_on_mailbox_notification() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 
 	lightning.sync().await;
@@ -448,7 +448,7 @@ async fn receive_claim_succeeds_after_server_commits_to_grant() {
 	}).await;
 
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 
 	lightning.sync().await;
@@ -497,7 +497,7 @@ async fn receive_claim_after_hold_invoice_already_settled() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let wallet = ctx.bark_sdk("bark", &srv)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.create().await;
 
 	lightning.sync().await;
@@ -679,7 +679,7 @@ async fn daemon_recovers_from_broken_mailbox_stream() {
 	// ZMQ tip notifications of the bitcoind backend.
 	let sync_interval = Duration::from_secs(24 * 60 * 60);
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(move |cfg| cfg.daemon_sync_interval_secs = sync_interval.as_secs())
+		.cfg(move |cfg| cfg.daemon.sync_interval_secs = sync_interval.as_secs())
 		.create().await;
 
 	let mut notifications = wallet.subscribe_notifications();
@@ -733,7 +733,7 @@ async fn daemon_claims_lightning_receive_while_mailbox_is_down() {
 	// on the ZMQ tip notifications of the bitcoind backend.
 	let sync_interval = Duration::from_secs(24 * 60 * 60);
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(move |cfg| cfg.daemon_sync_interval_secs = sync_interval.as_secs())
+		.cfg(move |cfg| cfg.daemon.sync_interval_secs = sync_interval.as_secs())
 		.create().await;
 	lightning.sync().await;
 
@@ -814,7 +814,7 @@ async fn pay_survives_failed_htlc_registration() {
 
 	let board_amount = btc(2);
 	let wallet = ctx.bark_sdk("bark", &proxy)
-		.cfg(|cfg| cfg.daemon_manual_sync = true)
+		.cfg(|cfg| cfg.daemon.manual_sync = true)
 		.boarded(board_amount)
 		.create().await;
 

@@ -474,7 +474,8 @@ pub use self::payment_request::{
 	AvailablePaymentMethod, PaymentInitOutput, PaymentMethodParsingError, PaymentRequest,
 };
 pub use self::config::{
-	BarkNetwork, Config, DEFAULT_VTXO_KEY_GAP_LIMIT, MAX_VTXO_KEY_GAP_LIMIT,
+	AutoRefreshStrategy, BarkNetwork, Config, DaemonConfig, DEFAULT_VTXO_KEY_GAP_LIMIT,
+	MAX_VTXO_KEY_GAP_LIMIT,
 };
 pub use self::daemon::{tip_watcher, DaemonHandle};
 pub use self::fees::FeeEstimate;
@@ -529,7 +530,7 @@ use crate::persist::BarkPersister;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
 #[cfg(feature = "socks5-proxy")]
 use crate::proxy::proxy_for_url;
-use crate::refresh::RefreshManager;
+use crate::refresh::{MaintenanceRefresh, RefreshManager};
 use crate::round::{RoundFlowKind, RoundParticipation, RoundSecretNonces, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::rejected_vtxos_from_error;
@@ -997,9 +998,8 @@ struct WalletInner {
 ///   - syncing with the Ark server, emergency exits and performing general maintenance
 ///     - [Wallet::maintenance]: Syncs everything off-chain and refreshes VTXOs where
 ///       necessary,
-///     - [Wallet::maintenance_delegated]: Like [Wallet::maintenance], but schedules a
-///       delegated refresh, does not wait for the round, and does not cancel pending rounds,
-///     - [Wallet::maintenance_refresh]: Refreshes VTXOs where necessary without syncing anything,
+///     - [Wallet::maintenance_refresh]: Refreshes VTXOs where necessary without syncing
+///       anything, as [Config::auto_refresh_strategy] says,
 ///     - [Wallet::sync]: Syncs feerates, the mailbox, rounds, boards, offboards, arkoor sends,
 ///       Lightning sends and receives, force-exited VTXOs, and a recovery from seed in progress,
 ///     - [Wallet::sync_onchain]: Syncs the on-chain wallet,
@@ -2005,13 +2005,19 @@ impl Wallet {
 		Ok(self.spendable_vtxos_with(&filter).await?)
 	}
 
-	/// Performs maintenance tasks and performs refresh interactively until finished when needed.
+	/// Performs maintenance tasks and refreshes the VTXOs that need it, as
+	/// [Config::auto_refresh_strategy] says. This can spend bitcoin because a
+	/// refresh may cost fees.
 	///
-	/// This can take a long period of time due to registering boards, syncing
-	/// rounds, arkoors, checking pending lightning payments and refreshing VTXOs
-	/// if necessary.
+	/// This syncs the wallet with [Wallet::sync], makes progress on pending
+	/// rounds, and then runs [Wallet::maintenance_refresh]. With the
+	/// self-signed strategy, it first cancels the pending interactive
+	/// participations, then waits for the refresh round to finish, which can
+	/// take a long time. It does not sync the on-chain wallet or create CPFP
+	/// transactions for emergency exits.
 	pub async fn maintenance(&self) -> anyhow::Result<()> {
-		info!("Starting wallet maintenance in interactive mode");
+		let strategy = self.config().auto_refresh_strategy;
+		info!("Starting wallet maintenance, with the {} refresh strategy", strategy);
 		self.sync().await;
 
 		// First try progress any rounds that exist, best effort.
@@ -2020,28 +2026,30 @@ impl Wallet {
 			warn!("Error progressing pending rounds: {:#}", e);
 		}
 
-		// Then if there are still some participations open, try to cancel them.
-		// Delegated ones cannot be: they are the scheduled refreshes.
-		let states = self.inner.db.get_pending_round_state_ids().await?;
-		for id in states {
-			let mut state = match self.lock_wait_round_state(id).await {
-				Ok(Some(s)) => s,
-				Ok(None) => continue, // round disappeared, not our problem
-				Err(e) => {
-					warn!("Failed to lock round state with id {}: {:#}", id, e);
+		// The self-signed refresh joins a round of its own, so cancel the
+		// participations still open. Delegated ones cannot be: they are the
+		// scheduled refreshes.
+		if strategy == AutoRefreshStrategy::SelfSigned {
+			let states = self.inner.db.get_pending_round_state_ids().await?;
+			for id in states {
+				let mut state = match self.lock_wait_round_state(id).await {
+					Ok(Some(s)) => s,
+					Ok(None) => continue, // round disappeared, not our problem
+					Err(e) => {
+						warn!("Failed to lock round state with id {}: {:#}", id, e);
+						continue;
+					}
+				};
+				if state.state().flow_kind() == RoundFlowKind::DelegatedPending {
 					continue;
 				}
-			};
-			if state.state().flow_kind() == RoundFlowKind::DelegatedPending {
-				continue;
-			}
-			debug!("Cancelling pending round participation {}", id);
-			if let Err(e) = state.state_mut().try_cancel(self).await {
-				warn!("Error cancelling pending round: {:#}", e);
+				debug!("Cancelling pending round participation {}", id);
+				if let Err(e) = state.state_mut().try_cancel(self).await {
+					warn!("Error cancelling pending round: {:#}", e);
+				}
 			}
 		}
 
-		// And then call refresh so that we can start again.
 		let refresh = self.maintenance_refresh().await;
 		if let Err(e) = refresh.as_ref() {
 			warn!("Error refreshing VTXOs: {:#}", e);
@@ -2056,46 +2064,16 @@ impl Wallet {
 		Ok(())
 	}
 
-	/// Performs maintenance tasks and schedules a delegated refresh when needed. This can
-	/// spend bitcoin because a refresh may cost fees.
-	///
-	/// This syncs the wallet with [Wallet::sync], makes progress on pending rounds, and
-	/// schedules a delegated refresh of the VTXOs that need one. It does not wait for the
-	/// refresh round to finish. It does not sync the on-chain wallet or create CPFP
-	/// transactions for emergency exits.
-	pub async fn maintenance_delegated(&self) -> anyhow::Result<()> {
-		info!("Starting wallet maintenance in delegated mode");
-		self.sync().await;
-		let rounds = self.progress_pending_rounds(None).await;
-		if let Err(e) = rounds.as_ref() {
-			warn!("Error progressing pending rounds: {:#}", e);
-		}
-		let refresh = self.maybe_schedule_maintenance_refresh_delegated().await;
-		if let Err(e) = refresh.as_ref() {
-			warn!("Error refreshing VTXOs: {:#}", e);
-		}
-
-		if rounds.is_err() || refresh.is_err() {
-			bail!("Delegated maintenance encountered errors.\n\
-				progress_rounds: {:#?}\nrefresh: {:#?}",
-				rounds, refresh,
-			);
-		}
-
-		Ok(())
-	}
-
 	/// Actively join the given in-flight round `attempt` with all VTXOs due for
 	/// maintenance refresh, dropping any input the server rejects as unusable and
 	/// re-submitting the rest to the *same* attempt (the server keeps its submit
 	/// window open after a rejection, so the corrected participation still lands
 	/// in this round).
 	///
-	/// This is the shared core of interactive maintenance: the blocking
+	/// This is the shared core of self-signed maintenance: the blocking
 	/// [Wallet::maintenance_refresh] calls it and then drives the round to
 	/// completion, while the daemon calls it on the round Attempt event and lets
-	/// [Wallet::progress_pending_rounds] carry the round forward. Mirrors
-	/// [Wallet::maybe_schedule_maintenance_refresh_delegated].
+	/// [Wallet::progress_pending_rounds] carry the round forward.
 	///
 	/// Returns the id of the round state we joined, or `None` if there was
 	/// nothing economical to refresh.
@@ -2114,22 +2092,12 @@ impl Wallet {
 		}).await.context("failed to join round for maintenance refresh")
 	}
 
-	/// Checks VTXOs that are due to be refreshed, and submits a delegated
-	/// refresh for the next round if any, dropping inputs the server rejects.
-	/// Also updates the scheduled refreshes of the other VTXOs (see
-	/// [crate::refresh]).
-	///
-	/// This will include any VTXOs within the expiry threshold
-	/// ([Config::vtxo_refresh_expiry_threshold]) or at the server's maximum
-	/// exit depth. If there is at least one of those, it also includes VTXOs
-	/// that should be refreshed soon, for example those which are
-	/// uneconomical to exit due to onchain network conditions. It leaves out
-	/// the inputs of a scheduled refresh the server may run already.
-	///
-	/// Returns a [RoundStateId] if a refresh is submitted for the next round.
-	pub async fn maybe_schedule_maintenance_refresh_delegated(
-		&self,
-	) -> anyhow::Result<Option<RoundStateId>> {
+	/// Submits a delegated refresh for the next round of the VTXOs that are due
+	/// to be refreshed, if any, dropping inputs the server rejects. Also
+	/// updates the scheduled refreshes of the other VTXOs (see
+	/// [crate::refresh]). It leaves out the inputs of a scheduled refresh the
+	/// server may run already.
+	async fn delegated_maintenance_refresh(&self) -> anyhow::Result<Option<RoundStateId>> {
 		let states = self.request_delegated_refresh(Vec::new(), None).await
 			.context("failed to schedule delegated maintenance refresh")?;
 		Ok(states.first().map(|s| s.id()))
@@ -2188,7 +2156,8 @@ impl Wallet {
 		bail!("Maintenance refresh failed after 10 retries");
 	}
 
-	/// Performs an interactive refresh of all VTXOs that are due to be refreshed, if any
+	/// Refreshes all VTXOs that are due to be refreshed, if any, as
+	/// [Config::auto_refresh_strategy] says.
 	///
 	/// This will include any VTXOs within the expiry threshold
 	/// ([Config::vtxo_refresh_expiry_threshold]) or at the server's maximum
@@ -2196,12 +2165,31 @@ impl Wallet {
 	/// that should be refreshed soon, for example those which are
 	/// uneconomical to exit due to onchain network conditions.
 	///
-	/// Waits for a round to start, joins it, dropping any inputs the server rejects
-	/// as unusable and retries within the same attempt, then drives that round to
-	/// completion.
+	/// - [AutoRefreshStrategy::SelfSigned]: waits for a round to start, joins
+	///   it, dropping any inputs the server rejects as unusable and retrying
+	///   within the same attempt, then drives that round to completion.
+	/// - [AutoRefreshStrategy::Delegated]: submits a delegated refresh for the
+	///   next round, dropping any inputs the server rejects, and returns
+	///   without waiting for the round. It leaves out the inputs of a
+	///   scheduled refresh the server may run already.
+	/// - [AutoRefreshStrategy::Disabled]: does nothing. The scheduled
+	///   delegated refreshes still run at their height.
 	///
-	/// Returns a [RoundStatus] if a refresh occurs.
-	pub async fn maintenance_refresh(&self) -> anyhow::Result<Option<RoundStatus>> {
+	/// Returns `None` if nothing was refreshed.
+	pub async fn maintenance_refresh(&self) -> anyhow::Result<Option<MaintenanceRefresh>> {
+		match self.config().auto_refresh_strategy {
+			AutoRefreshStrategy::SelfSigned => Ok(self.self_signed_maintenance_refresh().await?
+				.map(MaintenanceRefresh::SelfSigned)),
+			AutoRefreshStrategy::Delegated => Ok(self.delegated_maintenance_refresh().await?
+				.map(MaintenanceRefresh::Delegated)),
+			AutoRefreshStrategy::Disabled => Ok(None),
+		}
+	}
+
+	/// The self-signed [Wallet::maintenance_refresh]: joins the next round
+	/// and drives it to completion. Returns the [RoundStatus] the round ended
+	/// in, if a refresh occurs.
+	async fn self_signed_maintenance_refresh(&self) -> anyhow::Result<Option<RoundStatus>> {
 		if self.get_vtxos_to_refresh().await?.is_empty() {
 			return Ok(None);
 		}
@@ -2803,7 +2791,7 @@ impl Wallet {
 	/// A connection can die without the daemon noticing for over a minute,
 	/// for example when a mobile app is suspended in the background. Call
 	/// this when the app returns to the foreground: the new daemon
-	/// reconnects and, unless [crate::Config::daemon_manual_sync] is set, syncs
+	/// reconnects and, unless [crate::DaemonConfig::manual_sync] is set, syncs
 	/// right away instead of waiting on the stale connection. While the
 	/// server is unreachable it keeps trying to reconnect and does not use
 	/// the stale connection.

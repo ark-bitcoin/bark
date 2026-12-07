@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
-use bark::{BarkNetwork, Config, OpenWalletArgs, WalletSeed};
+use bark::{AutoRefreshStrategy, BarkNetwork, Config, OpenWalletArgs, WalletSeed};
 use bark::actions::{WalletActionCheckpoint as Cp, arkoor_receive, arkoor_send, board, board_legacy, offboard, recovery};
 use bark::actions::lightning::{pay, receive};
 use bark::lock_manager::memory::MemoryLockManager;
@@ -41,6 +41,18 @@ use crate::util::{BarkVersion, resolve_path};
 
 const COMMAND_LOG_FILE: &str = "commands.log";
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Render a bark config file that bark versions from before and after the
+/// move of the daemon settings into the `[daemon]` table read alike: the
+/// daemon settings go both in the table and under their former top-level keys.
+pub fn config_toml(config: &Config) -> String {
+	let mut value = toml::Value::try_from(config).expect("bark config serializes");
+	let table = value.as_table_mut().expect("bark config is a table");
+	let interval = i64::try_from(config.daemon.sync_interval_secs).expect("sync interval fits i64");
+	table.insert("daemon_sync_interval_secs".into(), interval.into());
+	table.insert("daemon_manual_sync".into(), config.daemon.manual_sync.into());
+	toml::to_string_pretty(&value).expect("bark config renders")
+}
 
 #[derive(Debug)]
 pub struct Bark {
@@ -178,7 +190,7 @@ impl Bark {
 			.with_context(|| format!("error creating bark datadir at {}", datadir.display()))?;
 
 		let config_path = datadir.join("config.toml");
-		fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).await
+		fs::write(&config_path, config_toml(&config)).await
 			.with_context(|| format!("error writing bark config file to {}", config_path.display()))?;
 
 		let exec = exec.unwrap_or_else(Self::bark_exec);
@@ -243,15 +255,15 @@ impl Bark {
 		&self.config
 	}
 
-	/// Point the wallet at a new Ark server address.
+	/// Point the wallet at a new Ark server address. The other settings of
+	/// the config file stay as they are.
 	///
 	/// Useful after a server restart, which makes the server listen on a
 	/// new port.
 	pub async fn set_server_address(&mut self, address: impl Into<String>) {
-		self.config.server_address = address.into();
-		let config_path = self.datadir.join("config.toml");
-		fs::write(&config_path, toml::to_string_pretty(&self.config).unwrap()).await
-			.expect("error writing bark config file");
+		let address = address.into();
+		self.config.server_address = address.clone();
+		self.update_config(|c| c.server_address = address).await;
 	}
 
 	pub fn timeout(&self) -> Option<Duration> {
@@ -503,6 +515,12 @@ impl Bark {
 
 	/// Set the bark's server address.
 	pub async fn set_ark_url(&self, srv: &dyn ToArkUrl) {
+		let ark_url = srv.ark_url();
+		self.update_config(|c| c.server_address = ark_url).await;
+	}
+
+	/// Change the bark's config file. The next command picks the change up.
+	pub async fn update_config(&self, f: impl FnOnce(&mut Config)) {
 		let config_path = self.datadir.join("config.toml");
 
 		// Read the config
@@ -510,10 +528,10 @@ impl Bark {
 		let mut config = toml::from_str::<Config>(&config_str).expect("Failed to parse config.toml");
 
 		// modify the config
-		config.server_address = srv.ark_url();
+		f(&mut config);
 
 		// Write the config
-		let config_str = toml::to_string_pretty(&config).expect("Failed to serialize toml file");
+		let config_str = config_toml(&config);
 		fs::remove_file(&config_path).await.expect("Failed to delete config.toml");
 
 		let mut file = fs::File::create(&config_path).await.expect("Failed to create config.toml");
@@ -939,8 +957,17 @@ impl Bark {
 		self.run(["maintain"]).await;
 	}
 
+	/// Run maintenance with a delegated refresh. Bark 0.9.0 and older take a
+	/// flag; newer ones take the refresh strategy from the config, so this
+	/// switches the wallet to the delegated strategy for good.
 	pub async fn maintain_delegated(&self) {
-		self.run(["maintain", "--delegated"]).await;
+		let version = BarkVersion::parse(&self.instance_version().await);
+		if version > BarkVersion::parse("0.9.0") {
+			self.update_config(|c| c.auto_refresh_strategy = AutoRefreshStrategy::Delegated).await;
+			self.run(["maintain"]).await;
+		} else {
+			self.run(["maintain", "--delegated"]).await;
+		}
 	}
 
 	pub async fn board_and_confirm_and_register(&self, ctx: &TestContext, amount: Amount) -> Vec<VtxoId> {

@@ -317,8 +317,7 @@ impl<'a> BarkdBuilder<'a> {
 			mod_cfg(&mut cfg);
 		}
 		std::fs::create_dir_all(&datadir).unwrap();
-		let config_toml = toml::to_string(&cfg).unwrap();
-		std::fs::write(datadir.join("config.toml"), config_toml).unwrap();
+		std::fs::write(datadir.join("config.toml"), crate::bark::config_toml(&cfg)).unwrap();
 
 		let daemon = Barkd::new(
 			&self.name, datadir, self.srv.ark_url(), chain_source, bitcoind,
@@ -621,7 +620,7 @@ impl<'a> BarkSdkBuilder<'a> {
 			.context("writing mnemonic file")?;
 		fs::write(
 			datadir.join("config.toml"),
-			toml::to_string_pretty(&cfg).unwrap(),
+			crate::bark::config_toml(&cfg),
 		).await.context("writing config.toml")?;
 
 		let db: Arc<dyn BarkPersister> = Arc::new(
