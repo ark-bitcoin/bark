@@ -1,0 +1,9 @@
+- Remove the deprecated server access token
+  The server stopped enforcing access tokens, so bark no longer sends the
+  `ark-access-token` header. Config files that still set
+  `server_access_token` keep loading.
+  [#2937](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2937)
+  - **BREAKING:** Removed `Config::server_access_token`
+  - **BREAKING:** Removed the `--access-token` flag from `bark create`
+  - **BREAKING:** Removed `ServerConnectionBuilder::access_token`,
+    `ConnectError::InvalidAccessToken` and `ACCESS_TOKEN_HEADER`
