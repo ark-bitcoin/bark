@@ -1990,7 +1990,7 @@ impl Wallet {
 			&format!("{}.round.{}", self.fingerprint(), id),
 			ROUND_LOCK_TIMEOUT,
 		).await.with_context(|| format!(
-			"timed out waiting for lock on round state {} (wallet {})",
+			"failed to lock round state {} (wallet {})",
 			id, self.fingerprint(),
 		))?;
 
@@ -2011,7 +2011,7 @@ impl Wallet {
 	) -> anyhow::Result<Option<StoredRoundState>> {
 		let guard = match self.inner.lock_manager.try_lock(
 			&format!("{}.round.{}", self.fingerprint(), id),
-		).await {
+		).await? {
 			Some(g) => g,
 			None => return Ok(None),
 		};

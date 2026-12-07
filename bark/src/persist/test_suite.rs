@@ -790,7 +790,7 @@ pub async fn test_update_round_state(db: &impl BarkPersister) {
 	let unlocked = db.get_round_state_by_id(id).await.expect("get_round_state_by_id").unwrap();
 
 	let mgr = MemoryLockManager::new();
-	let guard = mgr.try_lock("test.round").await.expect("test.round unlocked");
+	let guard = mgr.try_lock("test.round").await.unwrap().expect("test.round unlocked");
 	let mut locked = unlocked.lock(guard);
 	locked.state_mut().done = true;
 	db.update_round_state(&locked).await.expect("update_round_state");
@@ -806,7 +806,7 @@ pub async fn test_remove_round_state(db: &impl BarkPersister) {
 	let unlocked = db.get_round_state_by_id(id).await.expect("get_round_state_by_id").unwrap();
 
 	let mgr = MemoryLockManager::new();
-	let guard = mgr.try_lock("test.round").await.expect("test.round unlocked");
+	let guard = mgr.try_lock("test.round").await.unwrap().expect("test.round unlocked");
 	db.remove_round_state(&unlocked.lock(guard)).await.expect("remove_round_state");
 
 	let stored = db.get_round_state_by_id(id).await.expect("get_round_state_by_id after remove");

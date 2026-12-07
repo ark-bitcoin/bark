@@ -67,7 +67,7 @@ impl std::fmt::Debug for MemoryLockManager {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl LockManager for MemoryLockManager {
-	async fn try_lock(&self, key: &str) -> Option<Box<dyn LockGuard>> {
+	async fn try_lock(&self, key: &str) -> anyhow::Result<Option<Box<dyn LockGuard>>> {
 		Self::shared().try_lock(key).await
 	}
 
@@ -85,11 +85,11 @@ mod test {
 	async fn two_instances_share_keys() {
 		let a = MemoryLockManager::new();
 		let b = MemoryLockManager::new();
-		let g = a.try_lock("bark.shared.test").await.unwrap();
-		let busy = b.try_lock("bark.shared.test").await;
+		let g = a.try_lock("bark.shared.test").await.unwrap().unwrap();
+		let busy = b.try_lock("bark.shared.test").await.unwrap();
 		assert!(busy.is_none(), "second instance should observe the lock");
 		drop(g);
-		let g2 = b.try_lock("bark.shared.test").await;
+		let g2 = b.try_lock("bark.shared.test").await.unwrap();
 		assert!(g2.is_some(), "second instance can acquire after release");
 	}
 }

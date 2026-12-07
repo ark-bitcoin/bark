@@ -76,25 +76,17 @@ impl std::fmt::Debug for WebLockManager {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl LockManager for WebLockManager {
-	async fn try_lock(&self, key: &str) -> Option<Box<dyn LockGuard>> {
-		if let Err(e) = validate_key(key) {
-			log::warn!("rejecting lock key {:?}: {:#}", key, e);
-			return None;
-		}
+	async fn try_lock(&self, key: &str) -> anyhow::Result<Option<Box<dyn LockGuard>>> {
+		validate_key(key)?;
 		let key = if let Some(fp) = self.wallet_fingerprint {
 			format!("bark.{}.{}", fp, key)
 		} else {
 			format!("bark.{}", key)
 		};
-		match request(&key).await {
-			Ok(Some(g)) => Some(Box::new(g)),
-			// Lock is held by another caller — `ifAvailable` returned null.
-			Ok(None) => None,
-			Err(e) => {
-				log::warn!("Web Locks request for {:?} failed: {:#}", key, e);
-				None
-			}
-		}
+		// `None` when another caller holds it: `ifAvailable` returned null.
+		let guard = request(&key).await
+			.with_context(|| format!("Web Locks request for {:?} failed", key))?;
+		Ok(guard.map(|g| Box::new(g) as Box<dyn LockGuard>))
 	}
 }
 
@@ -165,12 +157,25 @@ async fn request(name: &str) -> anyhow::Result<Option<WebLockGuard>> {
 	let opts = Object::new();
 	Reflect::set(&opts, &JsValue::from_str("ifAvailable"), &JsValue::TRUE)
 		.map_err(jsval_err)?;
-	request_fn.call3(&locks, &JsValue::from_str(name), &opts.into(), &cb)
+	let promise: js_sys::Promise = request_fn.call3(&locks, &JsValue::from_str(name), &opts.into(), &cb)
 		.map_err(jsval_err)
-		.context("navigator.locks.request threw")?;
+		.context("navigator.locks.request threw")?
+		.dyn_into()
+		.map_err(|_| anyhow!("navigator.locks.request did not return a promise"))?;
 
-	let granted = granted_rx.await
-		.context("Web Locks: granted channel closed unexpectedly")?;
+	// The promise only settles after the lock is released, but a failed
+	// request rejects it without ever calling the callback.
+	let rejected = async {
+		match wasm_bindgen_futures::JsFuture::from(promise).await {
+			Err(e) => e,
+			Ok(_) => futures::future::pending().await,
+		}
+	};
+	let granted = match futures::future::select(granted_rx, std::pin::pin!(rejected)).await {
+		futures::future::Either::Left((granted, _)) => granted
+			.context("Web Locks: granted channel closed unexpectedly")?,
+		futures::future::Either::Right((e, _)) => bail!("navigator.locks.request rejected: {:?}", e),
+	};
 
 	if granted {
 		Ok(Some(WebLockGuard { release: Some(release_tx) }))
@@ -207,18 +212,18 @@ mod test {
 		let mgr = WebLockManager::new();
 
 		// Take the lock.
-		let g = mgr.try_lock("bark.test.web").await
+		let g = mgr.try_lock("bark.test.web").await.unwrap()
 			.expect("first acquisition should succeed");
 
 		// Second acquisition is refused.
-		let busy = mgr.try_lock("bark.test.web").await;
+		let busy = mgr.try_lock("bark.test.web").await.unwrap();
 		assert!(busy.is_none(), "second try_lock should be blocked");
 
 		// Release and yield so the browser actually processes it.
 		drop(g);
 		yield_to_browser().await;
 
-		let g2 = mgr.try_lock("bark.test.web").await
+		let g2 = mgr.try_lock("bark.test.web").await.unwrap()
 			.expect("acquisition after release should succeed");
 		drop(g2);
 	}
@@ -226,7 +231,7 @@ mod test {
 	#[wasm_bindgen_test]
 	async fn distinct_keys_dont_block() {
 		let mgr = WebLockManager::new();
-		let _a = mgr.try_lock("bark.test.web.a").await.unwrap();
-		let _b = mgr.try_lock("bark.test.web.b").await.unwrap();
+		let _a = mgr.try_lock("bark.test.web.a").await.unwrap().unwrap();
+		let _b = mgr.try_lock("bark.test.web.b").await.unwrap().unwrap();
 	}
 }

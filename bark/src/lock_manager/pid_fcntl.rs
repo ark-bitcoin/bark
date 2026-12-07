@@ -179,7 +179,7 @@ impl std::fmt::Debug for FcntlPidLockManager {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl LockManager for FcntlPidLockManager {
-	async fn try_lock(&self, key: &str) -> Option<Box<dyn LockGuard>> {
+	async fn try_lock(&self, key: &str) -> anyhow::Result<Option<Box<dyn LockGuard>>> {
 		self.in_process.try_lock(key).await
 	}
 
@@ -242,13 +242,13 @@ mod test {
 		let dir = tmp_dir();
 		let mgr = FcntlPidLockManager::new(&dir).unwrap();
 
-		let g = mgr.try_lock("foo").await;
+		let g = mgr.try_lock("foo").await.unwrap();
 		assert!(g.is_some());
 
-		let busy = mgr.try_lock("foo").await;
+		let busy = mgr.try_lock("foo").await.unwrap();
 		assert!(busy.is_none(), "same key should be blocked");
 
-		let g2 = mgr.try_lock("bar").await;
+		let g2 = mgr.try_lock("bar").await.unwrap();
 		assert!(g2.is_some(), "different key should be free");
 
 		let _ = fs::remove_dir_all(&dir);
@@ -261,8 +261,8 @@ mod test {
 		let a = FcntlPidLockManager::new(&dir_a).unwrap();
 		let b = FcntlPidLockManager::new(&dir_b).unwrap();
 
-		let _g = a.try_lock("bark.distinct.datadirs").await.unwrap();
-		assert!(b.try_lock("bark.distinct.datadirs").await.is_some());
+		let _g = a.try_lock("bark.distinct.datadirs").await.unwrap().unwrap();
+		assert!(b.try_lock("bark.distinct.datadirs").await.unwrap().is_some());
 
 		let _ = fs::remove_dir_all(&dir_a);
 		let _ = fs::remove_dir_all(&dir_b);
