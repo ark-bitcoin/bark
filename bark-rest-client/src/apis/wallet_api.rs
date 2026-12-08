@@ -382,7 +382,7 @@ pub async fn ark_info(configuration: &configuration::Configuration, ) -> Result<
     }
 }
 
-/// Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.
+/// Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block, and waits at most one sync interval between passes, set by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.
 pub async fn balance(configuration: &configuration::Configuration, ) -> Result<models::Balance, Error<BalanceError>> {
 
     let uri_str = format!("{}/api/v1/wallet/balance", configuration.base_path);
@@ -465,7 +465,7 @@ pub async fn bip321_uri(configuration: &configuration::Configuration, bip321_uri
     }
 }
 
-/// Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect at least once per sync interval, set by the `daemon_sync_interval_secs` config setting, so this reflects the most recent known state.
+/// Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect, waiting one sync interval between attempts, set by the `daemon_sync_interval_secs` config setting, so this reflects the most recent known state.
 pub async fn connected(configuration: &configuration::Configuration, ) -> Result<models::ConnectedResponse, Error<ConnectedError>> {
 
     let uri_str = format!("{}/api/v1/wallet/connected", configuration.base_path);
@@ -1298,7 +1298,7 @@ pub async fn send_onchain(configuration: &configuration::Configuration, send_onc
     }
 }
 
-/// Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block and at least once per sync interval, set by the `daemon_sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.
+/// Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block, with at most one sync interval between passes, set by the `daemon_sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.
 pub async fn sync(configuration: &configuration::Configuration, ) -> Result<(), Error<SyncError>> {
 
     let uri_str = format!("{}/api/v1/wallet/sync", configuration.base_path);
