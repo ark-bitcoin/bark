@@ -1058,7 +1058,7 @@ pub async fn pending_rounds(configuration: &configuration::Configuration, ) -> R
     }
 }
 
-/// Registers the spendable VTXOs for refresh in the next Ark round, as many as one round participation holds, soonest expiry first: the server limits its number of inputs and the amount of its output, and the rest stays scheduled for a delegated refresh. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+/// Registers the spendable VTXOs for refresh in the next Ark round, as many as one round participation holds, soonest expiry first: the server limits its number of inputs and the amount of its output, and the rest stays scheduled for a delegated refresh. The input VTXOs are only locked once a round attempt starts and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 pub async fn refresh_all(configuration: &configuration::Configuration, ) -> Result<models::PendingRoundInfo, Error<RefreshAllError>> {
 
     let uri_str = format!("{}/api/v1/wallet/refresh/all", configuration.base_path);
@@ -1175,7 +1175,7 @@ pub async fn refresh_delegated(configuration: &configuration::Configuration, del
     }
 }
 
-/// Registers the specified VTXOs for refresh in the next Ark round, along with every VTXO that is due for a refresh: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as one round participation holds them next to the specified ones. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+/// Registers the specified VTXOs for refresh in the next Ark round, along with every VTXO that is due for a refresh: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as one round participation holds them next to the specified ones. The input VTXOs are only locked once a round attempt starts and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 pub async fn refresh_vtxos(configuration: &configuration::Configuration, refresh_request: models::RefreshRequest) -> Result<models::PendingRoundInfo, Error<RefreshVtxosError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_refresh_request = refresh_request;

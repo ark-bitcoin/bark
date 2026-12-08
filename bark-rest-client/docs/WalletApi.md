@@ -583,7 +583,7 @@ This endpoint does not need any parameter.
 > models::PendingRoundInfo refresh_all()
 Refresh all VTXOs
 
-Registers the spendable VTXOs for refresh in the next Ark round, as many as one round participation holds, soonest expiry first: the server limits its number of inputs and the amount of its output, and the rest stays scheduled for a delegated refresh. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+Registers the spendable VTXOs for refresh in the next Ark round, as many as one round participation holds, soonest expiry first: the server limits its number of inputs and the amount of its output, and the rest stays scheduled for a delegated refresh. The input VTXOs are only locked once a round attempt starts and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 
@@ -667,7 +667,7 @@ Name | Type | Description  | Required | Notes
 > models::PendingRoundInfo refresh_vtxos(refresh_request)
 Refresh specific VTXOs
 
-Registers the specified VTXOs for refresh in the next Ark round, along with every VTXO that is due for a refresh: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as one round participation holds them next to the specified ones. The input VTXOs are locked immediately and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
+Registers the specified VTXOs for refresh in the next Ark round, along with every VTXO that is due for a refresh: close to its expiry, too deep for the server to accept as an out-of-round input, or uneconomical to exit, as far as one round participation holds them next to the specified ones. The input VTXOs are only locked once a round attempt starts and will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. The background daemon automatically participates in the round and progresses it to completion. Use the `rounds` endpoint to track progress.
 
 ### Parameters
 

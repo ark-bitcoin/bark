@@ -890,9 +890,10 @@ pub async fn parse_destination(
 		with every VTXO that is due for a refresh: close to its expiry, too deep for the \
 		server to accept as an out-of-round input, or uneconomical to exit, as far as one \
 		round participation holds them next to the specified ones. The input VTXOs \
-		are locked immediately and will be forfeited once the round completes, yielding new \
-		VTXOs with a fresh expiry. The background daemon automatically participates in the \
-		round and progresses it to completion. Use the `rounds` endpoint to track progress.",
+		are only locked once a round attempt starts and will be forfeited once the round \
+		completes, yielding new VTXOs with a fresh expiry. The background daemon \
+		automatically participates in the round and progresses it to completion. Use the \
+		`rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -993,11 +994,10 @@ pub async fn refresh_delegated(
 	description = "Registers the spendable VTXOs for refresh in the next Ark round, as \
 		many as one round participation holds, soonest expiry first: the server limits its \
 		number of inputs and the amount of its output, and the rest stays scheduled for a \
-		delegated refresh. The \
-		input VTXOs are locked immediately and will be forfeited once the round completes, \
-		yielding new VTXOs with a fresh expiry. The background daemon automatically \
-		participates in the round and progresses it to completion. Use the `rounds` \
-		endpoint to track progress.",
+		delegated refresh. The input VTXOs are only locked once a round attempt starts and \
+		will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. \
+		The background daemon automatically participates in the round and progresses it to \
+		completion. Use the `rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
