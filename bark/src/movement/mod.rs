@@ -328,6 +328,6 @@ pub struct MovementTimestamp {
 	pub created_at: jiff::Timestamp,
 	/// When the movement was last updated.
 	pub updated_at: jiff::Timestamp,
-	/// The action responsible for registering the movement.
+	/// When the movement finished. Not set while the movement is still pending.
 	pub completed_at: Option<jiff::Timestamp>,
 }

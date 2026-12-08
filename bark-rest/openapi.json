@@ -7179,7 +7179,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "The action responsible for registering the movement."
+            "description": "When the movement finished. Not set while the movement is still pending."
           },
           "created_at": {
             "type": "string",
@@ -7443,7 +7443,7 @@
           "fixed_additional_vb": {
             "type": "integer",
             "format": "int64",
-            "description": "Fixed number of virtual bytes charged offboard on top of the output size\n\nThe fee for an offboard will be this value, plus the offboard output virtual size,\nmultiplied with the offboard fee rate, plus the `base_fee`, and plus the additional fee\ncalculated with the `ppm_expiry_table`.",
+            "description": "Fixed number of virtual bytes charged offboard on top of the output size\n\nThe fee for an offboard will be this value, plus the offboard output script size,\nmultiplied with the offboard fee rate, plus the `base_fee`, and plus the additional fee\ncalculated with the `ppm_expiry_table`.",
             "minimum": 0
           },
           "ppm_expiry_table": {

@@ -281,7 +281,7 @@ pub struct MovementTimestamp {
 	#[serde(with = "crate::serde_utils::local_time")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
 	pub updated_at: jiff::Timestamp,
-	/// The action responsible for registering the movement.
+	/// When the movement finished. Not set while the movement is still pending.
 	#[serde(default, skip_serializing_if = "Option::is_none", with = "crate::serde_utils::local_time::opt")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
 	pub completed_at: Option<jiff::Timestamp>,

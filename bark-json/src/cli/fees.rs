@@ -118,7 +118,7 @@ pub struct OffboardFees {
 	pub base_fee: Amount,
 	/// Fixed number of virtual bytes charged offboard on top of the output size
 	///
-	/// The fee for an offboard will be this value, plus the offboard output virtual size,
+	/// The fee for an offboard will be this value, plus the offboard output script size,
 	/// multiplied with the offboard fee rate, plus the `base_fee`, and plus the additional fee
 	/// calculated with the `ppm_expiry_table`.
 	pub fixed_additional_vb: u64,
