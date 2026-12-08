@@ -264,12 +264,16 @@ impl ConfigOpts {
 #[derive(Args)]
 pub struct CreateOpts {
 	/// Force re-create the wallet even if it already exists.
-	/// Any funds in the old wallet will be lost
+	/// Any funds in the old wallet will be lost.
+	///
+	/// With this flag, the wallet is also created when the Ark server
+	/// cannot be reached.
 	#[arg(long)]
 	pub force: bool,
 
 	/// Use filestore (JSON file) persistence instead of SQLite.
-	/// This creates a marker file so subsequent commands use the same backend.
+	/// Subsequent commands use the same backend while the `wallet.json`
+	/// file exists in the datadir.
 	///
 	/// Warning: do not use this for a production wallet.
 	#[arg(long)]
@@ -289,7 +293,8 @@ pub struct CreateOpts {
 	pub mutinynet: bool,
 
 	/// Recover a wallet with an existing mnemonic.
-	/// This currently only works for on-chain funds.
+	/// This recovers the on-chain funds, and the VTXOs that the Ark server
+	/// reports for the mnemonic.
 	#[arg(long)]
 	pub mnemonic: Option<bip39::Mnemonic>,
 

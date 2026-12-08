@@ -2113,6 +2113,12 @@ impl Wallet {
 	/// When `scheduled_height` is set, the server won't include the participation in a round
 	/// before the chain tip reaches it. When `None`, it is eligible for the next round (see
 	/// [Wallet::join_next_round_delegated]).
+	///
+	/// The inputs stay spendable until a round attempt starts, so
+	/// [Wallet::pending_round_input_vtxos] does not list them. If the server holds an older
+	/// pending participation with one of the same inputs, this submission replaces it, and
+	/// the round state of the older one fails on its next sync. To see which VTXOs already
+	/// have a pending participation, read the inputs of [Wallet::pending_round_states].
 	pub async fn join_delegated_round(
 		&self,
 		participation: RoundParticipation,
