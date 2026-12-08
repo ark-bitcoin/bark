@@ -1,0 +1,41 @@
+# Code owners, see https://docs.gitlab.com/user/project/codeowners/
+#
+# One approval from an owner of every touched area is needed to merge.
+# The last matching pattern wins, so keep the default at the top.
+#
+# Admins: @ErikDeSmedt @stevenroose @2Fast2BCn
+# Team: the admins, @dunxen, @PeteClubSeven, @acidbunny21 and @luca0x46
+
+# Default: admins
+* @ErikDeSmedt @stevenroose @2Fast2BCn
+
+# Lib: admins
+/lib/ @ErikDeSmedt @stevenroose @2Fast2BCn
+
+# Server: admins and server owners
+/server/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen
+/server-log/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen
+/server-rpc/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen
+/cln-rpc/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen
+/bitcoin-ext/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen
+
+# Wallet: admins and wallet owners
+/bark/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-cli/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-common/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-json/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-nwc/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-rest/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-rest-client/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bark-runtime/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/bip321/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+/ffi/ @ErikDeSmedt @stevenroose @2Fast2BCn @acidbunny21 @PeteClubSeven
+
+# Tests, contrib, changelog and lockfile: anyone on the team
+/contrib/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/testing/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/fuzz/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/wasm-testing/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/CHANGELOG/ @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/CHANGELOG.md @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
+/Cargo.lock @ErikDeSmedt @stevenroose @2Fast2BCn @dunxen @PeteClubSeven @acidbunny21 @luca0x46
