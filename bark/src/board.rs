@@ -243,7 +243,8 @@ impl Wallet {
 		BoardBuilder { wallet: self, amount: None, expiry_height: None }
 	}
 
-	/// Board a [ark::Vtxo] with the given amount.
+	/// Board the given amount into a [ark::Vtxo]. The amount excludes the miner fee
+	/// but includes the server's board fee, so the VTXO can be smaller.
 	///
 	/// Shorthand for `self.board().amount(amount).build()`.
 	pub async fn board_amount(&self, amount: Amount) -> anyhow::Result<PendingBoard> {
