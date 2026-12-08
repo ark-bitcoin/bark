@@ -1522,7 +1522,7 @@ pub mod builder {
 		pub exit_delta: BlockDelta,
 		/// The cosign pubkey used to cosign all nodes in the tree
 		pub cosign_pubkey: PublicKey,
-		/// The unlock hash used to unlock all VTXOs in the tree
+		/// The unlock preimage used to unlock all VTXOs in the tree
 		pub unlock_preimage: UnlockPreimage,
 
 		tree: BuilderTree,
