@@ -1374,16 +1374,14 @@ impl Wallet {
 		let cfg = self.inner.config();
 		Config {
 			server_address: cfg.server_address.clone(),
-			// Credentials are write-only across the FFI: upstream keeps the
-			// password in a Secret so it stays out of Debug, and handing it
-			// back here put it straight into a printable record.
-			#[allow(deprecated)]
-			server_access_token: None,
 			esplora_address: cfg.esplora_address.clone(),
 			bitcoind_address: cfg.bitcoind_address.clone(),
 			bitcoind_cookiefile: cfg.bitcoind_cookiefile.as_ref()
 				.map(|p| p.to_string_lossy().to_string()),
 			bitcoind_user: cfg.bitcoind_user.clone(),
+			// The password is write-only across the FFI: upstream keeps it in a
+			// Secret so it stays out of Debug, and handing it back here put it
+			// straight into a printable record.
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: Some(cfg.vtxo_refresh_expiry_threshold.to_u16()),
 			vtxo_exit_margin: Some(cfg.vtxo_exit_margin.to_u16()),
@@ -2511,7 +2509,6 @@ mod tests {
 	fn minimal_config() -> crate::config::Config {
 		crate::config::Config {
 			server_address: "http://127.0.0.1:3535".to_owned(),
-			server_access_token: None,
 			esplora_address: None,
 			bitcoind_address: None,
 			bitcoind_cookiefile: None,
@@ -2650,15 +2647,13 @@ mod tests {
 	}
 
 	/// bark wraps the password in a Secret so it stays out of logs; the FFI
-	/// Config prints its credential fields as None when they are unset.
+	/// Config prints it as None when it is unset.
 	#[test]
-	fn a_config_without_credentials_prints_none_of_them() {
+	fn a_config_without_a_password_prints_none() {
 		let mut config = minimal_config();
 		config.bitcoind_pass = None;
-		config.server_access_token = None;
 		let rendered = format!("{:?}", config);
 		assert!(rendered.contains("bitcoind_pass: None"), "{rendered}");
-		assert!(rendered.contains("server_access_token: None"), "{rendered}");
 	}
 
 	#[test]
@@ -2672,10 +2667,8 @@ mod tests {
 	fn a_config_prints_its_credentials_redacted() {
 		let mut config = minimal_config();
 		config.bitcoind_pass = Some("hunter2".to_owned());
-		config.server_access_token = Some("s3cret-token".to_owned());
 		let rendered = format!("{:?}", config);
 		assert!(!rendered.contains("hunter2"), "{rendered}");
-		assert!(!rendered.contains("s3cret-token"), "{rendered}");
 		assert!(rendered.contains("bitcoind_pass: Some(\"<redacted>\")"), "{rendered}");
 		assert!(rendered.contains(&format!("server_address: {:?}", config.server_address)), "{rendered}");
 	}

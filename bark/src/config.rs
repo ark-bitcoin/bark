@@ -124,21 +124,24 @@ pub const MIN_VTXO_REFRESH_SCHEDULE_MARGIN: BlockDelta = BlockDelta::new(12);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DaemonConfig {
-	/// How often, in seconds, the daemon syncs the wallet (on-chain funds,
-	/// fee rates, boards, rounds, offboards, and pending arkoor and lightning
-	/// payments), progresses exits, polls the chain tip and retries a lost
-	/// server connection. A new block also triggers a wallet sync.
+	/// How often, in seconds, the daemon syncs the wallet.
 	///
-	/// Default value: 60
+	/// A sync checks on-chain funds, boards, offboards, payments and rounds,
+	/// and updates the feerates. A new block also starts a sync at once, so
+	/// this is the longest wait between two syncs. The daemon also moves
+	/// exits forward and checks the server connection at this interval.
+	///
+	/// Default: 60
 	pub sync_interval_secs: u64,
 
-	/// When set, the daemon skips all automatic wallet syncing — startup
-	/// sync, the fast/slow sync intervals, round event subscription, and
-	/// the mailbox subscription. Only the server connection heartbeat
-	/// keeps running. The operator is responsible for triggering syncs
-	/// via the REST API (e.g. `POST /sync`).
+	/// Stop the daemon from syncing on its own.
 	///
-	/// Default value: false
+	/// When true, the daemon only checks the server connection. It does not
+	/// sync, move exits forward, update scheduled refreshes or listen for
+	/// rounds and mailbox messages. You start each sync through the REST
+	/// API, for example `POST /sync`.
+	///
+	/// Default: false
 	pub manual_sync: bool,
 }
 
@@ -197,11 +200,18 @@ impl config::Source for TopLevelDaemonKeys {
 
 /// Configuration of the Bark wallet.
 ///
-/// - [Config::esplora_address] or [Config::bitcoind_address] must be provided.
-/// - If you use [Config::bitcoind_address], you must also provide:
-///   - [Config::bitcoind_cookiefile] or
-///   - [Config::bitcoind_user] and [Config::bitcoind_pass]
-/// - Other optional fields can be omitted.
+/// Bark needs two connections: one to an Ark server, and one to the bitcoin
+/// chain. For the chain, set one of these:
+///
+/// ```text
+/// Esplora:   esplora_address
+/// bitcoind:  bitcoind_address + (bitcoind_cookiefile
+///                                or bitcoind_user + bitcoind_pass)
+/// ```
+///
+/// All other fields have defaults. Many fields count in blocks. One block is
+/// about 10 minutes, so 6 blocks is about one hour and 144 blocks is about
+/// one day.
 ///
 /// # Example
 /// Configure the wallet using defaults, then override endpoints for public signet:
@@ -218,193 +228,213 @@ impl config::Source for TopLevelDaemonKeys {
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-	/// The address of your ark server.
+	/// The URL of your Ark server, for example `https://ark.second.tech`.
+	///
+	/// Bark adds `https://` if you leave out the scheme.
 	pub server_address: String,
 
-	/// An access token used to access a private server.
-	#[deprecated(
-		since = "0.2.4",
-		note = "access tokens are not enforced by the server; this field will be removed",
-	)]
-	pub server_access_token: Option<String>,
-
-	/// Client identifier sent on every RPC to the Ark server (as the
-	/// `x-user-agent` header) so server-side telemetry can attribute traffic
-	/// per implementation.
+	/// The name and version Bark sends to the Ark server, for example
+	/// `"aqua/1.4.2"`. The server uses it only for statistics.
 	///
-	/// Defaults to `bark/<version>` when unset. Integrators embedding bark
-	/// (FFI bindings, WASM wallets, custom apps) should set their own value,
-	/// e.g. `"aqua/1.4.2"`.
+	/// Set it if you build an app on top of Bark. The format is
+	/// `<name>/<version>`. The name has 1 to 32 characters: lowercase
+	/// letters, digits, `-` or `_`. The server rejects calls with any other
+	/// name.
 	///
-	/// Format: `<name>/<version>`. The name must be 1-32 chars of lowercase
-	/// ASCII alphanumeric, `-`, or `_`. Anything else (uppercase, missing
-	/// slash, invalid chars, too long) gets the RPC rejected by the server
-	/// with `invalid_argument`. Versions longer than 32 chars are truncated.
+	/// Default: `bark/<version>`
 	pub user_agent: Option<String>,
 
-	/// The address of the Esplora HTTP REST server to use.
+	/// The URL of an Esplora server, for example
+	/// `https://mempool.second.tech/api`. Bark reads the chain from it.
 	///
-	/// Either this or the `bitcoind_address` field has to be provided.
+	/// Set this or `bitcoind_address`.
 	pub esplora_address: Option<String>,
 
-	/// The address of the bitcoind RPC server to use.
+	/// The URL of the RPC interface of your own bitcoind node.
 	///
-	/// Either this or the `esplora_address` field has to be provided.
-	/// Either `bitcoind_cookiefile` or `bitcoind_user` and `bitcoind_pass` has to be provided.
-	/// The node must run with `txindex=1`; the wallet refuses to start otherwise.
+	/// Set this or `esplora_address`. The node must run with `txindex=1`.
+	/// To log in, set `bitcoind_cookiefile`, or set `bitcoind_user` and
+	/// `bitcoind_pass`.
 	pub bitcoind_address: Option<String>,
 
-	/// The path to the bitcoind rpc cookie file.
-	///
-	/// Only used with `bitcoind_address`.
+	/// The path to the `.cookie` file of your bitcoind node. Bark logs in
+	/// to the node with it.
 	pub bitcoind_cookiefile: Option<PathBuf>,
 
-	/// The bitcoind RPC username.
-	///
-	/// Only used with `bitcoind_address`.
+	/// The RPC username of your bitcoind node. Use it with `bitcoind_pass`.
 	pub bitcoind_user: Option<String>,
 
-	/// The bitcoind RPC password.
+	/// The RPC password of your bitcoind node. Use it with `bitcoind_user`.
 	///
-	/// Only used with `bitcoind_address`.
-	///
-	/// The [Secret] wrapper keeps the password out of debug logs.
+	/// Bark does not write the password to its logs.
 	pub bitcoind_pass: Option<Secret<String>>,
 
-	/// The ZMQ endpoint of the bitcoind node (e.g. `tcp://127.0.0.1:28332`),
-	/// used to get notified of new blocks.
+	/// The ZMQ address of your bitcoind node, for example
+	/// `tcp://127.0.0.1:28332`.
 	///
-	/// Only used with `bitcoind_address`. When unset, the chain tip is
-	/// polled instead.
+	/// With it, the node tells Bark about each new block at once. Without
+	/// it, Bark asks for new blocks every `daemon.sync_interval_secs`.
 	pub bitcoind_zmq_address: Option<String>,
 
-	/// The number of blocks before expiration to refresh vtxos.
+	/// How many blocks before its expiry a VTXO must be refreshed.
 	///
-	/// A VTXO closer than this to its expiry must be refreshed, by the daemon
-	/// or by maintenance.
+	/// A VTXO expires at a fixed block height. Before that, you must
+	/// refresh it: you forfeit the old VTXO and receive a new one with a
+	/// later expiry. The refresh fields work together on this timeline
+	/// (mainnet defaults):
 	///
-	/// Default value: 216 (36h) for mainnet, 36 for testnets
+	/// ```text
+	/// expiry-216        expiry-144        expiry-120             expiry
+	/// ┬─────────────────┬─────────────────┬──────────────────────┬──▶
+	/// │ Bark refreshes  │ the server runs │ refresh is stale:    │
+	/// │ if it is online │ the refresh for │ exit the VTXO        │
+	/// │                 │ you             │ on-chain             │
+	/// ├──── margin ─────┼──── grace ──────┤
+	/// ├──────────────────── expiry_threshold ────────────────────┤
+	/// ```
+	///
+	/// `margin` is `vtxo_refresh_schedule_margin` and `grace` is
+	/// `vtxo_refresh_schedule_grace`.
+	///
+	/// Default: 216 blocks (36 hours) on mainnet, 36 on other networks
 	pub vtxo_refresh_expiry_threshold: BlockDelta,
 
-	/// The head start an online wallet gets to refresh a VTXO as
-	/// [Config::auto_refresh_strategy] says, before the server runs its
-	/// scheduled delegated refresh. With the self-signed strategy, the wallet
-	/// refreshes it without trusting the server.
+	/// How many blocks Bark gets to refresh a VTXO itself, the way
+	/// `auto_refresh_strategy` says, before the server runs the scheduled
+	/// refresh for you.
 	///
-	/// The must-refresh window opens `vtxo_refresh_expiry_threshold` blocks
-	/// before expiry, and the scheduled refresh runs this many blocks into it.
-	/// Must be at least 12 and below `vtxo_refresh_expiry_threshold`.
+	/// See the timeline on `vtxo_refresh_expiry_threshold`. Must be at least
+	/// 12 and less than `vtxo_refresh_expiry_threshold`.
 	///
-	/// Default value: 72 (12h) for mainnet, 12 for testnets
+	/// Default: 72 blocks (12 hours) on mainnet, 12 on other networks
 	pub vtxo_refresh_schedule_margin: BlockDelta,
 
-	/// The largest expiry gap between two VTXOs in one scheduled delegated
-	/// refresh. A VTXO is refreshed at most this many blocks early.
+	/// How far apart, in blocks, the expiries of VTXOs in one scheduled
+	/// refresh can be.
 	///
-	/// Default value: 144 (24h) for mainnet, 6 for testnets
+	/// Bark refreshes VTXOs with close expiries together. So a VTXO can be
+	/// refreshed up to this many blocks early.
+	///
+	/// Default: 144 blocks (24 hours) on mainnet, 6 on other networks
 	pub vtxo_refresh_participation_delta: BlockDelta,
 
-	/// The number of blocks past its scheduled height in which the server may
-	/// run a scheduled delegated refresh. After that, the wallet reports it as
-	/// stale, and you exit its VTXOs.
+	/// How many blocks late the server can run a scheduled refresh.
 	///
-	/// A stale refresh must leave time to exit:
-	/// `vtxo_refresh_expiry_threshold - vtxo_refresh_schedule_margin` must be
-	/// at least `vtxo_exit_margin + vtxo_refresh_schedule_grace`.
+	/// After this, Bark reports the refresh as stale, and you must exit the
+	/// VTXOs. See the
+	/// timeline on `vtxo_refresh_expiry_threshold`. The exit must still fit
+	/// before expiry: `vtxo_refresh_expiry_threshold -
+	/// vtxo_refresh_schedule_margin` must be at least `vtxo_exit_margin +
+	/// vtxo_refresh_schedule_grace`.
 	///
-	/// Default value: 24 (4h) for mainnet, 12 for testnets
+	/// Default: 24 blocks (4 hours) on mainnet, 12 on other networks
 	pub vtxo_refresh_schedule_grace: BlockDelta,
 
 	/// How the daemon and maintenance refresh the VTXOs that must be
 	/// refreshed: `delegated`, `self-signed` or `disabled`. See
 	/// [AutoRefreshStrategy].
 	///
-	/// Default value: `self-signed`
+	/// Default: `self-signed`
 	pub auto_refresh_strategy: AutoRefreshStrategy,
 
-	/// An upper limit of the number of blocks we expect to need to
-	/// safely exit the vtxos.
+	/// How many blocks Bark needs to exit a VTXO on-chain safely.
 	///
-	/// Default value: 12
+	/// An exit puts your VTXO on-chain without help from the server. Bark
+	/// keeps this many blocks free for an exit when it checks time limits.
+	///
+	/// Default: 12 blocks (2 hours)
 	pub vtxo_exit_margin: BlockDelta,
 
-	/// The default lifetime of a board VTXO, in blocks.
+	/// How long a new board VTXO lasts, in blocks.
 	///
-	/// Capped at the server's [ark::ArkInfo::vtxo_lifetime]. Override it per board
-	/// with [BoardBuilder::expiry](crate::BoardBuilder::expiry).
+	/// The server can set a lower maximum. To change it for one board, use
+	/// [BoardBuilder::expiry](crate::BoardBuilder::expiry).
 	///
-	/// Default value: 432 (3 days) for mainnet, 4320 (30 days) for testnets
+	/// Default: 432 blocks (3 days) on mainnet, 4320 (30 days) on other
+	/// networks
 	pub board_lifetime: BlockDelta,
 
-	/// The number of blocks to claim a HTLC-recv VTXO.
+	/// How many blocks Bark keeps free to claim a Lightning payment on-chain.
 	///
-	/// Default value: 18
+	/// When you receive a Lightning payment, Bark first holds it in an HTLC
+	/// VTXO. If the server does not help, Bark exits that VTXO and claims it
+	/// on-chain. A higher value is safer, but the invoice asks payers for a
+	/// longer timeout.
+	///
+	/// Default: 18 blocks (3 hours)
 	pub htlc_recv_claim_delta: BlockDelta,
 
-	/// Maximum number of retry attempts when claiming a Lightning receive
-	/// against the server fails. After this budget is exhausted, the HTLC-recv
-	/// VTXOs will be exited on-chain.
+	/// How many times Bark tries again to claim a Lightning payment from
+	/// the server.
 	///
-	/// Default value: 5
+	/// After the last failure, Bark exits the HTLC VTXO on-chain. See
+	/// `htlc_recv_claim_delta`.
+	///
+	/// Default: 5
 	pub lightning_receive_claim_retries: u8,
 
-	/// Optional SOCKS5 proxy URL for network traffic.
+	/// A SOCKS5 proxy, for example Tor at `socks5h://127.0.0.1:9050`.
 	///
-	/// The proxy is automatically bypassed for localhost addresses
-	/// (127.0.0.1, localhost, ::1), so a local bitcoind works without
-	/// extra configuration.
-	///
-	/// Use `socks5h://` to resolve DNS through the proxy which is required for .onion addresses
-	/// and to prevent DNS leaks. We don't allow `socks5://` to be used to preserve privacy.
-	///
-	/// Example: `socks5h://127.0.0.1:9050` for a local Tor daemon.
+	/// Bark sends all its network traffic through it, except traffic to
+	/// localhost. The URL must start with `socks5h://`, so the proxy also
+	/// resolves domain names. This keeps your DNS lookups private and lets
+	/// you use `.onion` addresses.
 	#[cfg(feature = "socks5-proxy")]
 	pub socks5_proxy: Option<String>,
 
-	/// A fallback fee rate to use in sat/kWu when we fail to retrieve a fee rate from the
-	/// configured bitcoind/esplora connection.
+	/// The feerate Bark uses when the chain source cannot give one.
 	///
-	/// Example for 1 sat/vB: --fallback-fee-rate 250
+	/// The unit is sat/kWu: 250 is 1 sat/vB.
+	///
+	/// Default: 500 (2 sat/vB) on mainnet, 250 (1 sat/vB) on other networks
 	pub fallback_fee_rate: Option<FeeRate>,
 
-	/// The number of confirmations required before considering a round tx
-	/// fully confirmed
+	/// How many confirmations a round transaction needs before Bark
+	/// completes the round.
 	///
-	/// Default value: 1
+	/// Bark forfeits your old VTXOs only after this. With 0, a round
+	/// transaction in the mempool is enough.
+	///
+	/// Default: 1
 	pub round_tx_required_confirmations: BlockDelta,
 
-	/// The number of confirmations required before considering an offboard tx
-	/// confirmed. If set to 0, offboard movements are marked as successful
-	/// immediately without waiting for confirmation.
+	/// How many confirmations an offboard transaction needs before Bark
+	/// shows the offboard as done.
 	///
-	/// Default value: 2 for mainnet, 0 for other networks
+	/// With 0, the offboard is done when Bark broadcasts the transaction.
+	///
+	/// Default: 2 on mainnet, 0 on other networks
 	pub offboard_required_confirmations: BlockDelta,
 
-	/// How long, in seconds, a broadcast offboard tx may be missing from
-	/// both chain and mempool before the wallet reports the offboard as
-	/// lost. Within the grace period the wallet re-broadcasts the tx
-	/// instead: the chain backend might just be slow or out of sync.
+	/// How many seconds an offboard transaction can be missing from both
+	/// the chain and the mempool before Bark reports the offboard as lost.
 	///
-	/// Default value: 3600 (one hour)
+	/// Until then, Bark broadcasts the transaction again. The chain source
+	/// can be slow or out of date.
+	///
+	/// Default: 3600 (one hour)
 	pub offboard_lost_tx_grace_period_secs: u64,
 
-	/// The number of pieces to split arkoor, lightning-send and on-chain send change into,
-	/// between 1 (no splitting) and 3 (the server's default arkoor fanout
-	/// limit of 4, minus the payment output).
+	/// Into how many VTXOs Bark splits your change after a payment.
 	///
-	/// Default value: 2
+	/// This applies to arkoor, Lightning and on-chain payments, when the
+	/// change is more than the payment. Without a split, later payments
+	/// make one long chain of VTXOs, which costs more to exit.
+	/// Must be 1 (no split), 2 or 3.
+	///
+	/// Default: 2
 	pub change_vtxo_split_factor: u8,
 
-	/// How many consecutive unused seed-derived VTXO key indices a scan crosses
-	/// before concluding a VTXO isn't ours.
+	/// How many unused keys in a row Bark checks before it stops a search
+	/// for your VTXOs.
 	///
-	/// Used by [Wallet::recover_vtxos](crate::Wallet::recover_vtxos) and
-	/// [Wallet::import_vtxos](crate::Wallet::import_vtxos). Every match extends
-	/// the window, so this bounds the run of unused indices, not the total keys
-	/// derived. Raise it for a wallet that handed out many addresses without
-	/// receiving into them. Capped at [MAX_VTXO_KEY_GAP_LIMIT].
+	/// Bark searches its keys one by one when it recovers or imports VTXOs
+	/// ([Wallet::recover_vtxos](crate::Wallet::recover_vtxos),
+	/// [Wallet::import_vtxos](crate::Wallet::import_vtxos)). Each key it
+	/// finds resets the count. Raise this if you made many addresses that
+	/// never received a payment. The maximum is [MAX_VTXO_KEY_GAP_LIMIT].
 	///
-	/// Default value: 250
+	/// Default: 250
 	pub vtxo_key_gap_limit: u32,
 
 	/// The daemon settings, the `[daemon]` table of the config file.
@@ -417,10 +447,8 @@ impl Config {
 	///
 	/// The [Default::default] provides a sane default for mainnet
 	pub fn network_default(network: Network) -> Self {
-		#[allow(deprecated)]
 		let mut ret = Self {
 			server_address: "http://127.0.0.1:3535".to_owned(),
-			server_access_token: None,
 			user_agent: None,
 			esplora_address: None,
 			bitcoind_address: None,
@@ -597,6 +625,18 @@ mod test {
 			"a missing gap limit should fall back to the default");
 
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// `bark create --access-token` wrote `server_access_token` into config files
+	/// until the field was removed, so those files must still load.
+	#[test]
+	fn config_file_with_a_removed_access_token_loads() {
+		let config = Config::load_str(Network::Regtest, "\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			server_access_token = \"old-token\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+		").expect("a config with the removed access token should load");
+		assert_eq!(config.server_address, "http://127.0.0.1:3535");
 	}
 
 	/// An out-of-range gap limit is refused when the config loads, rather than

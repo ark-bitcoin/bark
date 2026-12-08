@@ -473,10 +473,8 @@ fn create_opts_to_request(opts: CreateOpts) -> anyhow::Result<models::CreateWall
 		(Some(_), Some(_)) => bail!("provide either --esplora or --bitcoind, not both"),
 	};
 
-	#[allow(deprecated)]
 	Ok(models::CreateWalletRequest {
 		ark_server: opts.ark,
-		ark_server_access_token: None,
 		chain_source,
 		mnemonic: opts.mnemonic.map(|m| m.to_string()),
 		network,

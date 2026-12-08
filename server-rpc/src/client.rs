@@ -54,12 +54,6 @@ compile_error!("features `tonic-native` and `tonic-web` are mutually exclusive")
 compile_error!("the `socks5-proxy` feature is only usable in conjunction with `tonic-native`");
 
 
-/// The HTTP header used for private server access tokens
-#[deprecated(
-	since = "0.2.4",
-	note = "access tokens are not enforced by the server; this header will be removed",
-)]
-pub const ACCESS_TOKEN_HEADER: &str = "ark-access-token";
 /// The HTTP header used to identify the client implementation.
 ///
 /// We use `x-user-agent` rather than `user-agent` because browsers control the
@@ -280,12 +274,6 @@ pub enum CreateEndpointError {
 pub enum ConnectError {
 	#[error("missing info '{0}' to connect")]
 	MissingInfo(&'static str),
-	#[deprecated(
-		since = "0.2.4",
-		note = "access tokens are not enforced by the server; this variant will be removed",
-	)]
-	#[error("invalid access token: {0}")]
-	InvalidAccessToken(#[source] InvalidMetadataValue),
 	#[error("invalid user agent: {0}")]
 	InvalidUserAgent(#[source] InvalidMetadataValue),
 	#[error(transparent)]
@@ -334,13 +322,11 @@ impl tonic::service::Interceptor for ProtocolVersionInterceptor {
 ///
 /// - pver: the negotiated protocol version
 /// - if no timeout is set yet, it sets [DEFAULT_REQUEST_TIMEOUT]
-/// - access_token: the access token to use for private servers
 /// - user_agent: client identifier sent on every RPC so the server can
 ///   attribute traffic per implementation (see [USER_AGENT_HEADER]).
 #[derive(Clone)]
 pub struct ArkServiceInterceptor {
 	pver: Option<u64>,
-	access_token: Option<AsciiMetadataValue>,
 	user_agent: AsciiMetadataValue,
 }
 
@@ -349,10 +335,6 @@ impl tonic::service::Interceptor for ArkServiceInterceptor {
 		req.set_default_timeout(DEFAULT_REQUEST_TIMEOUT);
 		if let Some(pver) = self.pver {
 			req.set_pver(pver);
-		}
-		if let Some(ref access_token) = self.access_token {
-			#[allow(deprecated)]
-			req.metadata_mut().insert(ACCESS_TOKEN_HEADER, access_token.clone());
 		}
 		req.metadata_mut().insert(USER_AGENT_HEADER, self.user_agent.clone());
 		Ok(req)
@@ -396,7 +378,6 @@ pub struct ServerConnectionBuilder {
 	network: Option<Network>,
 	#[cfg(feature = "socks5-proxy")]
 	proxy: Option<String>,
-	access_token: Option<String>,
 	user_agent: Option<String>,
 }
 
@@ -414,15 +395,6 @@ impl ServerConnectionBuilder {
 	#[cfg(feature = "socks5-proxy")]
 	pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
 		self.proxy = Some(proxy.into());
-		self
-	}
-
-	#[deprecated(
-		since = "0.2.4",
-		note = "access tokens are not enforced by the server; this method will be removed",
-	)]
-	pub fn access_token(mut self, access_token: impl Into<String>) -> Self {
-		self.access_token = Some(access_token.into());
 		self
 	}
 
@@ -507,11 +479,6 @@ impl ServerConnection {
 
 		let mut interceptor = ArkServiceInterceptor {
 			pver: None,
-			#[allow(deprecated)]
-			access_token: builder.access_token
-				.map(AsciiMetadataValue::try_from)
-				.transpose()
-				.map_err(ConnectError::InvalidAccessToken)?,
 			user_agent,
 		};
 
