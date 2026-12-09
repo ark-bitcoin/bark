@@ -1,6 +1,0 @@
-- Fix a bug found by [Dinesh D](https://gitlab.com/6D-pixel)
-  A refresh at the height `Wallet::get_next_required_refresh_blockheight`
-  returns found nothing to refresh, because the wallet only selected a VTXO
-  one block later. A VTXO now must be refreshed once
-  `vtxo_refresh_expiry_threshold` blocks or fewer are left before its expiry.
-  [#2941](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2941)
