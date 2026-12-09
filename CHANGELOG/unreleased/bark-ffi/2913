@@ -1,7 +1,0 @@
-- bark-ffi now lives in the bark repository and releases with bark
-  Binding crates depend on it by `bark-*` tag from this repository instead
-  of the separate bark-ffi repository, so a bark change that breaks the
-  bindings fails bark's CI.
-  [#2913](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2913)
-  - **BREAKING:** No binding layer is enabled by default: enable `uniffi` or `wasm-web`
-  - **BREAKING:** The crate version follows bark (0.9.0), so the default user agent becomes `bark-<lang>/0.9.0`

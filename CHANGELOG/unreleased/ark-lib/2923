@@ -1,4 +1,0 @@
-- Remove `EXIT_TX_WEIGHT`
-  Nothing used it.
-  [#2923](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2923)
-  - **BREAKING:** `ark::vtxo::EXIT_TX_WEIGHT` is gone

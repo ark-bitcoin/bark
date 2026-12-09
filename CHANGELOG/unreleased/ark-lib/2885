@@ -1,5 +1,0 @@
-- Advertise the round participation limits in `ArkInfo`
-  The new `max_round_participation_inputs` and `max_round_amount` let a
-  client stay within what the server accepts. Both are `None` when unset.
-  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
-  - **BREAKING:** An `ArkInfo` struct literal needs the two new fields.

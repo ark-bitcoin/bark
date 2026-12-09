@@ -1,6 +1,0 @@
-- Add the new board protocol to `ark::board`
-  A board uses an ephemeral server co-sign key that signs one exit
-  transaction.
-  [#2850](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2850)
-  - **BREAKING:** The legacy board builder moves to `ark::board::legacy`.
-  - **BREAKING:** `ArkInfo` has the new field `max_board_amount`.

@@ -1,6 +1,0 @@
-- `bark create --force` validates the options before it deletes an existing wallet
-  Before, a `bark create --force` that could not succeed still removed the
-  old wallet, for example when config flags were combined with an existing
-  config file. The command now refuses invalid options first, so the old
-  wallet stays intact.
-  [#2927](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2927)
