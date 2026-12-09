@@ -534,8 +534,8 @@ use crate::refresh::{MaintenanceRefresh, RefreshManager};
 use crate::round::{RoundFlowKind, RoundParticipation, RoundSecretNonces, RoundStatus};
 use crate::subsystem::RoundMovement;
 use crate::utils::rejected_vtxos_from_error;
-use crate::vtxo::{FilterVtxos, VtxoFilter, VtxoStateKind, VtxoValidationError};
-use crate::vtxo::selection::{InputSelection, SelectedFeeInfos};
+use crate::vtxo::{FilterVtxos, VtxoStateKind, VtxoValidationError};
+use crate::vtxo::selection::{must_refresh_height, InputSelection, SelectedFeeInfos};
 
 #[cfg(all(feature = "wasm-web", feature = "socks5-proxy"))]
 compile_error!("features `wasm-web` does not support feature `socks5-proxy");
@@ -1993,8 +1993,10 @@ impl Wallet {
 		&self,
 		threshold: BlockDelta,
 	) -> anyhow::Result<Vec<WalletVtxo>> {
-		let expiry = self.inner.chain.tip().await? + threshold;
-		let filter = VtxoFilter::new(&self).expires_before(expiry);
+		let tip = self.inner.chain.tip().await?;
+		let filter = |v: &WalletVtxo| -> anyhow::Result<bool> {
+			Ok(tip >= must_refresh_height(v.expiry_height(), threshold))
+		};
 		Ok(self.spendable_vtxos_with(&filter).await?)
 	}
 
@@ -2698,14 +2700,15 @@ impl Wallet {
 		Ok(self.spendable_vtxos().await?.iter().map(|v| v.expiry_height()).min())
 	}
 
-	/// Returns the next block height at which we have a VTXO that we
-	/// want to refresh
+	/// Returns the first block height at which a VTXO must be refreshed
+	/// because it is within [Config::vtxo_refresh_expiry_threshold] blocks
+	/// of its expiry
 	pub async fn get_next_required_refresh_blockheight(
 		&self,
 	) -> anyhow::Result<Option<BlockHeight>> {
 		let first_expiry = self.get_first_expiring_vtxo_blockheight().await?;
 		Ok(first_expiry.map(|h| {
-			h.saturating_sub(self.inner.config.vtxo_refresh_expiry_threshold)
+			must_refresh_height(h, self.inner.config.vtxo_refresh_expiry_threshold)
 		}))
 	}
 

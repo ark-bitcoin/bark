@@ -80,6 +80,12 @@ use crate::vtxo::state::{VtxoStateKind, WalletVtxo};
 
 const SOFT_REFRESH_EXPIRY_THRESHOLD: BlockDelta = BlockDelta::new(28);
 
+/// The first height at which a VTXO expiring at `expiry` is within `threshold`
+/// blocks of its expiry, and so must be refreshed.
+pub(crate) fn must_refresh_height(expiry: BlockHeight, threshold: BlockDelta) -> BlockHeight {
+	expiry.saturating_sub(threshold)
+}
+
 /// Trait needed to be implemented to filter wallet VTXOs.
 ///
 /// See [`Wallet::vtxos_with`]. For easy filtering, see [VtxoFilter].
@@ -402,7 +408,7 @@ impl<'a> RefreshStrategy<'a> {
 
 		// Check if the VTXO's expiry height is within the refresh threshold.
 		let threshold = self.wallet.config().vtxo_refresh_expiry_threshold;
-		if self.tip > vtxo.expiry_height().saturating_sub(threshold) {
+		if self.tip >= must_refresh_height(vtxo.expiry_height(), threshold) {
 			debug!("VTXO {} is about to expire soon, must be refreshed", vtxo.id());
 			return Ok(true);
 		}
@@ -432,7 +438,7 @@ impl<'a> RefreshStrategy<'a> {
 		// Check if the VTXO's expiry height is within the refresh threshold.
 		let soft_threshold = self.wallet.config().vtxo_refresh_expiry_threshold
 			+ SOFT_REFRESH_EXPIRY_THRESHOLD;
-		if self.tip > vtxo.expiry_height().saturating_sub(soft_threshold) {
+		if self.tip >= must_refresh_height(vtxo.expiry_height(), soft_threshold) {
 			warn!("VTXO {} is about to expire, should be refreshed on next opportunity",
 				vtxo.id(),
 			);
@@ -481,5 +487,22 @@ impl FilterVtxos for RefreshStrategy<'_> {
 impl FilterVtxos for VtxoStateKind {
 	async fn matches(&self, vtxo: &WalletVtxo) -> anyhow::Result<bool> {
 	    Ok(vtxo.state.kind() == *self)
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn must_refresh_starts_when_threshold_blocks_are_left() {
+		let expiry = BlockHeight::new(1000);
+		assert_eq!(must_refresh_height(expiry, BlockDelta::new(24)), BlockHeight::new(976));
+	}
+
+	#[test]
+	fn must_refresh_height_does_not_underflow_below_the_threshold() {
+		let expiry = BlockHeight::new(10);
+		assert_eq!(must_refresh_height(expiry, BlockDelta::new(24)), BlockHeight::new(0));
 	}
 }
