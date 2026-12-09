@@ -188,6 +188,12 @@ Below is a more detailed summary for each version.
     - **BREAKING:** `Config::daemon_sync_interval_secs` is now
       `Config::daemon.sync_interval_secs` and `Config::daemon_manual_sync` is now
       `Config::daemon.manual_sync`.
+  - Fix a bug found by [Dinesh D](https://gitlab.com/6D-pixel)
+    A refresh at the height `Wallet::get_next_required_refresh_blockheight`
+    returns found nothing to refresh, because the wallet only selected a VTXO
+    one block later. A VTXO now must be refreshed once
+    `vtxo_refresh_expiry_threshold` blocks or fewer are left before its expiry.
+    [#2941](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2941)
 
 - `bark-cli`
   - `bark-legacy maintain` follows the `auto_refresh_strategy` setting
