@@ -507,7 +507,7 @@ bark-int-action-reentrancy:
 # to the current binary (migrations run on startup) and asserts the
 # payments keep succeeding.
 # REMINDER: update `tar-and-print-test-data` job when adding/removing compat jobs
-server-migrations-0.9.0:
+server-migrations-0.9.1:
   interruptible: true
   allow_failure: false
   stage: test
@@ -521,14 +521,14 @@ server-migrations-0.9.0:
     - build
     - build-integration-test-archive
   variables:
-    TEST_DIRECTORY: ./test/server-migrations-0.9.0
+    TEST_DIRECTORY: ./test/server-migrations-0.9.1
     NEXTEST_TEST_THREADS: "4"
     BARK_COMMAND_TIMEOUT_MILLIS: "120000"
     TX_PROPAGATION_TIMEOUT_MILLIS: "30000"
-    OLD_CAPTAIND_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.9.0/downloads/captaind-0.9.0-linux-x86_64
-    OLD_CAPTAIND_RELEASE_SHA256: 5cacdcd394312225fdc8668b9661729d39cbaf996672178ebc2dc85e1f434af3
+    OLD_CAPTAIND_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.9.1/downloads/captaind-0.9.1-linux-x86_64
+    OLD_CAPTAIND_RELEASE_SHA256: 96caa3a522bd8d3dc9edba66ebf8255efdf08f4f6a2a942860b3d290c83b1490
   cache:
-    key: captaind-0.9.0
+    key: captaind-0.9.1
     paths:
       - .captaind-release-cache/
   script:
@@ -881,7 +881,7 @@ compat-bark-0.9.0:
   tags:
     - integration
     - datastore
-  extends: .test-rules-no-tags
+  extends: .test-rules-not-merge-train
   needs:
     - prechecks
     - check-commits
@@ -926,10 +926,7 @@ compat-bark-0.9.0:
       --cache-dir "${CI_PROJECT_DIR}/.bark-release-cache")
     - bash ./contrib/ci-run-test.sh test-integration-compat-prebuilt
 
-# Runs BOTH binaries, unlike the compat jobs: the release starts an action and
-# this build finishes it. Pinned to the newest release, the pair a new migration
-# has to survive.
-upgrade-bark-0.9.0:
+compat-bark-0.9.1:
   interruptible: true
   allow_failure: false
   stage: test
@@ -943,14 +940,69 @@ upgrade-bark-0.9.0:
     - build
     - build-integration-test-archive
   variables:
-    TEST_DIRECTORY: ./test/upgrade-bark-0.9.0
+    TEST_DIRECTORY: ./test/bark-0.9.1
+    NEXTEST_TEST_THREADS: "4"
+    BARK_COMMAND_TIMEOUT_MILLIS: "120000"
+    TX_PROPAGATION_TIMEOUT: "30000"
+    BARK_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1/downloads/bark-0.9.1-linux-x86_64
+    BARK_RELEASE_SHA256: 3303a7afc4d1b30ad2b8a767879b4185b1ba156ed3ada0eab0160e5b82ad8d08
+    BARKD_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1/downloads/barkd-0.9.1-linux-x86_64
+    BARKD_RELEASE_SHA256: e3430865c1407214e9ec502631a5afbf0822a93b4df1b63ebb1c79026f767726
+    BARK_CLIENT_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1/downloads/bark-cli-0.9.1-linux-x86_64
+    BARK_CLIENT_RELEASE_SHA256: 58e98bd255ba19d80e20bfbb997948b7e8f632b33d4bec0ac55298011ea3595a
+  cache:
+    key: bark-0.9.1
+    paths:
+      - .bark-release-cache/
+  script:
+    - git log --oneline -1
+    - export RUN_DATETIME=$(cat RUN_DATETIME)
+    - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
+    - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
+    - >-
+      export BARK_EXEC=$(bash contrib/ci-env/ci.sh python3 contrib/fetch-bark-release.py
+      --url "$BARK_RELEASE_URL"
+      --sha256 "$BARK_RELEASE_SHA256"
+      --cache-dir "${CI_PROJECT_DIR}/.bark-release-cache")
+    - >-
+      export BARKD_EXEC=$(bash contrib/ci-env/ci.sh python3 contrib/fetch-bark-release.py
+      --url "$BARKD_RELEASE_URL"
+      --sha256 "$BARKD_RELEASE_SHA256"
+      --name barkd
+      --cache-dir "${CI_PROJECT_DIR}/.bark-release-cache")
+    - >-
+      export BARK_CLIENT_EXEC=$(bash contrib/ci-env/ci.sh python3 contrib/fetch-bark-release.py
+      --url "$BARK_CLIENT_RELEASE_URL"
+      --sha256 "$BARK_CLIENT_RELEASE_SHA256"
+      --name bark-cli
+      --cache-dir "${CI_PROJECT_DIR}/.bark-release-cache")
+    - bash ./contrib/ci-run-test.sh test-integration-compat-prebuilt
+
+# Runs BOTH binaries, unlike the compat jobs: the release starts an action and
+# this build finishes it. Pinned to the newest release, the pair a new migration
+# has to survive.
+upgrade-bark-0.9.1:
+  interruptible: true
+  allow_failure: false
+  stage: test
+  tags:
+    - integration
+    - datastore
+  extends: .test-rules-no-tags
+  needs:
+    - prechecks
+    - check-commits
+    - build
+    - build-integration-test-archive
+  variables:
+    TEST_DIRECTORY: ./test/upgrade-bark-0.9.1
     NEXTEST_TEST_THREADS: "4"
     BARK_COMMAND_TIMEOUT_MILLIS: "120000"
     TX_PROPAGATION_TIMEOUT_MILLIS: "30000"
-    BARK_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.0/downloads/bark-0.9.0-linux-x86_64
-    BARK_RELEASE_SHA256: e4d912c8598865763cf71abb41730cb299a370984e671ec6d933e3d55cfe61ca
+    BARK_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1/downloads/bark-0.9.1-linux-x86_64
+    BARK_RELEASE_SHA256: 3303a7afc4d1b30ad2b8a767879b4185b1ba156ed3ada0eab0160e5b82ad8d08
   cache:
-    key: bark-0.9.0
+    key: bark-0.9.1
     paths:
       - .bark-release-cache/
   script:
@@ -970,7 +1022,7 @@ upgrade-bark-0.9.0:
 # The same upgrades on filestore. Gated on the persistence code like
 # `bark-filestore`, since the sqlite job above covers the common path. Left on
 # the default chain source so a failure here reads as a persistence problem.
-upgrade-bark-0.9.0-filestore:
+upgrade-bark-0.9.1-filestore:
   interruptible: true
   allow_failure: false
   stage: test
@@ -990,14 +1042,14 @@ upgrade-bark-0.9.0-filestore:
     - build-integration-test-archive
   variables:
     USE_FILESTORE: "1"
-    TEST_DIRECTORY: ./test/upgrade-bark-0.9.0-filestore
+    TEST_DIRECTORY: ./test/upgrade-bark-0.9.1-filestore
     NEXTEST_TEST_THREADS: "4"
     BARK_COMMAND_TIMEOUT_MILLIS: "120000"
     TX_PROPAGATION_TIMEOUT_MILLIS: "30000"
-    BARK_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.0/downloads/bark-0.9.0-linux-x86_64
-    BARK_RELEASE_SHA256: e4d912c8598865763cf71abb41730cb299a370984e671ec6d933e3d55cfe61ca
+    BARK_RELEASE_URL: https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1/downloads/bark-0.9.1-linux-x86_64
+    BARK_RELEASE_SHA256: 3303a7afc4d1b30ad2b8a767879b4185b1ba156ed3ada0eab0160e5b82ad8d08
   cache:
-    key: bark-0.9.0
+    key: bark-0.9.1
     paths:
       - .bark-release-cache/
   script:
@@ -1051,11 +1103,13 @@ tar-and-print-test-data:
       optional: true
     - job: compat-bark-0.9.0
       optional: true
-    - job: upgrade-bark-0.9.0
+    - job: compat-bark-0.9.1
       optional: true
-    - job: server-migrations-0.9.0
+    - job: upgrade-bark-0.9.1
       optional: true
-    - job: upgrade-bark-0.9.0-filestore
+    - job: server-migrations-0.9.1
+      optional: true
+    - job: upgrade-bark-0.9.1-filestore
       optional: true
   script:
     - |

@@ -9,7 +9,7 @@
 //!
 //! Run with e.g.:
 //! ```text
-//! OLD_CAPTAIND_EXEC=/path/to/captaind-0.7.0 just int-server-migrations
+//! OLD_CAPTAIND_EXEC=/path/to/captaind-0.9.1 just int-server-migrations
 //! ```
 
 mod lightning;
