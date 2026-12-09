@@ -6,6 +6,319 @@ https://docs.second.tech/changelog/changelog/
 
 Below is a more detailed summary for each version.
 
+# v0.9.1
+
+- `ark-lib`
+  - Swap chrono for jiff
+    chrono lost its last maintainer
+    ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)),
+    and jiff is the nicer API anyway.
+    [#2836](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2836)
+    - **BREAKING:** the MSRV is now 1.85, up from 1.74, because jiff requires it
+    - **BREAKING:** `MailboxAuthorization` and `XpubRecoveryAuthorization` take
+      and return a `jiff::Timestamp` expiry instead of `chrono::DateTime<Local>`
+    - Authorizations with an expiry past the year 9999 still decode and never
+      expire
+  - Add the new board protocol to `ark::board`
+    A board uses an ephemeral server co-sign key that signs one exit
+    transaction.
+    [#2850](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2850)
+    - **BREAKING:** The legacy board builder moves to `ark::board::legacy`.
+    - **BREAKING:** `ArkInfo` has the new field `max_board_amount`.
+  - Add a script arkoor genesis transition
+    An arkoor transaction can now spend a VTXO through a tapscript leaf that
+    the client cosigners and the Ark server cosign. Validation does not need
+    the VTXO policy of the spent output, so wallets can validate spends of
+    policies that they do not know.
+    [#2883](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2883)
+    - **BREAKING:** `TransitionKind` has a new `ScriptArkoor` variant.
+  - Make the user pubkey of a VTXO optional
+    This prepares for VTXO policies that have no single user key, like an
+    HTLC between two users.
+    [#2883](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2883)
+    - **BREAKING:** `Vtxo::user_pubkey` and `VtxoPolicy::user_pubkey` now
+      return `Option<PublicKey>`.
+    - **BREAKING:** The attestation `verify` methods now return
+      `AttestationVerifyError` instead of `secp256k1::Error`.
+    - **BREAKING:** `VtxoTreeSpec::new` now returns
+      `Result<VtxoTreeSpec, NoUserPubkeyError>`. It fails if a leaf policy
+      has no user pubkey.
+  - Advertise the round participation limits in `ArkInfo`
+    The new `max_round_participation_inputs` and `max_round_amount` let a
+    client stay within what the server accepts. Both are `None` when unset.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+    - **BREAKING:** An `ArkInfo` struct literal needs the two new fields.
+  - Remove `EXIT_TX_WEIGHT`
+    Nothing used it.
+    [#2923](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2923)
+    - **BREAKING:** `ark::vtxo::EXIT_TX_WEIGHT` is gone
+
+- `bark`
+  - The daemon resubscribes to the mailbox within seconds after the stream breaks
+    Apps can call `Wallet::wake_daemon` when they return from the
+    background to replace a server connection that died while they were
+    suspended. This fixes Lightning receives that took minutes to arrive.
+    [#2774](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2774)
+    - Add `Wallet::wake_daemon` and `Wallet::reconnect_server`
+  - Fix a vulnerability reported by [MrHodl](https://github.com/MrHodlX)
+    Bark kept the new VTXOs of a delegated round only in memory, and failed the
+    round when the Ark server reported it as not found. A server could take the
+    forfeits, withhold the unlock preimage and make bark forget the new VTXOs.
+    Bark now stores the new VTXOs before it sends the forfeits, and does not fail
+    a round that can have sent them.
+    [#2811](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2811)
+    - **BREAKING:** `RoundState::sync` is now private. Use `StoredRoundState::sync`.
+  - Fix outdated `Wallet` sync and maintenance docs
+    The docs of `sync_exits`, `maintenance_delegated`, `sync_mailbox`,
+    `sync_pending_rounds`, the `sync_pending_*` action syncs, and the `Wallet`
+    overview now match what the functions do. This helps you pick the right
+    function and know its side effects.
+    [#2820](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2820)
+  - Fix a vulnerability reported by [MrHodl](https://github.com/MrHodlX)
+    Bark didn't check a lightning receive for repeated HTLC VTXOs. On the
+    filestore and IndexedDB back-ends, a server could list one VTXO twice and
+    get the preimage while paying only part of the invoice amount. Bark now
+    aborts the receive on a repeated VTXO.
+    [#2821](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2821)
+  - Swap chrono for jiff
+    chrono lost its last maintainer
+    ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)),
+    so bark, bark-json and bark-nwc use jiff now.
+    [#2836](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2836)
+    - **BREAKING:** timestamps in the public API are `jiff::Timestamp`, e.g.
+      `Wallet::mailbox_authorization`, `BarkPersister`, `MovementTimestamp`,
+      `PaidInvoice` and `bark_nwc::Connection`
+    - Existing sqlite wallets keep their timestamps, no migration needed
+    - CLI and REST JSON look the same, still with your local offset
+  - Board through the new board protocol
+    A board VTXO becomes spendable once the server trusts its funding
+    transaction. Boards started with an older bark finish through the legacy
+    protocol. Call `board_psbt` within 10 minutes of `funding_address`, and
+    broadcast the funding transaction only after `board_psbt` returns.
+    [#2850](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2850)
+    - **BREAKING:** `BoardFundingAddress` is renamed to `BoardFundingSession`.
+    - **BREAKING:** `BarkPersister` has the new methods `store_board` and
+      `get_board`.
+    - **BREAKING:** `WalletActionCheckpoint::Board` holds the new board action.
+      Boards from an older bark are `WalletActionCheckpoint::BoardLegacy`.
+  - Fix Lightning receives failing when the chain tip advances after the server
+    commits to the receive grant
+    Bark now reserves two additional CLTV blocks between grant commitment and
+    preimage disclosure, so a safe receive can still be claimed after a short
+    chain-tip advance.
+    [#2877](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2877)
+  - Requests from the wasm wallet time out after 10 minutes without a response
+    [#2880](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2880)
+    - **BREAKING:** Remove `Wallet::refresh_server`, use `Wallet::reconnect_server`
+  - Make `user_pubkey` optional in `VtxoInfo` and `VtxoRequestInfo`
+    VTXOs without a single user key leave the field out.
+    [#2883](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2883)
+    - **BREAKING:** `user_pubkey` is no longer a required field in the REST API.
+  - Schedule a delegated refresh for every spendable VTXO
+    A wallet offline past a VTXO's expiry lost its bitcoin. The wallet now
+    schedules a delegated refresh for each VTXO as soon as it holds it,
+    `vtxo_refresh_schedule_margin` blocks into the must-refresh window. The fee
+    is paid only if the server runs the refresh.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+    - **BREAKING:** The default `vtxo_refresh_expiry_threshold` is now 216
+      blocks on mainnet and 36 on test networks (was 144 and 12). This also
+      applies to `is_htlc_near_expiry`.
+    - **BREAKING:** `Config` gains `vtxo_refresh_schedule_margin`,
+      `vtxo_refresh_participation_delta` and `vtxo_refresh_schedule_grace`.
+      A config with no room to exit a stale refresh is refused.
+    - **BREAKING:** Refreshes take along the VTXOs that must or should be
+      refreshed. `get_vtxos_to_refresh` lists at most one round participation.
+    - **BREAKING:** Removed `RoundFlowState::Redelegating` (stored states load
+      as canceled), `Wallet::build_scheduled_refresh_participation` and
+      `RefreshStrategy::should_refresh_if_must`.
+    - `Wallet::run_refresh_manager`, `Wallet::flush_refresh_schedule` and
+      `RefreshManager::reports` keep the schedule current without the daemon.
+  - Record the destination VTXOs of arkoor sends
+    An arkoor send movement now lists the VTXOs that the send creates for the
+    destination, in `metadata.destination_vtxos`. A sender can give these IDs to
+    the receiver, or to a service that acts for the receiver, to identify the
+    payment. Sends that Bark 0.9.0 or earlier recorded do not have the field.
+    [#2907](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2907)
+  - `bark create` reaches an Esplora chain source through the SOCKS proxy
+    Before, `bark create` checked the Esplora server without the configured
+    proxy, so it could not reach an onion Esplora. Local addresses still
+    bypass the proxy, and bitcoind sources do not use it.
+    [#2910](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2910)
+  - `bark create --force` validates the options before it deletes an existing wallet
+    Before, a `bark create --force` that could not succeed still removed the
+    old wallet, for example when config flags were combined with an existing
+    config file. The command now refuses invalid options first, so the old
+    wallet stays intact.
+    [#2927](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2927)
+  - Pay at South African merchants by scanning their QR code
+    `Wallet::parse_payment_request` now recognizes the merchant QR formats
+    that Money Badger bridges to lightning (Pick n Pay, Zapper, SnapScan,
+    Scan to Pay and others) and returns an LNURL-pay link for them. Paying at
+    these merchants now works like any other lightning payment.
+    [#2929](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2929)
+  - Add a `POST /api/v1/wallet/parse-destination` endpoint to barkd
+    It parses a destination like `send` does, without paying it, and lists
+    every payment method it offers. Apps can show the options of a BIP 321 URI
+    and why an option can't be used, then pass the chosen `kind` to `send`.
+    [#2933](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2933)
+  - Remove the deprecated server access token
+    The server stopped enforcing access tokens, so bark no longer sends the
+    `ark-access-token` header. Config files that still set
+    `server_access_token` keep loading.
+    [#2937](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2937)
+    - **BREAKING:** Removed `Config::server_access_token`
+    - **BREAKING:** Removed the `--access-token` flag from `bark create`
+    - **BREAKING:** Removed `ServerConnectionBuilder::access_token`,
+      `ConnectError::InvalidAccessToken` and `ACCESS_TOKEN_HEADER`
+  - Add the `auto_refresh_strategy` setting and a `[daemon]` config table
+    `auto_refresh_strategy` picks how the daemon and maintenance refresh VTXOs:
+    `delegated`, `self-signed` (default) or `disabled`. The daemon settings move
+    into `[daemon]` as `sync_interval_secs` and `manual_sync`; the old keys and
+    environment variables still work.
+    [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+    - **BREAKING:** `Wallet::maintenance_delegated` is removed. Set
+      `auto_refresh_strategy` to `delegated` and call `Wallet::maintenance`.
+    - **BREAKING:** `Wallet::maybe_schedule_maintenance_refresh_delegated` is
+      removed. With `auto_refresh_strategy` set to `delegated`, call
+      `Wallet::maintenance_refresh`; its `MaintenanceRefresh::Delegated` holds
+      the `RoundStateId`.
+    - **BREAKING:** `Wallet::maintenance_refresh` returns
+      `Option<MaintenanceRefresh>` instead of `Option<RoundStatus>`. The
+      `RoundStatus` is in `MaintenanceRefresh::SelfSigned`.
+    - **BREAKING:** `Config::daemon_sync_interval_secs` is now
+      `Config::daemon.sync_interval_secs` and `Config::daemon_manual_sync` is now
+      `Config::daemon.manual_sync`.
+
+- `bark-cli`
+  - `bark-legacy maintain` follows the `auto_refresh_strategy` setting
+    [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+    - **BREAKING:** The `--delegated` flag is removed. Set
+      `auto_refresh_strategy = "delegated"` in the config instead.
+
+- `bark-ffi`
+  - bark-ffi now lives in the bark repository and releases with bark
+    Binding crates depend on it by `bark-*` tag from this repository instead
+    of the separate bark-ffi repository, so a bark change that breaks the
+    bindings fails bark's CI.
+    [#2913](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2913)
+    - **BREAKING:** No binding layer is enabled by default: enable `uniffi` or `wasm-web`
+    - **BREAKING:** The crate version follows bark (0.9.1), so the default user agent becomes `bark-<lang>/0.9.1`
+  - Add `wake_daemon` to reconnect the background daemon
+    Apps call it when they return to the foreground, so a server connection
+    that died while they were suspended is replaced within seconds instead
+    of after its keepalive gives up. The browser bindings name it
+    `wakeDaemon`.
+    [#2935](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2935)
+  - Remove the deprecated server access token
+    The server no longer enforces access tokens.
+    [#2937](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2937)
+    - **BREAKING:** Removed `Config.server_access_token`
+  - Expose `auto_refresh_strategy` in the wallet config
+    [#2940](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2940)
+    - **BREAKING:** `maintenance_delegated` is removed. Set the config's
+      `auto_refresh_strategy` to `delegated` and call `maintenance`.
+    - **BREAKING:** With `auto_refresh_strategy` set to `delegated`,
+      `maintenance_refresh` returns the round state id of the submitted refresh
+      instead of a round status.
+
+- `bark-rest`
+  - Refresh endpoints take along the VTXOs due for a refresh
+    `/refresh/all` and `/refresh/counterparty` take at most one round
+    participation of VTXOs, soonest expiry first. `GET /rounds` lists the
+    scheduled delegated refreshes with their `scheduled_height`.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+  - Report the round participation limits in `GET /ark-info`
+    Adds `max_round_participation_inputs` and `max_round_amount`, `null`
+    when the server sets no limit.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+  - Remove the deprecated server access token
+    The server no longer enforces access tokens.
+    [#2937](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2937)
+    - **BREAKING:** Removed `ark_server_access_token` from `CreateWalletRequest`
+
+- `server`
+  - Fix a bug found by [Loupe](https://github.com/project-loupe/loupe) and, one day later, by [MrHodl](https://github.com/MrHodlX)
+    The server stored all of a round's mailbox messages under one checkpoint.
+    When two participations in a round shared a mailbox, every later read of
+    that mailbox failed, including seed recovery. Each message now gets its own
+    checkpoint.
+    [#2790](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2790)
+  - Fix the config in the captaind Docker image
+    The config did not have all the required fields, so captaind did not start
+    in the image or in the Docker Compose stack in `contrib/docker`. The config
+    now has all the required fields and a bitcoind URL with the `http://`
+    scheme. The Docker Compose stack now uses Bitcoin Core 32.1, because
+    captaind requires v31 or later. The `cln` service in the stack now sets
+    its hostname to `cln`, so captaind can verify the CLN TLS certificates.
+    [#2805](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2805)
+  - Swap chrono for jiff
+    chrono lost its last maintainer
+    ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)).
+    [#2836](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2836)
+    - No database migration, stored timestamps stay the same
+    - Log lines keep the local offset, but timestamp fields inside slogs are
+      UTC now
+  - Boards use a new protocol that is easier to secure
+    Each board gets its own server co-sign key that signs one exit transaction.
+    The server stores nothing before it co-signs. watchmand creates the board
+    VTXO once the funding transaction has `board_trust_confirmations`. See
+    `docs/adr/2026-12-01-better-board-protocol.md`. The legacy board endpoints
+    still work, but they are deprecated.
+    [#2850](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2850)
+    - `board_trust_confirmations` replaces `required_board_confirmations`. The
+      old key still loads.
+    - Add `board_register_confirmations`, `board_cosign_session_timeout` and
+      `max_board_cosign_sessions` to captaind.
+    - Add `max_legacy_board_amount` to limit or disable legacy boards
+      separately. When it is unset, `max_board_amount` applies.
+    - Add `rpc.internal_address` to captaind, and `captaind_internal_url` and
+      `board_tick_interval` to watchmand. Bind the internal address to a local
+      address only.
+    - Give `StartCosignSession` a strict rate limit. See
+      `contrib/docs/captaind-deployment.md`.
+  - captaind supports a single CLN node
+    Nobody runs captaind with more than one CLN node, so `[[cln_array]]` has
+    one entry everywhere. captaind refuses to start with the old
+    `[[cln_array]]` config. Update the captaind config before you upgrade:
+    - Rename `[[cln_array]]` to `[cln]`.
+    - Remove the `priority` field.
+    - Replace the JSON env var `BARK_SERVER__CLN_ARRAY` with one env var per
+      field, for example `BARK_SERVER__CLN__URI` and
+      `BARK_SERVER__CLN__HOLD_INVOICE__URI`.
+  
+    ```toml
+    [cln]
+    uri = "https://cln:9736"
+    server_cert_path = "/data/cln/regtest/ca.pem"
+    client_cert_path = "/data/cln/regtest/client.pem"
+    client_key_path = "/data/cln/regtest/client-key.pem"
+    hold_invoice.uri = "https://cln:9988"
+    hold_invoice.server_cert_path = "/data/cln/regtest/hold/ca.pem"
+    hold_invoice.client_cert_path = "/data/cln/regtest/hold/client.pem"
+    hold_invoice.client_key_path = "/data/cln/regtest/hold/client-key.pem"
+    ```
+    [#2857](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2857)
+    - **BREAKING:** The `[[cln_array]]` config section is replaced by `[cln]`.
+    - **BREAKING:** The admin RPCs `StartLightningNode` and
+      `StopLightningNode` are removed.
+  - Enable the admin RPC in the captaind Docker image
+    The image config did not set `rpc.admin_address`, so captaind did not start
+    the admin gRPC server and `captaind rpc` commands could not be used in the
+    container. The config now sets it to `127.0.0.1:3536`.
+    [#2869](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2869)
+  - Report the scheduled height in the round participation status
+    A wallet that rebuilds a delegated participation from the server keeps the
+    height its refresh was scheduled for.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+  - Advertise the round participation limits in `ArkInfo`
+    `max_round_participation_inputs` (1000) and `max_round_amount` let
+    clients keep their round participations within what the server accepts.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+  - Name the in-flight inputs in a refused `RequestArkoorCosign`
+    An input another request of the client holds is listed under
+    `in-flight-inputs`, so the client retries instead of giving up.
+    [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
+
 # v0.9.0
 
 - `ark-lib`

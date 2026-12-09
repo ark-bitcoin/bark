@@ -1,4 +1,0 @@
-- Remove the deprecated server access token
-  The server no longer enforces access tokens.
-  [#2937](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2937)
-  - **BREAKING:** Removed `ark_server_access_token` from `CreateWalletRequest`

@@ -1,3 +1,0 @@
-- Requests from the wasm wallet time out after 10 minutes without a response
-  [#2880](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2880)
-  - **BREAKING:** Remove `Wallet::refresh_server`, use `Wallet::reconnect_server`

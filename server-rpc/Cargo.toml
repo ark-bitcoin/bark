@@ -1,6 +1,6 @@
 [package]
 name = "bark-server-rpc"
-version = "0.9.0"
+version = "0.9.1"
 license = "MIT"
 authors = [ "Team Second <hello@second.tech>" ]
 repository = "https://gitlab.com/ark-bitcoin/bark"
@@ -29,8 +29,8 @@ tonic-web = ["dep:tonic-web-wasm-client", "dep:bark-runtime", "getrandom/js", "a
 
 [dependencies]
 # OWN
-ark-lib = { version = "0.9.0", path = "../lib" }
-bark-runtime = { version = "0.9.0", path = "../bark-runtime", optional = true }
+ark-lib = { version = "0.9.1", path = "../lib" }
+bark-runtime = { version = "0.9.1", path = "../bark-runtime", optional = true }
 bitcoin.workspace = true
 
 # EXPORTED

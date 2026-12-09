@@ -1,6 +1,0 @@
-- Fix Lightning receives failing when the chain tip advances after the server
-  commits to the receive grant
-  Bark now reserves two additional CLTV blocks between grant commitment and
-  preimage disclosure, so a safe receive can still be claimed after a short
-  chain-tip advance.
-  [#2877](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2877)

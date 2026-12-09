@@ -1,6 +1,0 @@
-- Record the destination VTXOs of arkoor sends
-  An arkoor send movement now lists the VTXOs that the send creates for the
-  destination, in `metadata.destination_vtxos`. A sender can give these IDs to
-  the receiver, or to a service that acts for the receiver, to identify the
-  payment. Sends that Bark 0.9.0 or earlier recorded do not have the field.
-  [#2907](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2907)

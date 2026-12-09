@@ -1,6 +1,0 @@
-- Pay at South African merchants by scanning their QR code
-  `Wallet::parse_payment_request` now recognizes the merchant QR formats
-  that Money Badger bridges to lightning (Pick n Pay, Zapper, SnapScan,
-  Scan to Pay and others) and returns an LNURL-pay link for them. Paying at
-  these merchants now works like any other lightning payment.
-  [#2929](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2929)

@@ -1,7 +1,0 @@
-- Swap chrono for jiff
-  chrono lost its last maintainer
-  ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)).
-  [#2836](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2836)
-  - No database migration, stored timestamps stay the same
-  - Log lines keep the local offset, but timestamp fields inside slogs are
-    UTC now

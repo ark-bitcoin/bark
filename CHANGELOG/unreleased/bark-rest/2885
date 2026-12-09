@@ -1,9 +1,0 @@
-- Refresh endpoints take along the VTXOs due for a refresh
-  `/refresh/all` and `/refresh/counterparty` take at most one round
-  participation of VTXOs, soonest expiry first. `GET /rounds` lists the
-  scheduled delegated refreshes with their `scheduled_height`.
-  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
-- Report the round participation limits in `GET /ark-info`
-  Adds `max_round_participation_inputs` and `max_round_amount`, `null`
-  when the server sets no limit.
-  [#2885](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2885)
