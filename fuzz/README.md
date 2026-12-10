@@ -46,7 +46,7 @@ fuzz/
 │   ├── vtxo_decode.rs
 │   └── other targets go here
 ├── hfuzz_workspace/    # Honggfuzz runtime data & crash files
-├── hfuzz_input/        # Optional seed corpora (per-target)
+├── hfuzz_input/        # Optional local seeds (per-target, not tracked)
 ├── fuzz.sh             # Fuzzing orchestration script
 ├── debug.sh            # Crash analysis & debugging script
 ├── Cargo.toml
@@ -79,24 +79,37 @@ To check for possible arguments and usage:
 
 ### Input corpus
 
-If a directory `hfuzz_input/<target>/` exists, honggfuzz will use it as a
-seed corpus. Adding real serialized VTXOs or other valid inputs here
-significantly improves fuzzing effectiveness by giving the fuzzer a head
-start toward interesting code paths. We currently hold a fuzz corpus on
-our [bark-qa repo](https://gitlab.com/ark-bitcoin/bark-qa). Use the helper
-script in it to pull the inputs to start fuzzing from a better corpus.
+A fuzzer that starts with no inputs seldom makes a valid nested structure,
+for example a VTXO with valid public keys. Seeds are valid inputs, for
+example real serialized VTXOs, that give the fuzzer a start toward deep code
+paths. This repo does not track seeds. The seeds and the corpus of each
+target are in `fuzz_corpora/<target>/input/` of the
+[bark-qa repo](https://gitlab.com/ark-bitcoin/bark-qa).
 
-To run using the existing corpus, clone [bark-qa](https://gitlab.com/ark-bitcoin/bark-qa)
-and run:
+To fuzz with the seeds and the corpus, clone
+[bark-qa](https://gitlab.com/ark-bitcoin/bark-qa) and run:
 
 ```bash
 ./fuzz.sh <target> --use-corpus <path_to_cloned_bark_qa>
 ```
 
+The fuzzer adds the new inputs that it finds to that corpus.
+
 Or combine it with other flags:
 
 ```bash
 ~/bark/fuzz$ ./fuzz.sh --use-corpus ~/../bark-qa -t 5000
+```
+
+Before a run, `fuzz.sh` copies the files in `hfuzz_input/<target>/input/`, if
+any, into the corpus directory. Without `--use-corpus`, the corpus directory
+is `hfuzz_workspace/<target>/input`, and the fuzzer adds its new inputs there.
+
+`examples/gen_fixtures.rs` makes the seeds of the decode targets. Run it again
+when an encoding changes, then commit the new seeds in bark-qa:
+
+```bash
+cargo run --example gen_fixtures -- <path_to_cloned_bark_qa>
 ```
 
 ## Debugging crashes

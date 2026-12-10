@@ -4,3 +4,4 @@ artifacts
 coverage
 hfuzz_target/
 hfuzz_workspace/
+hfuzz_input/
