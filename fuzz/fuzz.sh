@@ -331,7 +331,7 @@ run_fuzzing() {
                 corpus_dir="$FUZZ_DIR/hfuzz_workspace/$target/input"
             fi
 
-            # Seed the corpus from the tracked, read-only seed dir. Do NOT point
+            # Seed the corpus from the read-only seed dir. Do NOT point
             # honggfuzz (-f) at hfuzz_input: it owns its -f dir and a `--minimize`
             # (-M) pass rewrites it to hash-named units, deleting the committed
             # seeds.
