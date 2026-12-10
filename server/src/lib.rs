@@ -64,7 +64,7 @@ use futures::Stream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 use ark::{ProtocolEncoding, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::Full;
@@ -771,10 +771,6 @@ impl Server {
 			})
 			.collect::<Vec<_>>();
 
-		let mut signed_txs: Vec<Transaction> = Vec::new();
-		let mut seen_txids: HashSet<Txid> = HashSet::new();
-		let mut registered_ids: Vec<VtxoId> = Vec::with_capacity(vtxos.len());
-
 		// Batch stored VTXO and deduplicated chain-anchor lookups in a single
 		// DB read transaction. Check existence and witnesses before querying
 		// each VTXO's anchor so rejected requests avoid unnecessary anchor
@@ -806,36 +802,49 @@ impl Server {
 			Ok((stored_by_id, anchors))
 		}).await?;
 
-		for vtxo in &vtxos {
-			let vtxo_id = vtxo.id();
-			let stored = &stored_by_id[&vtxo_id];
-			let anchor_txid = vtxo.chain_anchor().txid;
-			let anchor_vtx = &anchors_by_txid[&anchor_txid];
+		// Validating a chain checks a signature per tx, and a request can
+		// carry hundreds of txs. Run it off the async workers so it doesn't
+		// stall the runtime.
+		let span = tracing::Span::current();
+		let (vtxos, signed_txs, registered_ids) = tokio::task::spawn_blocking(move || {
+			let _span = span.enter();
+			let mut signed_txs: Vec<Transaction> = Vec::new();
+			let mut seen_txids: HashSet<Txid> = HashSet::new();
+			let mut registered_ids: Vec<VtxoId> = Vec::with_capacity(vtxos.len());
 
-			let anchor_tx = anchor_vtx.signed_tx()
-				.context(anchor_txid)
-				.badarg("chain anchor tx has no signed_tx")?;
+			for vtxo in &vtxos {
+				let vtxo_id = vtxo.id();
+				let stored = &stored_by_id[&vtxo_id];
+				let anchor_txid = vtxo.chain_anchor().txid;
+				let anchor_vtx = &anchors_by_txid[&anchor_txid];
 
-			// Validate the VTXO against its chain anchor
-			vtxo.validate(&anchor_tx)
-				.context(vtxo_id)
-				.badarg("vtxo validation failed")?;
+				let anchor_tx = anchor_vtx.signed_tx()
+					.context(anchor_txid)
+					.badarg("chain anchor tx has no signed_tx")?;
 
-			// Only after validation: building the chain of an invalid vtxo panics.
-			Self::check_registration_matches_stored(&stored.vtxo, vtxo)?;
+				// Validate the VTXO against its chain anchor
+				vtxo.validate(&anchor_tx)
+					.context(vtxo_id)
+					.badarg("vtxo validation failed")?;
 
-			// Collect all signed transactions from the VTXO, deduplicating
-			// by txid since different vtxos can share parent transactions.
-			for item in vtxo.transactions() {
-				let txid = item.tx.compute_txid();
-				if seen_txids.insert(txid) {
-					trace!("Registering virtual tx {} for vtxo {}", txid, vtxo_id);
-					signed_txs.push(item.tx);
+				// Only after validation: building the chain of an invalid vtxo panics.
+				Self::check_registration_matches_stored(&stored.vtxo, vtxo)?;
+
+				// Collect all signed transactions from the VTXO, deduplicating
+				// by txid since different vtxos can share parent transactions.
+				for item in vtxo.transactions() {
+					let txid = item.tx.compute_txid();
+					if seen_txids.insert(txid) {
+						trace!("Registering virtual tx {} for vtxo {}", txid, vtxo_id);
+						signed_txs.push(item.tx);
+					}
 				}
-			}
 
-			registered_ids.push(vtxo_id);
-		}
+				registered_ids.push(vtxo_id);
+			}
+			debug!("Registering {} virtual txs for {} vtxos", signed_txs.len(), registered_ids.len());
+			anyhow::Ok((vtxos, signed_txs, registered_ids))
+		}).await.context("vtxo registration validation task failed")??;
 
 		self.check_registration_inputs_not_exited(&vtxos).await?;
 
