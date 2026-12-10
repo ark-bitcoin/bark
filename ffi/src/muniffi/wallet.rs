@@ -11,14 +11,21 @@ use crate::muniffi::db::{open_sqlite_db, resolve_datadir};
 use crate::muniffi::onchain::OnchainWallet;
 use crate::muniffi::runtime::run_async;
 
-/// Optional arguments for [`Wallet::open`], mirroring [`bark::OpenWalletArgs`].
+/// Arguments for [`Wallet::open`], mirroring [`bark::OpenWalletArgs`].
 ///
-/// Every field has a default, so callers only set what they need.
+/// `datadir` and `onchain` have no default. The other fields have one, except
+/// in Go, where a `bool` field that is not set is `false`.
 #[derive(uniffi::Record)]
 pub struct WalletOpenArgs {
 	/// Whether to run the background daemon
 	///
-	/// When disabled, you must manually call `Wallet::sync` to sync the wallet.
+	/// The daemon syncs the wallet, refreshes VTXOs that are close to expiry
+	/// as the config's `auto_refresh_strategy` says, and progresses emergency
+	/// exits. When disabled, nothing does this in the background. Call `sync`
+	/// regularly: it keeps a refresh scheduled with the Ark server for each
+	/// VTXO, which runs before the VTXO expires. Call `maintenance` to refresh
+	/// VTXOs that are close to expiry, and call `progress_exits` while an
+	/// emergency exit is in progress.
 	///
 	/// Default: true
 	#[uniffi(default = true)]
@@ -1387,6 +1394,8 @@ impl Wallet {
 		run_async(async move { core.wake_daemon() }).await
 	}
 
+	/// Stop the background daemon. This does not wait for it to finish: use
+	/// `stop_daemon_wait` for that.
 	pub async fn stop_daemon(&self) -> Result<(), Error> {
 		self.core.stop_daemon();
 		Ok(())
@@ -1394,6 +1403,11 @@ impl Wallet {
 
 	/// Stop the background daemon and wait until it has finished, e.g. before
 	/// deleting the wallet's datadir. No-op when no daemon is running.
+	///
+	/// Call this, then release the wallet, before you open the same datadir
+	/// again. Releasing the wallet stops its daemon but does not wait for it,
+	/// and the datadir stays locked until the daemon has finished. An open in
+	/// that time fails with "another process is already using datadir".
 	///
 	/// A call made while another one waits waits for that stop to finish. A
 	/// start made while a call waits goes ahead, so callers that need the
