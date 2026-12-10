@@ -1377,7 +1377,8 @@ CREATE TABLE public.offboards (
     signed_tx bytea NOT NULL,
     wallet_commit boolean NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    user_fee_sat bigint
+    user_fee_sat bigint,
+    onchain_fee_sat bigint NOT NULL
 );
 
 

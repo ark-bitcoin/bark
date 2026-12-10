@@ -1,0 +1,5 @@
+- Record the miner fee of committed offboards
+  New counter `offboard_miner_fee_sat`, so net offboard revenue
+  no longer needs explorer lookups. The fee is stored in a new
+  `offboards.onchain_fee_sat` column (0 for older rows).
+  [#2958](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2958)

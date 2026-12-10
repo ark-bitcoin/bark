@@ -625,7 +625,7 @@ async fn postgres_offboards() {
 		connector_tx: None,
 		connector_vtxos: vec![],
 	};
-	db.write(async |t| t.register_offboard(&[&vtxo], &offboard_tx, &forfeit_result, 0).await).await.unwrap();
+	db.write(async |t| t.register_offboard(&[&vtxo], &offboard_tx, &forfeit_result, 0, 0).await).await.unwrap();
 
 	let uncommitted = db.read(async |t| t.get_uncommitted_offboards().await).await.unwrap();
 	assert_eq!(uncommitted.len(), 1, "one uncommitted offboard");
@@ -639,7 +639,7 @@ async fn postgres_offboards() {
 		connector_tx: None,
 		connector_vtxos: vec![],
 	};
-	let result = db.write(async |t| t.register_offboard(&[&vtxo], &offboard_tx2, &forfeit_result2, 0).await).await;
+	let result = db.write(async |t| t.register_offboard(&[&vtxo], &offboard_tx2, &forfeit_result2, 0, 0).await).await;
 	assert!(result.is_err(), "double-offboard should fail");
 
 	// Commit the offboard
