@@ -105,6 +105,11 @@ mod transport {
 
 		let endpoint = create_endpoint(address)?;
 		let proxy_uri = proxy.parse::<Uri>().map_err(CreateEndpointError::InvalidProxyUri)?;
+		// Only host and port, as the URL may carry credentials
+		let proxy_addr = format!("{}{}",
+			proxy_uri.host().unwrap_or_default(),
+			proxy_uri.port_u16().map(|port| format!(":{port}")).unwrap_or_default(),
+		);
 		let connector = {
 			// TLS is handled by tonic's `tls_config()` on the endpoint, so this connector only
 			// needs to establish the SOCKS5 tunnel.
@@ -116,7 +121,7 @@ mod transport {
 				connector: http,
 			}
 		};
-		info!("Connecting to Ark server via SOCKS5 proxy {}...", proxy);
+		info!("Connecting to Ark server via SOCKS5 proxy {}...", proxy_addr);
 		Ok(endpoint.connect_with_connector(connector).await?)
 	}
 
