@@ -396,8 +396,8 @@ impl Wallet {
 	///
 	/// A candidate's body is given when the mailbox message carried one;
 	/// otherwise it is fetched from the server. A body the mailbox carried is
-	/// validated before it is stored: an invalid one is dropped and reported
-	/// skipped.
+	/// validated before it is stored: an invalid one is dropped and the body is
+	/// fetched from the server instead.
 	///
 	/// A candidate already stored locked by `holder` was staged by an earlier
 	/// attempt, so its stored body is used. A candidate the wallet holds in any
@@ -436,9 +436,10 @@ impl Wallet {
 		let mut checked = Vec::with_capacity(unknown.len());
 		for (id, vtxo) in unknown {
 			if let Some(vtxo) = &vtxo {
+				// A bad copy says nothing about the vtxo, so the server's is fetched.
 				if let Err(VtxoValidationError::Invalid(e)) = self.validate_vtxo(vtxo).await {
-					warn!("Recovery vtxo {id} from the mailbox is invalid, skipping: {e}");
-					report.push_skipped(vtxo);
+					warn!("Recovery vtxo {id} from the mailbox is invalid, fetching it instead: {e}");
+					checked.push((id, None));
 					continue;
 				}
 			}
