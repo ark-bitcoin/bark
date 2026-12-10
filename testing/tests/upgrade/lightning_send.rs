@@ -1,11 +1,13 @@
 //! Lightning send cut off mid-flight across an upgrade.
 
 use bitcoin::Amount;
+use tokio_stream::{Stream, StreamExt};
 
 use server_rpc::protos;
+use server_rpc::protos::mailbox_server::mailbox_message::Message as MailboxMessageKind;
 
 use ark_testing::{btc, TestContext};
-use ark_testing::daemon::captaind::{self, ArkClient};
+use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use ark_testing::util::old_bark_exec;
 
 use crate::common::{
@@ -43,6 +45,39 @@ impl captaind::proxy::ArkRpcProxy for GatedCheckPayment {
 			return Err(tonic::Status::internal("proxy: dropped check_lightning_payment"));
 		}
 		Ok(upstream.check_lightning_payment(req).await?.into_inner())
+	}
+}
+
+/// Drops the server's notification that the payment finished, the other way
+/// a wallet learns the outcome. Everything else in the mailbox passes.
+#[derive(Clone)]
+struct GatedSendFinished(Gate);
+
+fn is_send_finished(m: &protos::mailbox_server::MailboxMessage) -> bool {
+	matches!(m.message, Some(MailboxMessageKind::LightningSendFinished(_)))
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::MailboxRpcProxy for GatedSendFinished {
+	async fn read_mailbox(
+		&self, upstream: &mut MailboxClient, req: protos::mailbox_server::MailboxRequest,
+	) -> Result<protos::mailbox_server::MailboxMessages, tonic::Status> {
+		let mut resp = upstream.read_mailbox(req).await?.into_inner();
+		if self.0.is_closed() {
+			resp.messages.retain(|m| !is_send_finished(m));
+		}
+		Ok(resp)
+	}
+
+	async fn subscribe_mailbox(
+		&self, upstream: &mut MailboxClient, req: protos::mailbox_server::MailboxRequest,
+	) -> Result<Box<
+		dyn Stream<Item = Result<protos::mailbox_server::MailboxMessage, tonic::Status>> + Unpin + Send + 'static
+	>, tonic::Status> {
+		let gate = self.0.clone();
+		let stream = upstream.subscribe_mailbox(req).await?.into_inner()
+			.filter(move |m| !(gate.is_closed() && m.as_ref().is_ok_and(is_send_finished)));
+		Ok(Box::new(stream))
 	}
 }
 
@@ -130,7 +165,9 @@ async fn lightning_send_parked_at_payment_initiated_completes_after_upgrade() {
 		.create().await;
 	srv.wait_for_vtxopool(&ctx).await;
 	let gate = Gate::closed();
-	let proxy = srv.start_proxy_no_mailbox(GatedCheckPayment(gate.clone())).await;
+	let proxy = srv.start_proxy_with_mailbox(
+		GatedCheckPayment(gate.clone()), GatedSendFinished(gate.clone()),
+	).await;
 
 	let board_amount = btc(2);
 	let mut old = ctx.bark("bark", &proxy)

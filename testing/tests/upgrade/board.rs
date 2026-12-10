@@ -20,12 +20,12 @@ async fn board_started_before_upgrade_registers_after_upgrade() {
 		.funded(btc(3))
 		.create().await;
 
-	// Leaving the funding tx unconfirmed parks the board at `Confirming`,
+	// Leaving the funding tx unconfirmed parks the board at `Registering`,
 	// so this one needs no proxy.
 	let board = old.board(board_amount).await;
 	ctx.await_transaction(board.funding_tx.txid).await;
 
-	assert_parked_at(&old, "board.Confirming").await;
+	assert_parked_at(&old, "board.Registering").await;
 
 	let new = old.upgraded().await;
 	assert_upgrade_spans_builds(&old, &new).await;
