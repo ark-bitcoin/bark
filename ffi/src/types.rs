@@ -1179,6 +1179,8 @@ impl From<&ark::fees::FeeSchedule> for FeeSchedule {
 pub struct ArkInfo {
 	pub network: Network,
 	pub server_pubkey: String,
+	/// The public key that blinds unified mailbox IDs, hex-encoded.
+	pub mailbox_pubkey: String,
 	pub round_interval_secs: u64,
 	pub nb_round_nonces: u32,
 	pub vtxo_exit_delta: u32,
@@ -1196,6 +1198,11 @@ pub struct ArkInfo {
 	pub required_board_confirmations: u32,
 	pub max_user_invoice_cltv_delta: u16,
 	pub min_board_amount_sats: u64,
+	/// The largest board VTXO amount the Ark server cosigns, if it sets a
+	/// limit. Zero means boards are disabled.
+	pub max_board_amount_sats: Option<u64>,
+	/// The maximum number of input VTXOs of one offboard.
+	pub max_offboard_inputs: u32,
 	pub ln_receive_anti_dos_required: bool,
 	/// The server's fee schedule (board, offboard, refresh, lightning fees).
 	pub fee_schedule: FeeSchedule,
@@ -1204,6 +1211,15 @@ pub struct ArkInfo {
 	pub max_vtxo_exit_depth: u16,
 	/// Maximum number of outputs of a single round participation.
 	pub max_round_participation_outputs: u32,
+	/// The maximum number of input VTXOs of one round participation, if the
+	/// Ark server sets a limit.
+	pub max_round_participation_inputs: Option<u32>,
+	/// The maximum total amount of the outputs of one round participation, if
+	/// the Ark server sets a limit. Zero means round participation is
+	/// disabled.
+	pub max_round_amount_sats: Option<u64>,
+	/// The link to the Ark server's terms of service, if it has one.
+	pub tos_link: Option<String>,
 }
 
 impl From<&bark::ark::ArkInfo> for ArkInfo {
@@ -1219,6 +1235,7 @@ impl From<&bark::ark::ArkInfo> for ArkInfo {
 				_ => Network::Testnet,
 			},
 			server_pubkey: info.server_pubkey.serialize().as_hex().to_string(),
+			mailbox_pubkey: info.mailbox_pubkey.serialize().as_hex().to_string(),
 			round_interval_secs: info.round_interval.as_secs(),
 			nb_round_nonces: info.nb_round_nonces as u32,
 			vtxo_exit_delta: info.vtxo_exit_delta.to_u32(),
@@ -1230,11 +1247,17 @@ impl From<&bark::ark::ArkInfo> for ArkInfo {
 			required_board_confirmations: info.required_board_confirmations as u32,
 			max_user_invoice_cltv_delta: info.max_user_invoice_cltv_delta.to_u16(),
 			min_board_amount_sats: info.min_board_amount.to_sat(),
+			max_board_amount_sats: info.max_board_amount.map(|a| a.to_sat()),
+			max_offboard_inputs: u32::try_from(info.max_offboard_inputs).unwrap_or(u32::MAX),
 			ln_receive_anti_dos_required: info.ln_receive_anti_dos_required,
 			fee_schedule: (&info.fees).into(),
 			max_vtxo_exit_depth: info.max_vtxo_exit_depth,
 			max_round_participation_outputs: u32::try_from(info.max_round_participation_outputs)
 				.unwrap_or(u32::MAX),
+			max_round_participation_inputs: info.max_round_participation_inputs
+				.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+			max_round_amount_sats: info.max_round_amount.map(|a| a.to_sat()),
+			tos_link: info.tos_link.clone(),
 		}
 	}
 }
