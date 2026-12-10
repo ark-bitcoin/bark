@@ -69,6 +69,27 @@ impl captaind::proxy::ArkRpcProxy for BadForfeitFirst {
 	}
 }
 
+/// Before forwarding a forfeit, sends a copy without its last bundle and
+/// records the server's answer to it.
+#[derive(Clone, Default)]
+struct PartialForfeitFirst {
+	partial_forfeit: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for PartialForfeitFirst {
+	async fn forfeit_vtxos(
+		&self, upstream: &mut ArkClient, req: protos::ForfeitVtxosRequest,
+	) -> Result<protos::ForfeitVtxosResponse, tonic::Status> {
+		let mut partial = req.clone();
+		partial.forfeit_bundles.pop().expect("at least one bundle");
+		let res = upstream.forfeit_vtxos(partial).await;
+		*self.partial_forfeit.lock() = Some(res.map(|_| ()).map_err(|e| e.message().to_owned()));
+
+		Ok(upstream.forfeit_vtxos(req).await?.into_inner())
+	}
+}
+
 /// A round input passes every check when it joins the round and the round
 /// finishes. Before the owner forfeits it, a stale copy of the wallet exits
 /// the input and claims it through its exit clause. The forfeit that follows
@@ -230,4 +251,39 @@ async fn forfeit_calls_do_not_reveal_participation_membership() {
 		Ok(row.get::<_, i64>(0))
 	}).await.unwrap();
 	assert_eq!(unforfeited, 0);
+}
+
+/// The server releases the unlock preimage of a participation only for the
+/// forfeits of all its inputs.
+#[tokio::test]
+async fn forfeit_refuses_partial_input_set() {
+	let ctx = TestContext::new("server/forfeit_refuses_partial_input_set").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	bark.board_and_confirm_and_register(&ctx, sat(200_000)).await;
+	bark.board_and_confirm_and_register(&ctx, sat(300_000)).await;
+
+	let partial_first = PartialForfeitFirst::default();
+	let proxy = srv.start_proxy_no_mailbox(partial_first.clone()).await;
+	bark.set_ark_url(&proxy.address).await;
+
+	// both vtxos join the round in one participation; bark only forfeits them
+	// once the round tx confirmed and it syncs again
+	ctx.refresh_all(&srv, &[&bark]).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	bark.sync().await;
+	let partial = partial_first.partial_forfeit.lock().clone().expect("bark did not forfeit");
+	assert!(partial.unwrap_err().contains("missing input vtxos"));
+
+	// the complete forfeit that follows is accepted
+	let db = Db::connect(&srv.config().postgres).await.unwrap();
+	let forfeited = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT forfeited_at IS NOT NULL FROM round_participation \
+			WHERE round_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+			&[],
+		).await?;
+		Ok(row.get::<_, bool>(0))
+	}).await.unwrap();
+	assert!(forfeited, "server refused the forfeit of all inputs");
 }

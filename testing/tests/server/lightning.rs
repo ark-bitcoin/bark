@@ -990,6 +990,56 @@ async fn revoke_judged_on_own_attempt_not_newer_same_hash_attempt() {
 	honest.revoke(&srv).await.expect("revoke of the failed payment should be cosigned");
 }
 
+/// While the lightning payment of an attempt is in flight, the server cosigns
+/// the revocation of its HTLCs only when the tip is above the HTLC expiry.
+#[tokio::test]
+async fn revoke_of_in_flight_payment_waits_for_htlc_expiry() {
+	let ctx = TestContext::new("server/revoke_of_in_flight_payment_waits_for_htlc_expiry").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let sender = ctx.bark("sender", &srv).funded(btc(3)).create().await;
+	let sender_vtxos = sender.board_and_confirm_and_register(&ctx, btc(2)).await;
+
+	// The payee holds the payment and then goes offline, so the attempt stays
+	// open when the HTLC of the lightning payment expires.
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let amount = sat(10_000);
+	lightning.internal.wait_for_block_sync().await;
+	lightning.external.wait_for_block_sync().await;
+	let mut hold_client = lightning.external.hold_client().await;
+	let invoice = hold_client.invoice(hold::InvoiceRequest {
+		payment_hash: payment_hash.to_byte_array().to_vec(),
+		amount_msat: amount.to_msat(),
+		description: Some(hold::invoice_request::Description::Memo("held".to_string())),
+		min_final_cltv_expiry: Some(18),
+		expiry: Some(3600),
+		routing_hints: vec![],
+	}).await.unwrap().into_inner().bolt11;
+	let client = sender.client().await;
+	let htlcs = RawHtlcSend::cosign(&ctx, &srv, &client, &sender_vtxos, payment_hash).await;
+	htlcs.initiate(&srv, &invoice, amount).await.unwrap();
+	wait_for_hold_invoice_accepted(&mut hold_client, payment_hash).await;
+	lightning.external.stop().await.unwrap();
+
+	let assert_refused = async || {
+		let err = htlcs.revoke(&srv).await.unwrap_err();
+		assert!(err.message().contains("not eligible for revocation yet"), "{err}");
+	};
+	assert_refused().await;
+
+	let htlc_expiry = htlcs.vtxos[0].policy().as_server_htlc_send().unwrap().htlc_expiry;
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let tip = ctx.generate_blocks(htlc_expiry.to_u32() - tip.to_u32()).await;
+	assert_eq!(tip, htlc_expiry);
+	srv.wait_for_sync_height(tip).await;
+	assert_refused().await;
+
+	let tip = ctx.generate_blocks(1).await;
+	srv.wait_for_sync_height(tip).await;
+	htlcs.revoke(&srv).await.expect("no revocation above the HTLC expiry");
+}
+
 /// Requests the server to sign a HTLC while using a HTCL VTXO as an input
 async fn request_second_htlc_cosign(
 	ctx: &TestContext,
@@ -2903,6 +2953,35 @@ async fn should_refuse_over_max_ln_receive_amount_invoice_request() {
 	assert!(err.contains("lightning receive is temporarily disabled"), "err: {err}");
 
 	assert_vtxopool_consistency(&srv).await;
+}
+
+/// The server refuses a payment amount below the amount of the invoice.
+#[tokio::test]
+async fn initiate_lightning_payment_refuses_underpayment() {
+	let ctx = TestContext::new("server/initiate_lightning_payment_refuses_underpayment").await;
+	let srv = ctx.captaind("server").create().await;
+	let bark = ctx.bark("bark", &srv).funded(sat(200_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+
+	// The server refuses before it contacts a lightning node, so the invoice needs no payee.
+	let secp = bitcoin::secp256k1::Secp256k1::new();
+	let payee_key = bitcoin::secp256k1::SecretKey::new(&mut bip39::rand::thread_rng());
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let invoice = InvoiceBuilder::new(Currency::Regtest)
+		.description("underpaid".into())
+		.payment_hash(sha256::Hash::from_byte_array(payment_hash.to_byte_array()))
+		.payment_secret(PaymentSecret([0x11; 32]))
+		.current_timestamp()
+		.min_final_cltv_expiry_delta(18)
+		.amount_milli_satoshis(sat(50_000).to_msat())
+		.build_signed(|hash| secp.sign_ecdsa_recoverable(hash, &payee_key))
+		.unwrap();
+
+	let htlcs = RawHtlcSend::cosign(&ctx, &srv, &client, &input_ids, payment_hash).await;
+	let err = htlcs.initiate(&srv, &invoice.to_string(), sat(49_999)).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+	assert!(err.message().contains("requested payment amount too low for invoice"), "{err}");
 }
 
 #[tokio::test]
