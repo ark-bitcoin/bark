@@ -1,0 +1,8 @@
+- Return typed results from `refresh_vtxos` and `maintenance_refresh`
+  Apps can read the round status and tell a self-signed refresh from a
+  delegated one, instead of parsing a debug string.
+  [#2961](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2961)
+  - **BREAKING:** `refresh_vtxos` returns a `RoundStatus` instead of a string
+  - **BREAKING:** `maintenance_refresh` returns a `MaintenanceRefresh`
+    instead of a string: `SelfSigned` with the round status, or `Delegated`
+    with the round state id

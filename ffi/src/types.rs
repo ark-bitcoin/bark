@@ -2031,7 +2031,8 @@ impl RemainingExitTransactions {
 // ============================================================================
 
 use bark::persist::models::{StoredRoundState, Unlocked};
-use bark::round::RoundFlowKind as BarkRoundFlowKind;
+use bark::refresh::MaintenanceRefresh as BarkMaintenanceRefresh;
+use bark::round::{RoundFlowKind as BarkRoundFlowKind, RoundStatus as BarkRoundStatus};
 
 /// Lifecycle phase of a round participation, mirroring
 /// `bark::round::RoundFlowKind`.
@@ -2103,6 +2104,72 @@ impl From<StoredRoundState<Unlocked>> for RoundState {
 			ongoing: rs.state().ongoing_participation(),
 			state: rs.state().flow_kind().into(),
 			scheduled_height: rs.state().scheduled_height().map(|h| h.to_u32()),
+		}
+	}
+}
+
+/// The status of a round the wallet joined, mirroring `bark::round::RoundStatus`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[cfg_attr(
+	feature = "wasm-web",
+	derive(tsify::Tsify),
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RoundStatus {
+	/// The round succeeded and its funding transaction is confirmed.
+	Confirmed { funding_txid: String },
+	/// The round succeeded, but its funding transaction is not yet confirmed.
+	Unconfirmed { funding_txid: String },
+	/// The round did not finish yet.
+	Pending,
+	/// The round failed.
+	Failed { error: String },
+	/// The user canceled the round.
+	Canceled,
+}
+
+impl From<BarkRoundStatus> for RoundStatus {
+	fn from(s: BarkRoundStatus) -> Self {
+		match s {
+			BarkRoundStatus::Confirmed { funding_txid } => Self::Confirmed {
+				funding_txid: funding_txid.to_string(),
+			},
+			BarkRoundStatus::Unconfirmed { funding_txid } => Self::Unconfirmed {
+				funding_txid: funding_txid.to_string(),
+			},
+			BarkRoundStatus::Pending => Self::Pending,
+			BarkRoundStatus::Failed { error } => Self::Failed { error },
+			BarkRoundStatus::Canceled => Self::Canceled,
+		}
+	}
+}
+
+/// The refresh `maintenance_refresh` made, as the config's
+/// `auto_refresh_strategy` says. Mirrors `bark::refresh::MaintenanceRefresh`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[cfg_attr(
+	feature = "wasm-web",
+	derive(tsify::Tsify),
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MaintenanceRefresh {
+	/// The wallet joined a round and signed the refresh itself. `status` is
+	/// the status the round ended in.
+	SelfSigned { status: RoundStatus },
+	/// The wallet submitted a delegated refresh for the next round.
+	/// `round_state_id` is the [`RoundState::id`] of its round state.
+	Delegated { round_state_id: u32 },
+}
+
+impl From<BarkMaintenanceRefresh> for MaintenanceRefresh {
+	fn from(r: BarkMaintenanceRefresh) -> Self {
+		match r {
+			BarkMaintenanceRefresh::SelfSigned(status) => Self::SelfSigned {
+				status: status.into(),
+			},
+			BarkMaintenanceRefresh::Delegated(id) => Self::Delegated { round_state_id: id.0 },
 		}
 	}
 }
@@ -3171,6 +3238,35 @@ mod tests {
 
 		let v = serde_json::to_value(PresignedExitStatus::Unsigned).unwrap();
 		assert_eq!(v["type"], serde_json::json!("unsigned"));
+	}
+
+	#[test]
+	fn maintenance_refresh_serde_tags() {
+		let txid: bitcoin::Txid = "01".repeat(32).parse().unwrap();
+		let r: MaintenanceRefresh = BarkMaintenanceRefresh::SelfSigned(
+			BarkRoundStatus::Confirmed { funding_txid: txid },
+		).into();
+		let v = serde_json::to_value(r).unwrap();
+		assert_eq!(v["type"], serde_json::json!("self-signed"));
+		assert_eq!(v["status"]["type"], serde_json::json!("confirmed"));
+		assert_eq!(v["status"]["fundingTxid"], serde_json::json!(txid.to_string()));
+
+		let id = bark::persist::models::RoundStateId(7);
+		let v = serde_json::to_value(MaintenanceRefresh::from(BarkMaintenanceRefresh::Delegated(id)))
+			.unwrap();
+		assert_eq!(v["type"], serde_json::json!("delegated"));
+		assert_eq!(v["roundStateId"], serde_json::json!(7));
+
+		let cases = [
+			(BarkRoundStatus::Unconfirmed { funding_txid: txid }, "unconfirmed"),
+			(BarkRoundStatus::Pending, "pending"),
+			(BarkRoundStatus::Failed { error: "boom".into() }, "failed"),
+			(BarkRoundStatus::Canceled, "canceled"),
+		];
+		for (status, tag) in cases {
+			let v = serde_json::to_value(RoundStatus::from(status)).unwrap();
+			assert_eq!(v["type"], serde_json::json!(tag));
+		}
 	}
 
 	/// Upstream returns a map; the FFI list follows the request order,

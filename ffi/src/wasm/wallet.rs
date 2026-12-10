@@ -17,9 +17,9 @@ use crate::types::{
 	BoardFundingInfo, DebugInfo, EmergencyExitFeeEstimate, ExitCancelResult,
 	ExitClaimTransaction, ExitProgressStatus, ExitTransactionStatus, ExitVtxo, FeeEstimate,
 	ImportVtxoArgs, LightningInvoice, LightningReceive, LightningSend, LightningSendStatus,
-	Movement, Network, OffboardResult, PaymentMethod, PaymentRequest, PaymentResult,
-	PendingBoard, PresignedExits, RecoveryReport, RecoveryStatus, RemainingExitTransactions,
-	RoundState, Vtxo, VtxoLockHolder, WalletProperties,
+	MaintenanceRefresh, Movement, Network, OffboardResult, PaymentMethod, PaymentRequest,
+	PaymentResult, PendingBoard, PresignedExits, RecoveryReport, RecoveryStatus,
+	RemainingExitTransactions, RoundState, RoundStatus, Vtxo, VtxoLockHolder, WalletProperties,
 };
 use crate::wasm::db::indexed_db_client;
 use crate::wasm::{amount_sats_from_js, fee_rate_sat_per_vb_from_js};
@@ -842,14 +842,24 @@ impl Wallet {
 
 	// -- Refresh --------------------------------------------------------------
 
+	/// Refresh the given VTXOs in the next round and wait until the round
+	/// ends. Returns the status of the round, or `undefined` when nothing was
+	/// refreshed. A round that fails or is canceled returns an error.
 	#[wasm_bindgen(js_name = refreshVtxos)]
-	pub async fn refresh_vtxos(&self, vtxoIds: Vec<String>) -> Result<Option<String>, JsError> {
-		Ok(self.core.refresh_vtxos(vtxoIds).await?)
+	pub async fn refresh_vtxos(
+		&self,
+		vtxoIds: Vec<String>,
+	) -> Result<Option<Ts<RoundStatus>>, JsError> {
+		Ok(self.core.refresh_vtxos(vtxoIds).await?.map(|v| v.into_ts()).transpose()?)
 	}
 
+	/// Refresh the VTXOs that need it, as the config's `autoRefreshStrategy`
+	/// says. Returns the refresh it made, or `undefined` when nothing was
+	/// refreshed. A self-signed round that fails or is canceled returns an
+	/// error.
 	#[wasm_bindgen(js_name = maintenanceRefresh)]
-	pub async fn maintenance_refresh(&self) -> Result<Option<String>, JsError> {
-		Ok(self.core.maintenance_refresh().await?)
+	pub async fn maintenance_refresh(&self) -> Result<Option<Ts<MaintenanceRefresh>>, JsError> {
+		Ok(self.core.maintenance_refresh().await?.map(|v| v.into_ts()).transpose()?)
 	}
 
 	#[wasm_bindgen(js_name = refreshVtxosDelegated)]
