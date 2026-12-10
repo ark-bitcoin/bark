@@ -1,0 +1,7 @@
+- Expose the refresh schedule settings in the wallet config
+  Apps can set `vtxo_refresh_schedule_margin`,
+  `vtxo_refresh_participation_delta` and `vtxo_refresh_schedule_grace`.
+  Before, a `vtxo_refresh_expiry_threshold` that did not fit with their
+  defaults made the wallet fail to open, with an error about fields that
+  apps could not set.
+  [#2962](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2962)
