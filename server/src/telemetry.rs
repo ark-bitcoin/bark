@@ -505,6 +505,7 @@ struct Metrics {
 	fee_rate_using_fallback_gauge: Gauge<u64>,
 	tokio_runtime_delay_histogram: Histogram<u64>,
 	ark_protocol_fee_sat_counter: Counter<u64>,
+	offboard_miner_fee_sat_counter: Counter<u64>,
 	global_labels: Vec<KeyValue>,
 }
 
@@ -843,6 +844,10 @@ impl Metrics {
 			.with_description("Ark protocol fees in sats, labeled by op_type. \
 				For lightning_send the value is the net margin (quoted fee - routing fee).")
 			.build();
+		let offboard_miner_fee_sat_counter = meter.u64_counter("offboard_miner_fee_sat")
+			.with_description("Miner fees in sats Second paid on committed offboard txs. \
+				Part of the offboard fee in ark_protocol_fee_sat.")
+			.build();
 
 		// log the current server version
 		meter.u64_counter("server_version_counter").build().add(
@@ -936,6 +941,7 @@ impl Metrics {
 			fee_rate_using_fallback_gauge,
 			tokio_runtime_delay_histogram,
 			ark_protocol_fee_sat_counter,
+			offboard_miner_fee_sat_counter,
 			global_labels,
 		}
 	}
@@ -1402,6 +1408,13 @@ pub fn add_offboard(volume_sats: u64) {
 		let attrs = m.with_global_labels([KeyValue::new(USER_AGENT_NAME, current_user_agent_name())]);
 		m.offboard_counter.add(1, &attrs);
 		m.offboard_volume.add(volume_sats, &attrs);
+	}
+}
+
+/// Record the miner fee of an offboard tx, once, when it's committed.
+pub fn add_offboard_miner_fee(fee_sat: u64) {
+	if let Some(m) = TELEMETRY.get() {
+		m.offboard_miner_fee_sat_counter.add(fee_sat, m.global_labels());
 	}
 }
 

@@ -127,7 +127,7 @@ impl Server {
 					Ok(txs) => {
 						let mut guard = self.rounds_wallet.lock().await;
 						for tx in txs {
-							if let Err(e) = self.commit_offboard(&mut guard, &tx.tx, tx.txid, tx.user_fee_sat).await {
+							if let Err(e) = self.commit_offboard(&mut guard, &tx.tx, tx.txid, tx.user_fee_sat, tx.onchain_fee_sat).await {
 								warn!("Failed to commit pending offboard {}: {:#}", tx.txid, e);
 							}
 						}
@@ -401,6 +401,7 @@ impl Server {
 		offboard_tx: &Transaction,
 		offboard_txid: Txid,
 		user_fee_sat: Option<u64>,
+		onchain_fee_sat: u64,
 	) -> anyhow::Result<()> {
 		wallet.commit_tx(offboard_tx);
 		wallet.persist().await
@@ -419,6 +420,7 @@ impl Server {
 					crate::telemetry::ArkFeeOp::Offboard, user_fee_sat, None,
 				);
 			}
+			crate::telemetry::add_offboard_miner_fee(onchain_fee_sat);
 		}
 		Ok(())
 	}
@@ -527,7 +529,9 @@ impl Server {
 		// nb catch the error and don't return it, as it might contain the signed offboard tx
 		let vtxo_refs = vtxos.iter().map(|v| &v.vtxo).collect::<Vec<_>>();
 		let user_fee_sat = user_fee.to_sat();
-		if let Err(e) = self.db.write(async |t| t.register_offboard(&vtxo_refs, &signed_tx, &forfeit_txs, user_fee_sat).await).await {
+		if let Err(e) = self.db.write(async |t| t.register_offboard(
+			&vtxo_refs, &signed_tx, &forfeit_txs, user_fee_sat, onchain_fee.to_sat(),
+		).await).await {
 			error!("Failed to register offboard {} in db: {:#}", offboard_txid, e);
 			bail!("failed to register offboard in db, please start over");
 		}
@@ -553,7 +557,9 @@ impl Server {
 		// wallet_commit FALSE->TRUE transition. If we crash between
 		// register_offboard and mark_offboard_committed here, the retry task
 		// picks it up and records exactly once via the same transition.
-		if let Err(e) = self.commit_offboard(&mut wallet_guard, &signed_tx, offboard_txid, Some(user_fee_sat)).await {
+		if let Err(e) = self.commit_offboard(
+			&mut wallet_guard, &signed_tx, offboard_txid, Some(user_fee_sat), onchain_fee.to_sat(),
+		).await {
 			// we will later retry
 			slog!(CommitOffboardFailed, offboard_txid, error: format!("{:#}", e),
 				input_vtxos: input_vtxos.to_vec(),

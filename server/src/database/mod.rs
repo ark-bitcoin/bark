@@ -84,12 +84,13 @@ enum AdvisoryLock {
 }
 
 /// An uncommitted offboard fetched for the retry-task commit path. Carries
-/// `user_fee_sat` so `commit_offboard` can record fee telemetry at the same
-/// site that flips `wallet_commit` from FALSE to TRUE.
+/// `user_fee_sat` and `onchain_fee_sat` so `commit_offboard` can record fee
+/// telemetry at the same site that flips `wallet_commit` from FALSE to TRUE.
 pub struct StoredUncommittedOffboard {
 	pub txid: Txid,
 	pub tx: Transaction,
 	pub user_fee_sat: Option<u64>,
+	pub onchain_fee_sat: u64,
 }
 
 /// A stored mailbox entry.
@@ -994,6 +995,7 @@ impl<'t> Tx<'t> {
 		offboard_tx: &Transaction,
 		forfeit_result: &OffboardForfeitResult,
 		user_fee_sat: u64,
+		onchain_fee_sat: u64,
 	) -> anyhow::Result<()>
 	where
 		P: ark::vtxo::Policy,
@@ -1002,12 +1004,15 @@ impl<'t> Tx<'t> {
 		let offboard_txid_str = offboard_txid.to_string();
 		let offboard_tx_bytes = bitcoin::consensus::serialize(offboard_tx);
 		let user_fee_sat_i64 = i64::try_from(user_fee_sat)?;
+		let onchain_fee_sat_i64 = i64::try_from(onchain_fee_sat)?;
 
 		let stmt = self.prepare_typed(
-			"INSERT INTO offboards (txid, signed_tx, wallet_commit, created_at, user_fee_sat)
-			VALUES ($1, $2, FALSE, NOW(), $3);",
-			&[Type::TEXT, Type::BYTEA, Type::INT8]).await?;
-		self.execute(&stmt, &[&offboard_txid_str, &offboard_tx_bytes, &user_fee_sat_i64]).await?;
+			"INSERT INTO offboards (txid, signed_tx, wallet_commit, created_at, user_fee_sat, onchain_fee_sat)
+			VALUES ($1, $2, FALSE, NOW(), $3, $4);",
+			&[Type::TEXT, Type::BYTEA, Type::INT8, Type::INT8]).await?;
+		self.execute(&stmt, &[
+			&offboard_txid_str, &offboard_tx_bytes, &user_fee_sat_i64, &onchain_fee_sat_i64,
+		]).await?;
 
 		// update the virtual tx tree
 		let connector_txs = forfeit_result.connector_tx.iter().cloned();
@@ -1062,7 +1067,8 @@ impl<'t> Tx<'t> {
 
 	pub async fn get_uncommitted_offboards(&self) -> anyhow::Result<Vec<StoredUncommittedOffboard>> {
 		let stmt = self.prepare_typed(
-			"SELECT txid, signed_tx, user_fee_sat FROM offboards WHERE wallet_commit IS FALSE;", &[],
+			"SELECT txid, signed_tx, user_fee_sat, onchain_fee_sat FROM offboards
+			WHERE wallet_commit IS FALSE;", &[],
 		).await?;
 		let rows = self.query(&stmt, &[]).await?;
 		let mut ret = Vec::with_capacity(rows.len());
@@ -1072,6 +1078,8 @@ impl<'t> Tx<'t> {
 				tx: deserialize(row.get("signed_tx")).expect("corrupt db: invalid tx"),
 				user_fee_sat: row.get::<_, Option<i64>>("user_fee_sat")
 					.map(|v| u64::try_from(v).expect("negative user_fee_sat in offboards row")),
+				onchain_fee_sat: u64::try_from(row.get::<_, i64>("onchain_fee_sat"))
+					.expect("negative onchain_fee_sat in offboards row"),
 			});
 		}
 		Ok(ret)
