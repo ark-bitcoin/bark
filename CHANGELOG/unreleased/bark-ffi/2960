@@ -1,0 +1,7 @@
+- Expose the missing `ArkInfo` fields
+  Apps can check a board, refresh or offboard against the Ark server's
+  limits before they send it, and show its terms of service link.
+  [#2960](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2960)
+  - Added `max_board_amount_sats`, `max_round_amount_sats`,
+    `max_round_participation_inputs`, `max_offboard_inputs`,
+    `mailbox_pubkey` and `tos_link`
