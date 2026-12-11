@@ -680,12 +680,22 @@ impl Wallet {
 	// Refresh
 	// ------------------------------------------------------------------------
 
-	pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> Result<Option<String>, Error> {
+	/// Refresh the given VTXOs in the next round and wait until the round
+	/// ends. Returns the status of the round, or `None` when nothing was
+	/// refreshed. A round that fails or is canceled returns an error.
+	pub async fn refresh_vtxos(
+		&self,
+		vtxo_ids: Vec<String>,
+	) -> Result<Option<types::RoundStatus>, Error> {
 		let core = self.core.clone();
 		run_async(async move { core.refresh_vtxos(vtxo_ids).await }).await
 	}
 
-	pub async fn maintenance_refresh(&self) -> Result<Option<String>, Error> {
+	/// Refresh the VTXOs that need it, as the config's `auto_refresh_strategy`
+	/// says. Returns the refresh it made, or `None` when nothing was
+	/// refreshed. A self-signed round that fails or is canceled returns an
+	/// error.
+	pub async fn maintenance_refresh(&self) -> Result<Option<types::MaintenanceRefresh>, Error> {
 		let core = self.core.clone();
 		run_async(async move { core.maintenance_refresh().await }).await
 	}

@@ -13,7 +13,6 @@ use ark::{ProtocolEncoding, VtxoId};
 
 use bark::WalletSeed;
 use bark::onchain::OnchainWalletTrait;
-use bark::refresh::MaintenanceRefresh;
 use bark::persist::BarkPersister;
 
 use crate::config::Config;
@@ -1241,7 +1240,13 @@ impl Wallet {
 	// Refresh
 	// ------------------------------------------------------------------------
 
-	pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> Result<Option<String>, Error> {
+	/// Refresh the given VTXOs in the next round and wait until the round
+	/// ends. Returns the status of the round, or `None` when nothing was
+	/// refreshed. A round that fails or is canceled returns an error.
+	pub async fn refresh_vtxos(
+		&self,
+		vtxo_ids: Vec<String>,
+	) -> Result<Option<types::RoundStatus>, Error> {
 		let ids: Result<Vec<_>, _> = vtxo_ids
 			.iter()
 			.map(|id| {
@@ -1249,18 +1254,16 @@ impl Wallet {
 			})
 			.collect();
 		let result = self.inner.refresh_vtxos(ids?).await?;
-		Ok(result.map(|s| format!("{:?}", s)))
+		Ok(result.map(Into::into))
 	}
 
 	/// Refresh the VTXOs that need it, as the config's auto-refresh strategy
-	/// says. Returns the status of the round for a self-signed refresh, or the
-	/// round state id of a delegated one.
-	pub async fn maintenance_refresh(&self) -> Result<Option<String>, Error> {
+	/// says. Returns the refresh it made, or `None` when nothing was
+	/// refreshed. A self-signed round that fails or is canceled returns an
+	/// error.
+	pub async fn maintenance_refresh(&self) -> Result<Option<types::MaintenanceRefresh>, Error> {
 		let result = self.inner.maintenance_refresh().await?;
-		Ok(result.map(|r| match r {
-			MaintenanceRefresh::SelfSigned(status) => format!("{:?}", status),
-			MaintenanceRefresh::Delegated(state_id) => state_id.to_string(),
-		}))
+		Ok(result.map(Into::into))
 	}
 
 	pub async fn refresh_vtxos_delegated(
