@@ -253,7 +253,13 @@ pub struct TryClaimAllLightningReceivesArgs {
 pub struct OpenWalletArgs {
 	/// Whether to run the background daemon
 	///
-	/// When disabled, you must manually call `Wallet::sync` to sync the wallet.
+	/// The daemon syncs the wallet, refreshes VTXOs that are close to expiry
+	/// as the config's `autoRefreshStrategy` says, and progresses emergency
+	/// exits. When disabled, nothing does this in the background. Call `sync`
+	/// regularly: it keeps a refresh scheduled with the Ark server for each
+	/// VTXO, which runs before the VTXO expires. Call `maintenance` to refresh
+	/// VTXOs that are close to expiry, and call `progressExits` while an
+	/// emergency exit is in progress.
 	///
 	/// Default: true
 	#[tsify(optional)]

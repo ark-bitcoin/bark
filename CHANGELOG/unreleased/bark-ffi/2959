@@ -1,0 +1,5 @@
+- Correct the `WalletOpenArgs` and `stop_daemon_wait` docs
+  The `run_daemon` doc now says what the daemon does and what apps must call
+  without it. Apps must call `stop_daemon_wait` before they open a wallet
+  again right after they release it.
+  [#2959](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2959)
