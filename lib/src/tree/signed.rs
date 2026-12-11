@@ -9,7 +9,7 @@ use bitcoin::{
 };
 use bitcoin::secp256k1::{schnorr, Keypair, PublicKey, XOnlyPublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
-use secp256k1_musig::musig::{AggregatedNonce, PartialSignature, PublicNonce, SecretNonce};
+use secp256k1_musig::musig::{AggregatedNonce, KeyAggCache, PartialSignature, PublicNonce, SecretNonce};
 
 use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt, TransactionExt, TxOutExt};
 
@@ -541,6 +541,8 @@ pub struct UnsignedVtxoTree {
 	/// Sighashes for the only input of the tx for all internal nodes,
 	/// leaves to root.
 	pub internal_sighashes: Vec<TapSighash>,
+	/// Tweaked key aggregation for all internal nodes, leaves to root.
+	internal_key_aggs: Vec<KeyAggCache>,
 
 	tree: Tree,
 }
@@ -575,7 +577,17 @@ impl UnsignedVtxoTree {
 			).expect("sighash error")
 		}).collect();
 
-		UnsignedVtxoTree { spec, utxo, txs, internal_sighashes, cosign_agg_pks, tree }
+		let internal_key_aggs = tree.iter_internal().map(|node| {
+			let cosign_pubkeys = node.leaves()
+				.filter_map(|i| spec.vtxos[i].cosign_pubkey)
+				.chain(spec.global_cosign_pubkeys.iter().copied());
+			let agg_pk = cosign_agg_pks[node.idx()].x_only_public_key().0;
+			let taptweak = spec.internal_taproot(agg_pk).tap_tweak().to_byte_array();
+			musig::tweaked_key_agg(cosign_pubkeys, taptweak).0
+		}).collect();
+		UnsignedVtxoTree {
+			spec, utxo, txs, internal_sighashes, cosign_agg_pks, internal_key_aggs, tree,
+		}
 	}
 
 	pub fn nb_leaves(&self) -> usize {
@@ -710,19 +722,11 @@ impl UnsignedVtxoTree {
 
 		let sighash = self.internal_sighashes[node.internal_idx()];
 
-		let key_agg = {
-			let cosign_pubkeys = node.leaves()
-				.filter_map(|i| self.spec.vtxos[i].cosign_pubkey)
-				.chain(self.spec.global_cosign_pubkeys.iter().copied());
-			let agg_pk = self.cosign_agg_pks[node.idx()].x_only_public_key().0;
-			let taproot = self.spec.internal_taproot(agg_pk);
-			let taptweak = taproot.tap_tweak().to_byte_array();
-			musig::tweaked_key_agg(cosign_pubkeys, taptweak).0
-		};
+		let key_agg = &self.internal_key_aggs[node.internal_idx()];
 		let agg_nonce = agg_nonces.get(node.internal_idx())
 			.ok_or(CosignSignatureError::NotEnoughNonces)?;
-		let session = musig::Session::new(&key_agg, *agg_nonce, &sighash.to_byte_array());
-		let ok = session.partial_verify(&key_agg, &part_sig, &pub_nonce, musig::pubkey_to(pk));
+		let session = musig::Session::new(key_agg, *agg_nonce, &sighash.to_byte_array());
+		let ok = session.partial_verify(key_agg, &part_sig, &pub_nonce, musig::pubkey_to(pk));
 		if !ok {
 			return Err(CosignSignatureError::invalid_sig(pk));
 		}
