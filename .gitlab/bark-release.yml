@@ -21,6 +21,9 @@ parse-versions-bark:
 
 build-bark:
   stage: build
+  # Compiles a lot: keep these on the capped runner (few slots, big memory limit).
+  tags:
+    - heavy
   extends: .bark-release-rules
   needs:
     - job: prechecks

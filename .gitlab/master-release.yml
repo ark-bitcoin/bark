@@ -63,6 +63,9 @@ parse-server-githash:
 
 build-server-githash:
   stage: build
+  # Compiles a lot: keep these on the capped runner (few slots, big memory limit).
+  tags:
+    - heavy
   extends: .master-and-mr-release-rules
   needs:
     - job: prechecks
