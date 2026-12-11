@@ -519,7 +519,7 @@ use server_rpc::{
 use server_rpc::protos::VtxoSpendState;
 use server_rpc::client::{ConnectError, CreateEndpointError};
 
-use crate::chain::{ChainSource, ChainSourceSpec};
+use crate::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use crate::exit::{Exit, ExitError, PresignedExits, RemainingExitTransactions};
 use crate::lock_manager::LockManager;
 use crate::movement::{Movement, MovementId, PaymentMethod};
@@ -894,7 +894,7 @@ impl Default for OpenWalletArgs {
 
 struct WalletInner {
 	/// The chain source the wallet is connected to
-	chain: Arc<ChainSource>,
+	chain: Arc<CachedChainSource>,
 
 	/// Exit subsystem handling unilateral exits and on-chain reconciliation outside Ark rounds.
 	exit: Exit,
@@ -1086,7 +1086,7 @@ impl Wallet {
 	}
 
 	/// Access the server's chain source
-	pub fn chain(&self) -> &Arc<ChainSource> {
+	pub fn chain(&self) -> &Arc<CachedChainSource> {
 		&self.inner.chain
 	}
 
@@ -1482,10 +1482,10 @@ impl Wallet {
 		#[cfg(feature = "socks5-proxy")]
 		let chain_proxy = proxy_for_url(&config.socks5_proxy, chain_source.url())?;
 		let chain_source_client = ChainSource::new(
-			chain_source, properties.network, config.fallback_fee_rate,
+			chain_source, properties.network,
 			#[cfg(feature = "socks5-proxy")] chain_proxy.as_deref(),
 		).await?;
-		let chain = Arc::new(chain_source_client);
+		let chain = Arc::new(CachedChainSource::new(chain_source_client, config.fallback_fee_rate));
 		chain.require_version().await
 			.context("provided chain source doesn't meet version requirement")?;
 
@@ -1581,7 +1581,7 @@ impl Wallet {
 			server_mailbox_pubkey: None,
 		}).await.unwrap();
 
-		let chain = Arc::new(ChainSource::offline_for_test(network));
+		let chain = Arc::new(CachedChainSource::offline_for_test(network));
 		let notifications = NotificationDispatch::new();
 		let movements = Arc::new(MovementManager::new(db.clone(), notifications.clone()));
 		let exit = Exit::new(db.clone(), chain.clone(), movements.clone()).await.unwrap();

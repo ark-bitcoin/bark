@@ -6,7 +6,7 @@ use gloo_net::http::Request;
 use bark::persist::adaptor::indexed_db::IndexedDbClient;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bark::persist::BarkPersister;
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bark::lock_manager::{LockManager, web_locks::WebLockManager};
 use bark::{Config, OpenWalletArgs, Wallet, WalletSeed};
 
@@ -78,12 +78,13 @@ impl Drop for WasmWallet {
 	}
 }
 
-pub(crate) async fn esplora_chain_source() -> ChainSource {
+pub(crate) async fn esplora_chain_source() -> CachedChainSource {
 	let spec = ChainSourceSpec::Esplora {
 		url: env!("ARK_ESPLORA_URL").into(),
 	};
-	ChainSource::new(spec, bitcoin::Network::Regtest, None).await
-		.expect("failed to create chain source")
+	let chain = ChainSource::new(spec, bitcoin::Network::Regtest).await
+		.expect("failed to create chain source");
+	CachedChainSource::new(chain, None)
 }
 
 pub async fn generate_blocks(n: u32) -> u64 {

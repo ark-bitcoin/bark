@@ -352,7 +352,7 @@ async fn funding_conflict(
 		return Ok(conflict);
 	}
 	let funding_txid = stored.funding_psbt.unsigned_tx.compute_txid();
-	match wallet.inner.chain.tx_status(funding_txid).await {
+	match wallet.inner.chain.refresh_tx_status(funding_txid).await {
 		Ok(TxStatus::NotFound) => Ok(FundingConflict::Fatal),
 		Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)) => Ok(FundingConflict::None),
 		Err(e) => Ok(FundingConflict::Undecided(format!(

@@ -909,6 +909,11 @@ impl TestContext {
 		// notification as one of ours.
 		let mut movements = wallet.subscribe_notifications().movements();
 
+		// The board expiry is computed from the tip, which the test may have moved.
+		// The server checks the expiry against its own tip, so it must catch up first.
+		self.await_block_count_sync().await;
+		wallet.chain().invalidate_caches().await;
+
 		let mut pending = std::collections::HashSet::new();
 		let mut vtxo_ids = Vec::with_capacity(amounts.len());
 		for amount in amounts {

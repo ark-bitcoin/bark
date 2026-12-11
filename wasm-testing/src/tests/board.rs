@@ -50,6 +50,7 @@ async fn test_board() {
 
 	// Confirm the board transaction.
 	generate_blocks(BOARD_CONFIRMATIONS).await;
+	wallet.chain().invalidate_caches().await;
 
 	// Register the confirmed board with the server.
 	wallet.sync_pending_boards().await.expect("failed to sync boards");

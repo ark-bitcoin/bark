@@ -9,7 +9,7 @@ use ark::vtxo::Full;
 use ark::Vtxo;
 use bitcoin_ext::{BlockDelta, BlockHeight, TransactionExt, TxStatus};
 
-use crate::chain::{BroadcastError, ChainSource};
+use crate::chain::{BroadcastError, CachedChainSource};
 use crate::exit::models::{
 	ChildTransactionInfo, ExitChildStatus, ExitError, ExitTransactionPackage, ExitTxOrigin, FeeInfo,
 	TransactionInfo,
@@ -26,7 +26,7 @@ const SPEND_CONFIRMATIONS: BlockDelta = BlockDelta::new(6);
 
 pub struct ExitTransactionManager {
 	persister: Arc<dyn BarkPersister>,
-	chain_source: Arc<ChainSource>,
+	chain_source: Arc<CachedChainSource>,
 	packages: Vec<Arc<RwLock<ExitTransactionPackage>>>,
 	index: HashMap<Txid, Weak<RwLock<ExitTransactionPackage>>>,
 	status: HashMap<Txid, TxStatus>,
@@ -38,7 +38,7 @@ pub struct ExitTransactionManager {
 impl ExitTransactionManager {
 	pub fn new(
 		persister: Arc<dyn BarkPersister>,
-		chain_source: Arc<ChainSource>,
+		chain_source: Arc<CachedChainSource>,
 	) -> anyhow::Result<Self> {
 		Ok(ExitTransactionManager {
 			persister,
@@ -550,8 +550,10 @@ impl ExitTransactionManager {
 			.map_err(|e| ExitError::TipRetrievalFailure { error: e.to_string() })
 	}
 
+	/// Fetches the status of `txid` from the chain. The manager keeps its own statuses, so
+	/// each fetch must bypass the cache of the chain source.
 	async fn get_tx_status(&self, txid: Txid) -> anyhow::Result<TxStatus, ExitError> {
-		self.chain_source.tx_status(txid).await
+		self.chain_source.refresh_tx_status(txid).await
 			.map_err(|e| ExitError::TransactionRetrievalFailure { txid, error: e.to_string() })
 	}
 
@@ -817,7 +819,7 @@ mod test {
 	fn manager() -> (ExitTransactionManager, Connection) {
 		let (path, conn) = in_memory_db();
 		let db = SqliteClient::open(path).unwrap();
-		let chain = Arc::new(ChainSource::offline_for_test(Network::Regtest));
+		let chain = Arc::new(CachedChainSource::offline_for_test(Network::Regtest));
 		(ExitTransactionManager::new(Arc::new(db), chain).unwrap(), conn)
 	}
 

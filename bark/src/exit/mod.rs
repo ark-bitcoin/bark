@@ -156,7 +156,7 @@ use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, P2TR_DUST, TxStatus};
 
 use crate::Wallet;
-use crate::chain::ChainSource;
+use crate::chain::CachedChainSource;
 use crate::exit::bdk::should_rbf;
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::onchain::{MakeCpfpFees, DEFAULT_INCREMENTAL_RELAY_FEE};
@@ -213,7 +213,7 @@ struct UnconfirmedExitParents {
 pub(crate) struct ExitInner {
 	tx_manager: ExitTransactionManager,
 	persister: Arc<dyn BarkPersister>,
-	chain_source: Arc<ChainSource>,
+	chain_source: Arc<CachedChainSource>,
 	movement_manager: Arc<MovementManager>,
 
 	exit_vtxos: Vec<ExitVtxo>,
@@ -463,7 +463,7 @@ pub struct Exit {
 impl Exit {
 	pub(crate) async fn new(
 		persister: Arc<dyn BarkPersister>,
-		chain_source: Arc<ChainSource>,
+		chain_source: Arc<CachedChainSource>,
 		movement_manager: Arc<MovementManager>,
 	) -> anyhow::Result<Exit> {
 		let tx_manager = ExitTransactionManager::new(persister.clone(), chain_source.clone())?;
