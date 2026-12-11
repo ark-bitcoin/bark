@@ -21,6 +21,9 @@ parse-versions-server:
 
 build-server:
   stage: build
+  # Compiles a lot: keep these on the capped runner (few slots, big memory limit).
+  tags:
+    - heavy
   extends: .server-release-rules
   needs:
     - job: prechecks

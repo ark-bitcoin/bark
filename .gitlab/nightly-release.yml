@@ -34,6 +34,9 @@ assign-version:
 
 build-nightly:
   stage: build
+  # Compiles a lot: keep these on the capped runner (few slots, big memory limit).
+  tags:
+    - heavy
   extends: .nightly-rules
   needs:
     - assign-version
