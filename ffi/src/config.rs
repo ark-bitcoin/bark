@@ -67,8 +67,48 @@ pub struct Config {
 	pub bitcoind_user: Option<String>,
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub bitcoind_pass: Option<String>,
+	/// How many blocks before its expiry a VTXO must be refreshed.
+	///
+	/// In the first `vtxo_refresh_schedule_margin` blocks of this window, the
+	/// wallet refreshes the VTXO itself, as `auto_refresh_strategy` says.
+	/// After that, the Ark server runs the scheduled refresh. If the Ark
+	/// server has not run it `vtxo_refresh_schedule_grace` blocks later, the
+	/// refresh is stale and you must exit the VTXO on-chain.
+	///
+	/// Must be more than `vtxo_refresh_schedule_margin`, and at least
+	/// `vtxo_refresh_schedule_margin + vtxo_exit_margin +
+	/// vtxo_refresh_schedule_grace`.
+	///
+	/// Default: 216 blocks (36 hours) on mainnet, 36 on other networks
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub vtxo_refresh_expiry_threshold: Option<u16>,
+	/// How many blocks the wallet gets to refresh a VTXO itself before the
+	/// Ark server runs the scheduled refresh. See
+	/// `vtxo_refresh_expiry_threshold`.
+	///
+	/// Must be at least 12 and less than `vtxo_refresh_expiry_threshold`.
+	///
+	/// Default: 72 blocks (12 hours) on mainnet, 12 on other networks
+	#[cfg_attr(feature = "wasm-web", tsify(optional))]
+	pub vtxo_refresh_schedule_margin: Option<u16>,
+	/// How far apart, in blocks, the expiries of the VTXOs in one scheduled
+	/// refresh can be. The wallet refreshes VTXOs with close expiries
+	/// together, so a VTXO can be refreshed up to this many blocks early.
+	///
+	/// Default: 144 blocks (24 hours) on mainnet, 6 on other networks
+	#[cfg_attr(feature = "wasm-web", tsify(optional))]
+	pub vtxo_refresh_participation_delta: Option<u16>,
+	/// How many blocks late the Ark server can run a scheduled refresh. After
+	/// that, the refresh is stale and you must exit the VTXOs on-chain. See
+	/// `vtxo_refresh_expiry_threshold`.
+	///
+	/// Default: 24 blocks (4 hours) on mainnet, 12 on other networks
+	#[cfg_attr(feature = "wasm-web", tsify(optional))]
+	pub vtxo_refresh_schedule_grace: Option<u16>,
+	/// How many blocks the wallet keeps free to exit a VTXO on-chain when it
+	/// checks time limits.
+	///
+	/// Default: 12 blocks (2 hours)
 	#[cfg_attr(feature = "wasm-web", tsify(optional))]
 	pub vtxo_exit_margin: Option<u16>,
 	/// How the daemon and maintenance refresh the VTXOs that must be
@@ -128,6 +168,9 @@ impl std::fmt::Debug for Config {
 			bitcoind_user,
 			bitcoind_pass,
 			vtxo_refresh_expiry_threshold,
+			vtxo_refresh_schedule_margin,
+			vtxo_refresh_participation_delta,
+			vtxo_refresh_schedule_grace,
 			vtxo_exit_margin,
 			auto_refresh_strategy,
 			board_lifetime,
@@ -150,6 +193,9 @@ impl std::fmt::Debug for Config {
 			.field("bitcoind_user", bitcoind_user)
 			.field("bitcoind_pass", &redact(bitcoind_pass))
 			.field("vtxo_refresh_expiry_threshold", vtxo_refresh_expiry_threshold)
+			.field("vtxo_refresh_schedule_margin", vtxo_refresh_schedule_margin)
+			.field("vtxo_refresh_participation_delta", vtxo_refresh_participation_delta)
+			.field("vtxo_refresh_schedule_grace", vtxo_refresh_schedule_grace)
 			.field("vtxo_exit_margin", vtxo_exit_margin)
 			.field("auto_refresh_strategy", auto_refresh_strategy)
 			.field("board_lifetime", board_lifetime)
@@ -194,6 +240,15 @@ impl Config {
 
 		if let Some(threshold) = self.vtxo_refresh_expiry_threshold {
 			ret.vtxo_refresh_expiry_threshold = threshold.into();
+		}
+		if let Some(margin) = self.vtxo_refresh_schedule_margin {
+			ret.vtxo_refresh_schedule_margin = margin.into();
+		}
+		if let Some(delta) = self.vtxo_refresh_participation_delta {
+			ret.vtxo_refresh_participation_delta = delta.into();
+		}
+		if let Some(grace) = self.vtxo_refresh_schedule_grace {
+			ret.vtxo_refresh_schedule_grace = grace.into();
 		}
 		if let Some(margin) = self.vtxo_exit_margin {
 			ret.vtxo_exit_margin = margin.into();
@@ -262,6 +317,9 @@ mod tests {
 			bitcoind_user: None,
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: None,
+			vtxo_refresh_schedule_margin: None,
+			vtxo_refresh_participation_delta: None,
+			vtxo_refresh_schedule_grace: None,
 			vtxo_exit_margin: None,
 			auto_refresh_strategy: None,
 			board_lifetime: None,
@@ -330,6 +388,20 @@ mod tests {
 		let err = config.into_bark(bitcoin::Network::Regtest)
 			.expect_err("a confirmation count above u16::MAX should be refused");
 		assert!(err.message().contains("offboard_required_confirmations"), "{}", err.message());
+	}
+
+	#[test]
+	fn refresh_schedule_is_forwarded() {
+		let mut config = minimal();
+		config.vtxo_refresh_expiry_threshold = Some(300);
+		config.vtxo_refresh_schedule_margin = Some(100);
+		config.vtxo_refresh_participation_delta = Some(50);
+		config.vtxo_refresh_schedule_grace = Some(30);
+		let cfg = config.into_bark(bitcoin::Network::Regtest).unwrap();
+		assert_eq!(cfg.vtxo_refresh_expiry_threshold.to_u16(), 300);
+		assert_eq!(cfg.vtxo_refresh_schedule_margin.to_u16(), 100);
+		assert_eq!(cfg.vtxo_refresh_participation_delta.to_u16(), 50);
+		assert_eq!(cfg.vtxo_refresh_schedule_grace.to_u16(), 30);
 	}
 
 	#[test]
