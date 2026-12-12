@@ -22,6 +22,7 @@ use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
 use bark::{AutoRefreshStrategy, BarkNetwork, Config, OpenWalletArgs, WalletSeed};
 use bark::actions::{WalletActionCheckpoint as Cp, arkoor_receive, arkoor_send, board, board_legacy, offboard, recovery};
+use bark::actions::htlc::{receive as htlc_receive, send as htlc_send};
 use bark::actions::lightning::{pay, receive};
 use bark::lock_manager::memory::MemoryLockManager;
 use bark::onchain::OnchainWallet;
@@ -361,6 +362,18 @@ impl Bark {
 				recovery::Progress::Xpub { .. } => "Xpub",
 				recovery::Progress::Scanning { .. } => "Scanning",
 				recovery::Progress::Resolving { .. } => "Resolving",
+			}),
+			Cp::HtlcSend(s) => format!("htlc_send.{}", match s.progress {
+				htlc_send::Progress::Cosigning => "Cosigning",
+				htlc_send::Progress::Registration { .. } => "Registration",
+				htlc_send::Progress::Storing { .. } => "Storing",
+				htlc_send::Progress::AwaitingSettlement(_) => "AwaitingSettlement",
+				htlc_send::Progress::Refunding { .. } => "Refunding",
+				htlc_send::Progress::Exiting { .. } => "Exiting",
+			}),
+			Cp::HtlcReceive(r) => format!("htlc_recv.{}", match r.progress {
+				htlc_receive::Progress::Claiming => "Claiming",
+				htlc_receive::Progress::Exiting => "Exiting",
 			}),
 		}).collect::<Vec<_>>();
 		steps.sort();

@@ -31,6 +31,7 @@ pub mod system;
 
 pub(crate) mod bitcoin_blocklist;
 pub mod bitcoind;
+mod htlc;
 mod intman;
 pub mod ln;
 pub mod nursery;

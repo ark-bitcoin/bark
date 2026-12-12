@@ -48,11 +48,12 @@ impl Migration for Migration0021 {
 				.context("failed to decode vtxo state")?;
 
 			let is_htlc = match vtxo.policy() {
-				VtxoPolicy::Pubkey(_) => false,
 				VtxoPolicy::ServerHtlcSend(_) => true,
 				VtxoPolicy::ServerHtlcRecv(_) => true,
 				VtxoPolicy::ServerHtlcSend_v0(_) => true,
 				VtxoPolicy::ServerHtlcRecv_v0(_) => true,
+				// this migration only concerns lightning (server) htlcs
+				_ => false,
 			};
 			let movement_id = match (is_htlc, state) {
 				(true, VtxoState::Locked { holder: Some(VtxoLockHolder::Movement { id }) }) => id,

@@ -515,6 +515,219 @@ impl Into<VtxoClause> for HashSignClause_v0 {
 	}
 }
 
+/// A clause that allows to sign and spend the UTXO after an absolute
+/// timelock.
+///
+/// Its tapscript is valid miniscript, unlike that of [TimelockSignClause].
+/// The timelock height must not be zero, a clause with a zero timelock
+/// cannot be spent.
+#[derive(Debug, Clone)]
+#[allow(non_camel_case_types)]
+pub struct TimelockSignClause_v2 {
+	pub pubkey: PublicKey,
+	pub timelock_height: BlockHeight,
+}
+
+impl TimelockSignClause_v2 {
+	/// Returns the absolute locktime for this clause.
+	pub fn locktime(&self) -> LockTime {
+		self.timelock_height.to_locktime().expect("timelock height is valid")
+	}
+}
+
+impl TapScriptClause for TimelockSignClause_v2 {
+	type WitnessData = schnorr::Signature;
+
+	fn tapscript(&self) -> ScriptBuf {
+		scripts::timelock_sign_v2(self.timelock_height, self.pubkey.x_only_public_key().0)
+	}
+
+	fn witness(
+		&self,
+		signature: &Self::WitnessData,
+		control_block: &ControlBlock,
+	) -> Witness {
+		Witness::from_slice(&[
+			&signature[..],
+			self.tapscript().as_bytes(),
+			&control_block.serialize()[..],
+		])
+	}
+
+	// See `TapScriptClause::witness_size` for the overflow analysis.
+	#[allow(clippy::arithmetic_side_effects)]
+	fn witness_size<G, P: Policy>(&self, vtxo: &Vtxo<G, P>) -> usize {
+		let cb_size = self.control_block(vtxo).size();
+		let tapscript_size = self.tapscript().as_bytes().len();
+
+		1 // byte for the number of witness elements
+		+ 1  // schnorr signature size byte
+		+ SCHNORR_SIGNATURE_SIZE // schnorr sig bytes
+		+ VarInt::from(tapscript_size).size()  // tapscript size bytes
+		+ tapscript_size // tapscript bytes
+		+ VarInt::from(cb_size).size()  // control block size bytes
+		+ cb_size // control block bytes
+	}
+}
+
+impl Into<VtxoClause> for TimelockSignClause_v2 {
+	fn into(self) -> VtxoClause {
+		VtxoClause::TimelockSign_v2(self)
+	}
+}
+
+/// A clause that allows to sign and spend the UTXO after a relative
+/// timelock, with an additional absolute one.
+///
+/// Its tapscript is valid miniscript, unlike that of
+/// [DelayedTimelockSignClause]. The timelock height and the block delta must
+/// not be zero, a clause with a zero timelock cannot be spent.
+#[derive(Debug, Clone)]
+#[allow(non_camel_case_types)]
+pub struct DelayedTimelockSignClause_v2 {
+	pub pubkey: PublicKey,
+	pub timelock_height: BlockHeight,
+	pub block_delta: BlockDelta,
+}
+
+impl DelayedTimelockSignClause_v2 {
+	/// Returns the input sequence for this clause.
+	pub fn sequence(&self) -> Sequence {
+		self.block_delta.into()
+	}
+
+	/// Returns the absolute locktime for this clause.
+	pub fn locktime(&self) -> LockTime {
+		self.timelock_height.to_locktime().expect("timelock height is valid")
+	}
+}
+
+impl TapScriptClause for DelayedTimelockSignClause_v2 {
+	type WitnessData = schnorr::Signature;
+
+	fn tapscript(&self) -> ScriptBuf {
+		scripts::delay_timelock_sign_v2(
+			self.block_delta,
+			self.timelock_height,
+			self.pubkey.x_only_public_key().0,
+		)
+	}
+
+	fn witness(
+		&self,
+		signature: &Self::WitnessData,
+		control_block: &ControlBlock,
+	) -> Witness {
+		Witness::from_slice(&[
+			&signature[..],
+			self.tapscript().as_bytes(),
+			&control_block.serialize()[..],
+		])
+	}
+
+	// See `TapScriptClause::witness_size` for the overflow analysis.
+	#[allow(clippy::arithmetic_side_effects)]
+	fn witness_size<G, P: Policy>(&self, vtxo: &Vtxo<G, P>) -> usize {
+		let cb_size = self.control_block(vtxo).size();
+		let tapscript_size = self.tapscript().as_bytes().len();
+
+		1 // byte for the number of witness elements
+		+ 1  // schnorr signature size byte
+		+ SCHNORR_SIGNATURE_SIZE // schnorr sig bytes
+		+ VarInt::from(tapscript_size).size()  // tapscript size bytes
+		+ tapscript_size // tapscript bytes
+		+ VarInt::from(cb_size).size()  // control block size bytes
+		+ cb_size // control block bytes
+	}
+}
+
+impl Into<VtxoClause> for DelayedTimelockSignClause_v2 {
+	fn into(self) -> VtxoClause {
+		VtxoClause::DelayedTimelockSign_v2(self)
+	}
+}
+
+/// A clause that allows to sign and spend the UTXO after a relative
+/// timelock, if preimage matching the hash is provided.
+///
+/// Its tapscript is valid miniscript, unlike that of [HashDelaySignClause].
+/// The block delta must not be zero, a clause with a zero timelock cannot be
+/// spent.
+#[derive(Debug, Clone)]
+#[allow(non_camel_case_types)]
+pub struct HashDelaySignClause_v2 {
+	pub pubkey: PublicKey,
+	pub hash: sha256::Hash,
+	pub block_delta: BlockDelta,
+}
+
+impl HashDelaySignClause_v2 {
+	/// Returns the input sequence for this clause.
+	pub fn sequence(&self) -> Sequence {
+		self.block_delta.into()
+	}
+
+	/// Try to extract the preimage from a witness that spends this clause.
+	///
+	/// See [HashDelaySignClause::extract_preimage_from_witness] for why it
+	/// looks at every witness item.
+	pub fn extract_preimage_from_witness(
+		witness: &Witness,
+		payment_hash: PaymentHash,
+	) -> Option<Preimage> {
+		HashDelaySignClause::extract_preimage_from_witness(witness, payment_hash)
+	}
+}
+
+impl TapScriptClause for HashDelaySignClause_v2 {
+	type WitnessData = (schnorr::Signature, [u8; 32]);
+
+	fn tapscript(&self) -> ScriptBuf {
+		scripts::hash_delay_sign_v2(
+			self.hash,
+			self.block_delta,
+			self.pubkey.x_only_public_key().0,
+		)
+	}
+
+	fn witness(
+		&self,
+		data: &Self::WitnessData,
+		control_block: &ControlBlock,
+	) -> Witness {
+		let (signature, preimage) = data;
+		Witness::from_slice(&[
+			&signature[..],
+			&preimage[..],
+			self.tapscript().as_bytes(),
+			&control_block.serialize()[..],
+		])
+	}
+
+	// See `TapScriptClause::witness_size` for the overflow analysis.
+	#[allow(clippy::arithmetic_side_effects)]
+	fn witness_size<G, P: Policy>(&self, vtxo: &Vtxo<G, P>) -> usize {
+		let cb_size = self.control_block(vtxo).size();
+		let tapscript_size = self.tapscript().as_bytes().len();
+
+		1 // byte for the number of witness elements
+		+ 1  // schnorr signature size byte
+		+ SCHNORR_SIGNATURE_SIZE // schnorr sig bytes
+		+ 1  // preimage size byte
+		+ 32 // preimage bytes
+		+ VarInt::from(tapscript_size).size()  // tapscript size bytes
+		+ tapscript_size // tapscript bytes
+		+ VarInt::from(cb_size).size()  // control block size bytes
+		+ cb_size // control block bytes
+	}
+}
+
+impl Into<VtxoClause> for HashDelaySignClause_v2 {
+	fn into(self) -> VtxoClause {
+		VtxoClause::HashDelaySign_v2(self)
+	}
+}
+
 #[derive(Debug, Clone)]
 pub enum VtxoClause {
 	DelayedSign(DelayedSignClause),
@@ -526,6 +739,12 @@ pub enum VtxoClause {
 	HashDelaySign_v0(HashDelaySignClause_v0),
 	#[allow(non_camel_case_types)]
 	HashSign_v0(HashSignClause_v0),
+	#[allow(non_camel_case_types)]
+	TimelockSign_v2(TimelockSignClause_v2),
+	#[allow(non_camel_case_types)]
+	DelayedTimelockSign_v2(DelayedTimelockSignClause_v2),
+	#[allow(non_camel_case_types)]
+	HashDelaySign_v2(HashDelaySignClause_v2),
 }
 
 impl VtxoClause {
@@ -539,6 +758,9 @@ impl VtxoClause {
 			Self::HashSign(c) => c.pubkey,
 			Self::HashDelaySign_v0(c) => c.pubkey,
 			Self::HashSign_v0(c) => c.pubkey,
+			Self::TimelockSign_v2(c) => c.pubkey,
+			Self::DelayedTimelockSign_v2(c) => c.pubkey,
+			Self::HashDelaySign_v2(c) => c.pubkey,
 		}
 	}
 
@@ -553,6 +775,9 @@ impl VtxoClause {
 			Self::HashSign(c) => c.tapscript(),
 			Self::HashDelaySign_v0(c) => c.tapscript(),
 			Self::HashSign_v0(c) => c.tapscript(),
+			Self::TimelockSign_v2(c) => c.tapscript(),
+			Self::DelayedTimelockSign_v2(c) => c.tapscript(),
+			Self::HashDelaySign_v2(c) => c.tapscript(),
 		}
 	}
 
@@ -566,6 +791,9 @@ impl VtxoClause {
 			Self::HashSign(_) => None,
 			Self::HashDelaySign_v0(c) => Some(c.sequence()),
 			Self::HashSign_v0(_) => None,
+			Self::TimelockSign_v2(_) => None,
+			Self::DelayedTimelockSign_v2(c) => Some(c.sequence()),
+			Self::HashDelaySign_v2(c) => Some(c.sequence()),
 		}
 	}
 
@@ -579,6 +807,9 @@ impl VtxoClause {
 			Self::HashSign(c) => c.control_block(vtxo),
 			Self::HashDelaySign_v0(c) => c.control_block(vtxo),
 			Self::HashSign_v0(c) => c.control_block(vtxo),
+			Self::TimelockSign_v2(c) => c.control_block(vtxo),
+			Self::DelayedTimelockSign_v2(c) => c.control_block(vtxo),
+			Self::HashDelaySign_v2(c) => c.control_block(vtxo),
 		}
 	}
 
@@ -592,6 +823,9 @@ impl VtxoClause {
 			Self::HashSign(c) => c.witness_size(vtxo),
 			Self::HashDelaySign_v0(c) => c.witness_size(vtxo),
 			Self::HashSign_v0(c) => c.witness_size(vtxo),
+			Self::TimelockSign_v2(c) => c.witness_size(vtxo),
+			Self::DelayedTimelockSign_v2(c) => c.witness_size(vtxo),
+			Self::HashDelaySign_v2(c) => c.witness_size(vtxo),
 		}
 	}
 }
@@ -601,8 +835,8 @@ mod tests {
 	use std::str::FromStr;
 
 	use bitcoin::taproot::TaprootSpendInfo;
-	use bitcoin::{Amount, OutPoint, Transaction, TxIn, TxOut, Txid, sighash};
-	use bitcoin::hashes::Hash;
+	use bitcoin::{Amount, OutPoint, Transaction, TxIn, TxOut, Txid, XOnlyPublicKey, sighash};
+	use bitcoin::hashes::{ripemd160, Hash};
 	use bitcoin::key::Keypair;
 	use bitcoin_ext::{TaprootSpendInfoExt, fee};
 
@@ -627,6 +861,9 @@ mod tests {
 			VtxoClause::HashSign(_) => true,
 			VtxoClause::HashDelaySign_v0(_) => true,
 			VtxoClause::HashSign_v0(_) => true,
+			VtxoClause::TimelockSign_v2(_) => true,
+			VtxoClause::DelayedTimelockSign_v2(_) => true,
+			VtxoClause::HashDelaySign_v2(_) => true,
 		}
 	}
 
@@ -1027,5 +1264,155 @@ mod tests {
 
 		// We verify the transaction
 		verify_tx(&[tx_in], 0, &tx).expect("transaction is invalid");
+	}
+
+	/// Spend an output that has the given tapscript as its only leaf, with a
+	/// signature of the user key, and verify the transaction.
+	fn verify_user_spend(
+		tapscript: ScriptBuf,
+		lock_time: LockTime,
+		sequence: Sequence,
+		witness: impl FnOnce(schnorr::Signature, &ControlBlock) -> Witness,
+	) {
+		let (taproot, cb) = taproot_material(tapscript.clone());
+		let tx_in = TxOut {
+			script_pubkey: taproot.script_pubkey(),
+			value: Amount::from_sat(1_000_000),
+		};
+
+		let mut tx = transaction();
+		tx.lock_time = lock_time;
+		tx.input.push(TxIn {
+			previous_output: OutPoint::new(Txid::all_zeros(), 0),
+			script_sig: ScriptBuf::default(),
+			sequence,
+			witness: Witness::new(),
+		});
+
+		let signature = signature(&tx, &tx_in, tapscript);
+		tx.input[0].witness = witness(signature, &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("transaction is invalid");
+	}
+
+	#[test]
+	fn test_timelock_sign_clause_v2() {
+		let clause = TimelockSignClause_v2 {
+			pubkey: USER_KEYPAIR.public_key(),
+			timelock_height: BlockHeight::new(100),
+		};
+		verify_user_spend(
+			clause.tapscript(), clause.locktime(), Sequence::ZERO,
+			|sig, cb| clause.witness(&sig, cb),
+		);
+	}
+
+	#[test]
+	fn test_delayed_timelock_clause_v2() {
+		let clause = DelayedTimelockSignClause_v2 {
+			pubkey: USER_KEYPAIR.public_key(),
+			timelock_height: BlockHeight::new(100),
+			block_delta: BlockDelta::new(24),
+		};
+		verify_user_spend(
+			clause.tapscript(), clause.locktime(), clause.sequence(),
+			|sig, cb| clause.witness(&sig, cb),
+		);
+	}
+
+	#[test]
+	fn test_hash_delay_clause_v2() {
+		let preimage = [42u8; 32];
+		let payment_hash = sha256::Hash::hash(&preimage);
+		let clause = HashDelaySignClause_v2 {
+			pubkey: USER_KEYPAIR.public_key(),
+			hash: payment_hash,
+			block_delta: BlockDelta::new(24),
+		};
+		verify_user_spend(
+			clause.tapscript(), LockTime::ZERO, clause.sequence(),
+			|sig, cb| {
+				let witness = clause.witness(&(sig, preimage), cb);
+				let extracted = HashDelaySignClause_v2::extract_preimage_from_witness(
+					&witness, payment_hash.into(),
+				).expect("no preimage extracted");
+				assert_eq!(extracted.as_ref(), &preimage);
+				witness
+			},
+		);
+	}
+
+	/// Parse the tapscript as sane miniscript and return its string
+	/// representation.
+	fn parse_miniscript(tapscript: &ScriptBuf) -> Result<String, miniscript::Error> {
+		let ms = miniscript::Miniscript::<XOnlyPublicKey, miniscript::Tap>::parse(tapscript)?;
+		assert_eq!(ms.encode(), *tapscript, "miniscript encodes to different bytes");
+		Ok(ms.to_string())
+	}
+
+	#[test]
+	fn v2_clauses_are_miniscript() {
+		let pubkey = USER_KEYPAIR.public_key();
+		let xonly = pubkey.x_only_public_key().0;
+		let hash = sha256::Hash::hash(&[42u8; 32]);
+		let hash160 = ripemd160::Hash::hash(&hash[..]);
+		let timelock_height = BlockHeight::new(100_000);
+		let block_delta = BlockDelta::new(24);
+
+		let clause = TimelockSignClause_v2 { pubkey, timelock_height };
+		assert_eq!(
+			parse_miniscript(&clause.tapscript()).unwrap(),
+			format!("and_v(v:after(100000),pk({}))", xonly),
+		);
+
+		let clause = DelayedTimelockSignClause_v2 { pubkey, timelock_height, block_delta };
+		assert_eq!(
+			parse_miniscript(&clause.tapscript()).unwrap(),
+			format!("and_v(and_v(v:after(100000),v:older(24)),pk({}))", xonly),
+		);
+
+		let clause = HashDelaySignClause_v2 { pubkey, hash, block_delta };
+		assert_eq!(
+			parse_miniscript(&clause.tapscript()).unwrap(),
+			format!("and_v(and_v(v:older(24),v:hash160({})),pk({}))", hash160, xonly),
+		);
+
+		// this clause has no v2 because it is miniscript already
+		let clause = HashSignClause { pubkey, hash };
+		assert_eq!(
+			parse_miniscript(&clause.tapscript()).unwrap(),
+			format!("and_v(v:hash160({}),pk({}))", hash160, xonly),
+		);
+
+		// small timelocks are encoded as a single opcode
+		let clause = DelayedTimelockSignClause_v2 {
+			pubkey,
+			timelock_height: BlockHeight::new(1),
+			block_delta: BlockDelta::new(1),
+		};
+		assert_eq!(
+			parse_miniscript(&clause.tapscript()).unwrap(),
+			format!("and_v(and_v(v:after(1),v:older(1)),pk({}))", xonly),
+		);
+	}
+
+	#[test]
+	fn other_clauses_are_not_miniscript() {
+		let pubkey = USER_KEYPAIR.public_key();
+		let hash = sha256::Hash::hash(&[42u8; 32]);
+		let timelock_height = BlockHeight::new(100_000);
+		let block_delta = BlockDelta::new(24);
+
+		let scripts = [
+			DelayedSignClause { pubkey, block_delta }.tapscript(),
+			TimelockSignClause { pubkey, timelock_height }.tapscript(),
+			DelayedTimelockSignClause { pubkey, timelock_height, block_delta }.tapscript(),
+			HashDelaySignClause { pubkey, hash, block_delta }.tapscript(),
+			HashDelaySignClause_v0 { pubkey, hash, block_delta }.tapscript(),
+			HashSignClause_v0 { pubkey, hash }.tapscript(),
+		];
+		for script in scripts {
+			parse_miniscript(&script).expect_err("clause is miniscript");
+		}
 	}
 }

@@ -1,6 +1,7 @@
 pub mod exits;
 pub mod fees;
 pub mod history;
+pub mod htlcs;
 pub mod lightning;
 pub mod message;
 pub mod notifications;
@@ -27,6 +28,7 @@ pub fn router(state: &Arc<ServerState>) -> Router<Arc<ServerState>> {
 		.nest("/exits", authed_router(state, exits::router()))
 		.nest("/fees", authed_router(state, fees::router()))
 		.nest("/history", authed_router(state, history::router()))
+		.nest("/htlcs", authed_router(state, htlcs::router()))
 		.nest("/message", authed_router(state, message::router()))
 		.nest("/wallet", authed_router(state, wallet::router()))
 		.nest("/bitcoin", authed_router(state, bitcoin::router()))

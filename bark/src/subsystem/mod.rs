@@ -28,6 +28,9 @@ impl Subsystem {
 	/// The built-in arkoor subsystem
 	pub const ARKOOR: Subsystem = Subsystem::new("bark.arkoor");
 
+	/// The subsystem for htlc contracts between two users.
+	pub const HTLC: Subsystem = Subsystem::new("bark.htlc");
+
 	/// The built-in board subsystem
 	pub const BOARD: Subsystem = Subsystem::new("bark.board");
 

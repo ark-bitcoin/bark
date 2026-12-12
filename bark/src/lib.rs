@@ -454,6 +454,7 @@ mod arkoor;
 mod balance;
 mod board;
 mod config;
+mod htlc;
 mod daemon;
 mod fees;
 mod import;
@@ -470,9 +471,6 @@ mod utils;
 
 pub use self::arkoor::{ArkoorCreateResult, ArkoorAddressError};
 pub use self::balance::{Balance, BalanceSummary};
-pub use self::payment_request::{
-	AvailablePaymentMethod, PaymentInitOutput, PaymentMethodParsingError, PaymentRequest,
-};
 pub use self::config::{
 	AutoRefreshStrategy, BarkNetwork, Config, DaemonConfig, DEFAULT_VTXO_KEY_GAP_LIMIT,
 	MAX_VTXO_KEY_GAP_LIMIT,
@@ -484,6 +482,9 @@ pub use self::import::{ImportVtxoArgs, ImportVtxoError};
 pub use self::notification::{WalletNotification, NotificationStream};
 pub use self::board::{BoardBuilder, BoardFundingSession};
 pub use self::offboard::OffboardResult;
+pub use self::payment_request::{
+	AvailablePaymentMethod, PaymentInitOutput, PaymentMethodParsingError, PaymentRequest,
+};
 pub use self::recovery::{MAX_RECOVERY_ATTEMPTS, RecoveryReport, RecoveryReportEntry, RecoveryStatus};
 pub use self::utils::url_with_default_https_scheme;
 pub use self::vtxo::WalletVtxo;
@@ -2261,6 +2262,11 @@ impl Wallet {
 			async {
 				if let Err(e) = self.sync_pending_arkoor_receives().await {
 					warn!("Error syncing pending arkoor receives: {:#}", e);
+				}
+			},
+			async {
+				if let Err(e) = self.sync_pending_htlcs().await {
+					warn!("Error syncing pending htlcs: {:#}", e);
 				}
 			},
 			async {

@@ -198,6 +198,30 @@ impl<G, P: Policy> VtxoState<G, P> {
 		self.check_state_spendable(chain_tip)
 	}
 
+	/// Whether this htlc vtxo may be spent through one of its cosigned
+	/// claim or refund clauses, tolerating a vtxo that was already
+	/// OOR-spent by the same `oor_txid` (idempotent cosign retry).
+	///
+	/// Deliberately not reachable through [Self::check_spendable]: the htlc
+	/// claim and refund RPCs are the only places where an htlc vtxo is the
+	/// expected input.
+	pub fn check_htlc_spendable_for_oor(
+		&self,
+		chain_tip: BlockHeight,
+		oor_txid: Txid,
+	) -> anyhow::Result<()> {
+		let policy = self.vtxo.policy().policy_type();
+		if policy != VtxoPolicyKind::Htlc {
+			return badarg!("vtxo {} is not an htlc vtxo (policy: {})", self.vtxo_id, policy);
+		}
+		let idempotent = self.spend_state == SpendState::Spent
+			&& self.oor_spent_txid == Some(oor_txid);
+		if !idempotent {
+			self.check_state_spendable(chain_tip)?;
+		}
+		Ok(())
+	}
+
 	/// The spend-lifecycle half of the checks above, shared by both.
 	fn check_state_spendable(&self, chain_tip: BlockHeight) -> anyhow::Result<()> {
 		if self.is_exited() {

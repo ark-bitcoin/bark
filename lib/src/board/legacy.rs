@@ -531,7 +531,7 @@ impl BoardBuilder<state::CanFinish> {
 		let taproot = &exit_data.funding_taproot;
 		scripts::verify_partial_sig(
 			sighash,
-			taproot.tap_tweak(),
+			Some(taproot.tap_tweak()),
 			(self.server_pubkey, &server_cosign.pub_nonce),
 			(self.user_pubkey, self.user_pub_nonce()),
 			&server_cosign.partial_signature
@@ -569,7 +569,7 @@ impl BoardBuilder<state::CanFinish> {
 		debug_assert!(
 			scripts::verify_partial_sig(
 				sighash,
-				taproot.tap_tweak(),
+				Some(taproot.tap_tweak()),
 				(self.user_pubkey, self.user_pub_nonce()),
 				(self.server_pubkey, &server_cosign.pub_nonce),
 				&user_sig,

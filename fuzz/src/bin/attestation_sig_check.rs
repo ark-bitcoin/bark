@@ -139,7 +139,7 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
 	let arkoor_cosign_bytes = unhex(ARKOOR_COSIGN_HEX);
 	ArkoorCosignAttestation::deserialize(&mut arkoor_cosign_bytes.as_slice())
 		.expect("embedded arkoor-cosign must decode")
-		.verify(&vtxo, &arkoor_outputs_refs)
+		.verify(&vtxo, vtxo.user_pubkey().expect("pubkey vtxo"), &arkoor_outputs_refs)
 		.expect("embedded arkoor-cosign must verify");
 
 	Fixture {
@@ -267,7 +267,8 @@ fn do_test(data: &[u8]) {
 				return;
 			};
 			let outputs = f.arkoor_outputs();
-			if att.verify(&f.vtxo, &outputs).is_ok() {
+			let cosign_pubkey = f.vtxo.user_pubkey().expect("pubkey vtxo");
+			if att.verify(&f.vtxo, cosign_pubkey, &outputs).is_ok() {
 				bark_fuzz::oracle_assert_eq!(att.serialize(), f.arkoor_cosign_bytes,
 					"arkoor-cosign verify accepted mutated attestation");
 			}

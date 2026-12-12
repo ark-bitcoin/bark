@@ -8,7 +8,9 @@ use bitcoin::Witness;
 use tracing::error;
 
 use ark::vtxo::{HashDelaySignClause, HashDelaySignClause_v0, ServerVtxoPolicy, Vtxo};
-use ark::vtxo::policy::clause::{TapScriptClause, VtxoClause, HashSignClause, HashSignClause_v0};
+use ark::vtxo::policy::clause::{
+	HashDelaySignClause_v2, HashSignClause, HashSignClause_v0, TapScriptClause, VtxoClause,
+};
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::KeypairExt;
 
@@ -61,7 +63,8 @@ impl WatchmanSigner {
 				Some(hark.unlock_preimage)
 			},
 			VtxoClause::HashDelaySign(HashDelaySignClause { hash, .. })
-				| VtxoClause::HashDelaySign_v0(HashDelaySignClause_v0 { hash, .. }) =>
+				| VtxoClause::HashDelaySign_v0(HashDelaySignClause_v0 { hash, .. })
+				| VtxoClause::HashDelaySign_v2(HashDelaySignClause_v2 { hash, .. }) =>
 			{
 				let settlement = self.db.read(async |t|
 					t.get_htlc_settlement_by_payment_hash((*hash).into()).await
@@ -110,12 +113,15 @@ impl VtxoSigner<ServerVtxoPolicy> for WatchmanSigner {
 		match clause {
 			VtxoClause::HashDelaySign(_) => self.get_preimage(clause).await.is_some(),
 			VtxoClause::HashDelaySign_v0(_) => self.get_preimage(clause).await.is_some(),
+			VtxoClause::HashDelaySign_v2(_) => self.get_preimage(clause).await.is_some(),
 			VtxoClause::HashSign(_) => self.get_preimage(clause).await.is_some(),
 			VtxoClause::HashSign_v0(_) => self.get_preimage(clause).await.is_some(),
 			// others are simple signatures
 			VtxoClause::DelayedSign(_) => true,
 			VtxoClause::DelayedTimelockSign(_) => true,
 			VtxoClause::TimelockSign(_) => true,
+			VtxoClause::TimelockSign_v2(_) => true,
+			VtxoClause::DelayedTimelockSign_v2(_) => true,
 		}
 	}
 
@@ -173,6 +179,12 @@ impl VtxoSigner<ServerVtxoPolicy> for WatchmanSigner {
 				Some(c.witness(&(signature, *preimage.leak_ref()), control_block))
 			},
 			VtxoClause::HashSign_v0(c) => {
+				let preimage = self.get_preimage(clause).await?;
+				Some(c.witness(&(signature, *preimage.leak_ref()), control_block))
+			},
+			VtxoClause::TimelockSign_v2(c) => Some(c.witness(&signature, control_block)),
+			VtxoClause::DelayedTimelockSign_v2(c) => Some(c.witness(&signature, control_block)),
+			VtxoClause::HashDelaySign_v2(c) => {
 				let preimage = self.get_preimage(clause).await?;
 				Some(c.witness(&(signature, *preimage.leak_ref()), control_block))
 			},

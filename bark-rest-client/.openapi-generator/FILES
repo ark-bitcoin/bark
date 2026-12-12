@@ -124,6 +124,12 @@ docs/FeeInfo.md
 docs/FeeSchedule.md
 docs/FeesApi.md
 docs/HistoryApi.md
+docs/HtlcClaimPubkeyResponse.md
+docs/HtlcClaimRequest.md
+docs/HtlcCreateRequest.md
+docs/HtlcPreimageResponse.md
+docs/HtlcVtxoInfo.md
+docs/HtlcsApi.md
 docs/ImportVtxoRequest.md
 docs/InternalServerError.md
 docs/InvoiceInfo.md
@@ -242,6 +248,7 @@ src/apis/default_api.rs
 src/apis/exits_api.rs
 src/apis/fees_api.rs
 src/apis/history_api.rs
+src/apis/htlcs_api.rs
 src/apis/lightning_api.rs
 src/apis/message_api.rs
 src/apis/mod.rs
@@ -365,6 +372,11 @@ src/models/fee_estimate_query.rs
 src/models/fee_estimate_response.rs
 src/models/fee_info.rs
 src/models/fee_schedule.rs
+src/models/htlc_claim_pubkey_response.rs
+src/models/htlc_claim_request.rs
+src/models/htlc_create_request.rs
+src/models/htlc_preimage_response.rs
+src/models/htlc_vtxo_info.rs
 src/models/import_vtxo_request.rs
 src/models/internal_server_error.rs
 src/models/invoice_info.rs

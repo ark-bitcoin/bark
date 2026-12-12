@@ -1,0 +1,14 @@
+- Add `HtlcVtxoPolicy`, an HTLC between two users cosigned by the server
+  Third parties can offer hash-locked contracts, like Lightning swaps, on an
+  existing Ark server. The arkoor builder can spend an HTLC VTXO through its
+  cosigned claim or refund clause.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
+  - **BREAKING:** `VtxoPolicy` and `VtxoPolicyKind` have a new `Htlc` variant.
+  - **BREAKING:** `ArkoorCosignAttestation::verify` takes the pubkey that
+    cosigns the input spend and returns `secp256k1::Error`.
+- Accept a `VtxoStatusAttestation` from either party of an HTLC VTXO
+  The claim party and the refund party can both ask the server whether
+  their HTLC VTXO is spent.
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
+- Add `Vtxo::has_script_arkoor_genesis`
+  [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)

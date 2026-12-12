@@ -474,6 +474,49 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(response.into()))
 	}
 
+	// htlc contracts
+
+	#[tracing::instrument(skip(self, req))]
+	async fn request_htlc_claim_cosign(
+		&self,
+		req: tonic::Request<protos::HtlcClaimCosignRequest>,
+	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
+		let req = req.into_inner();
+
+		let payment_preimage = Preimage::from_bytes(&req.payment_preimage)?;
+		let cosign_request = ArkoorPackageCosignRequest::try_from(req)
+			.context("Failed to parse request")?;
+
+		let response = self.cosign_htlc_claim(cosign_request, payment_preimage)
+			.await.to_status()?;
+		Ok(tonic::Response::new(response.into()))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn request_htlc_refund_cosign(
+		&self,
+		req: tonic::Request<protos::ArkoorPackageCosignRequest>,
+	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
+		let cosign_request = ArkoorPackageCosignRequest::try_from(req.into_inner())
+			.context("Failed to parse request")?;
+
+		let response = self.cosign_htlc_refund(cosign_request).await.to_status()?;
+		Ok(tonic::Response::new(response.into()))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn check_htlc_settlement(
+		&self,
+		req: tonic::Request<protos::CheckHtlcSettlementRequest>,
+	) -> Result<tonic::Response<protos::CheckHtlcSettlementResponse>, tonic::Status> {
+		let payment_hash = PaymentHash::from_bytes(req.into_inner().payment_hash)?;
+
+		let preimage = self.htlc_settler.is_settled(payment_hash).await.to_status()?;
+		Ok(tonic::Response::new(protos::CheckHtlcSettlementResponse {
+			payment_preimage: preimage.map(|p| p.to_vec()),
+		}))
+	}
+
 	// lightning
 
 	#[tracing::instrument(skip(self, req))]

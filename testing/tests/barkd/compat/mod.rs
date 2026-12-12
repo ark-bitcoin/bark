@@ -1,6 +1,7 @@
 mod bip321;
 mod boards;
 mod cli_commands;
+mod htlcs;
 mod lightning;
 mod notifications;
 mod recovery;

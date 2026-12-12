@@ -62,7 +62,8 @@ pub struct Balance {
 	pub pending_board: Amount,
 	/// Sats locked in an outgoing arkoor payment that has not completed yet:
 	/// the whole input amount, until the send finalizes and the change comes
-	/// back as spendable.
+	/// back as spendable. The inputs of an HTLC that is being created count
+	/// here too.
 	pub pending_arkoor_send: Amount,
 	/// Sats locked in an offboard whose transaction has not been broadcast
 	/// yet, including any change that comes back. Once the transaction is on
@@ -209,6 +210,13 @@ impl Wallet {
 				// A VTXO recovery holds may well be spent until the server says
 				// otherwise, so it is no part of the balance.
 				WalletActionCheckpoint::Recovery(_) => {},
+				// Creating an HTLC is an arkoor spend of the inputs. It holds
+				// nothing once the HTLC is live.
+				WalletActionCheckpoint::HtlcSend(a) => {
+					balance.pending_arkoor_send += held_by(a, &vtxos, &mut counted);
+				},
+				// An HTLC VTXO is in no balance field.
+				WalletActionCheckpoint::HtlcReceive(_) => {},
 			}
 		}
 

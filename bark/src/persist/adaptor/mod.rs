@@ -118,6 +118,8 @@ pub mod partition {
 	pub const MOVEMENT_ACTION: u8 = 17;
 	/// Boards of the board service, keyed by [WalletActionId].
 	pub const BOARD: u8 = 18;
+	/// Permanent record of htlc contract preimages, keyed by payment hash.
+	pub const HTLC_PREIMAGE: u8 = 19;
 
 	pub const LAST_IDS: u8 = u8::MAX;
 }
@@ -1105,6 +1107,33 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	) -> anyhow::Result<Option<PaidInvoice>> {
 		match self.inner.read().await
 			.get(partition::PAID_INVOICE, &payment_hash.to_byte_array()).await?
+		{
+			Some(record) => Ok(Some(record.to_data()?)),
+			None => Ok(None),
+		}
+	}
+
+	async fn store_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+	) -> anyhow::Result<()> {
+		let key = payment_hash.to_byte_array();
+
+		let mut lock = self.inner.write().await;
+		if lock.get(partition::HTLC_PREIMAGE, &key).await?.is_some() {
+			return Ok(());
+		}
+		let record = Record::from_data(partition::HTLC_PREIMAGE, &key, None, &preimage)?;
+		lock.put(record).await
+	}
+
+	async fn get_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<Preimage>> {
+		match self.inner.read().await
+			.get(partition::HTLC_PREIMAGE, &payment_hash.to_byte_array()).await?
 		{
 			Some(record) => Ok(Some(record.to_data()?)),
 			None => Ok(None),

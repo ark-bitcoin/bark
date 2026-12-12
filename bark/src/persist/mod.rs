@@ -565,6 +565,19 @@ pub trait BarkPersister: Send + Sync + 'static {
 		payment_hash: PaymentHash,
 	) -> anyhow::Result<Option<PaidInvoice>>;
 
+	/// Record the preimage of an htlc contract, ignore if already exists.
+	async fn store_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+	) -> anyhow::Result<()>;
+
+	/// Look up an htlc contract preimage by payment hash.
+	async fn get_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<Preimage>>;
+
 	/// Record a settled incoming lightning receive, ignore if already exists.
 	async fn record_settled_lightning_receive(
 		&self,

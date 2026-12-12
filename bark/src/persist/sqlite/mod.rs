@@ -417,6 +417,23 @@ impl BarkPersister for SqliteClient {
 		query::get_paid_invoice(&conn, payment_hash)
 	}
 
+	async fn store_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+	) -> anyhow::Result<()> {
+		let conn = self.connect()?;
+		query::store_htlc_preimage(&conn, payment_hash, preimage)
+	}
+
+	async fn get_htlc_preimage(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<Preimage>> {
+		let conn = self.connect()?;
+		query::get_htlc_preimage(&conn, payment_hash)
+	}
+
 	async fn record_settled_lightning_receive(
 		&self,
 		payment_hash: PaymentHash,

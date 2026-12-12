@@ -413,6 +413,7 @@ impl RoundState {
 		for output in self.participation.outputs.iter() {
 			let user_pubkey = match output.policy {
 				VtxoPolicy::Pubkey(PubkeyVtxoPolicy { user_pubkey }) => user_pubkey,
+				VtxoPolicy::Htlc(_) |
 				VtxoPolicy::ServerHtlcSend(_) |
 				VtxoPolicy::ServerHtlcSend_v0(_) |
 				VtxoPolicy::ServerHtlcRecv(_) |

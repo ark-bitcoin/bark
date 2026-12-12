@@ -182,7 +182,8 @@ impl Wallet {
 		match address.policy() {
 			VtxoPolicy::Pubkey(_) => {},
 			VtxoPolicy::ServerHtlcRecv_v0(_) | VtxoPolicy::ServerHtlcSend_v0(_)
-				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_) =>
+				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_)
+				| VtxoPolicy::Htlc(_) =>
 			{
 				return Err(ArkoorAddressError::PolicyNotSupported(address.policy().clone()));
 			}
@@ -236,7 +237,7 @@ impl Wallet {
 		}
 
 		let change_pubkey = change_keypair.public_key();
-		if arkoor_dest.policy.user_pubkey() == Some(change_pubkey) {
+		if arkoor_dest.policy.arkoor_pubkey() == Some(change_pubkey) {
 			return Err(anyhow!("Cannot create arkoor to same address as change").into());
 		}
 

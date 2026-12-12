@@ -349,8 +349,20 @@ impl VtxoStatusAttestation {
 	}
 
 	/// Verify the attestation against a VTXO
+	///
+	/// An HTLC VTXO has no single user key: both the claim party and the
+	/// refund party can attest for it.
 	pub fn verify(&self, vtxo: &Vtxo) -> Result<(), AttestationVerifyError> {
 		let msg = Self::compute_message(vtxo.id());
+		if let Some(htlc) = vtxo.policy().as_htlc() {
+			let claim_pubkey = htlc.claim_pubkey.x_only_public_key().0;
+			if SECP.verify_schnorr(&self.signature, &msg, &claim_pubkey).is_ok() {
+				return Ok(());
+			}
+			SECP.verify_schnorr(&self.signature, &msg, &htlc.refund_pubkey.x_only_public_key().0)?;
+			return Ok(());
+		}
+
 		let user_pubkey = vtxo.user_pubkey().ok_or(NoUserPubkeyError)?;
 		SECP.verify_schnorr(&self.signature, &msg, &user_pubkey.x_only_public_key().0)?;
 		Ok(())
@@ -465,15 +477,17 @@ impl ArkoorCosignAttestation {
 	}
 
 	/// Verify the attestation against a VTXO and outputs
+	///
+	/// The `cosign_pubkey` is the user-side key that cosigns the input
+	/// spend (see [crate::arkoor::InputSpend::cosign_pubkey]).
 	pub fn verify(
 		&self,
 		vtxo: &Vtxo,
+		cosign_pubkey: PublicKey,
 		outputs: &[&ArkoorDestination],
-	) -> Result<(), AttestationVerifyError> {
+	) -> Result<(), secp256k1::Error> {
 		let msg = Self::compute_message(vtxo.id(), outputs);
-		let user_pubkey = vtxo.user_pubkey().ok_or(NoUserPubkeyError)?;
-		SECP.verify_schnorr(&self.signature, &msg, &user_pubkey.x_only_public_key().0)?;
-		Ok(())
+		SECP.verify_schnorr(&self.signature, &msg, &cosign_pubkey.x_only_public_key().0)
 	}
 
 	fn compute_message(vtxo_id: VtxoId, outputs: &[&ArkoorDestination]) -> Message {
@@ -601,8 +615,9 @@ mod tests {
 	use bitcoin::hashes::Hash;
 	use bitcoin::hex::DisplayHex;
 	use std::str::FromStr;
+	use bitcoin_ext::BlockDelta;
 	use crate::FeeRate;
-	use crate::test_util::dummy::{DummyTestVtxoSpec, DUMMY_USER_KEY};
+	use crate::test_util::dummy::{DummyTestVtxoSpec, DUMMY_SERVER_KEY, DUMMY_USER_KEY};
 	use crate::test_util::encoding_roundtrip;
 	use crate::vtxo::policy::{PubkeyVtxoPolicy, VtxoPolicy};
 	use crate::musig;
@@ -746,6 +761,33 @@ mod tests {
 	}
 
 	#[test]
+	fn test_vtxo_status_attestation_htlc() {
+		let spec = DummyTestVtxoSpec::default();
+		let (_tx, mut vtxo) = spec.build();
+
+		// Only the id and the policy of the VTXO matter to the attestation.
+		let claim_key = *DUMMY_USER_KEY;
+		let refund_key = *DUMMY_SERVER_KEY;
+		let outsider_key = Keypair::from_seckey_slice(&SECP, &[7u8; 32]).unwrap();
+		vtxo.policy = VtxoPolicy::new_htlc(
+			claim_key.public_key(),
+			refund_key.public_key(),
+			PaymentHash::from([1u8; 32]),
+			BlockHeight::new(5_000),
+			BlockDelta::new(144),
+		).unwrap();
+
+		// An HTLC VTXO has no single user key: both parties can attest.
+		let vtxo_id = vtxo.id();
+		VtxoStatusAttestation::new(vtxo_id, &claim_key).verify(&vtxo)
+			.expect("claim party verification failed");
+		VtxoStatusAttestation::new(vtxo_id, &refund_key).verify(&vtxo)
+			.expect("refund party verification failed");
+		VtxoStatusAttestation::new(vtxo_id, &outsider_key).verify(&vtxo)
+			.expect_err("a key outside the contract must not verify");
+	}
+
+	#[test]
 	fn test_arkoor_cosign_attestation() {
 		let spec = DummyTestVtxoSpec::default();
 		let (_tx, vtxo) = spec.build();
@@ -767,7 +809,7 @@ mod tests {
 		);
 		println!("ArkoorCosignAttestation hex: {}", attestation.serialize().as_hex());
 		encoding_roundtrip(&attestation);
-		attestation.verify(&vtxo, &outputs).expect("verification failed");
+		attestation.verify(&vtxo, vtxo.user_pubkey().unwrap(), &outputs).expect("verification failed");
 	}
 
 	#[test]

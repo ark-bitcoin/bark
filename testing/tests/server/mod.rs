@@ -1295,6 +1295,355 @@ async fn reject_expired_arkoor_cosign() {
 	assert!(err.message().contains("expired"), "unexpected error: {}", err.message());
 }
 
+/// A client that lost the response to an arkoor cosign request sends the same
+/// request again. The server marked the input as spent the first time, so it
+/// must cosign again even when the input has expired since.
+#[tokio::test]
+async fn arkoor_cosign_is_replayed_after_input_expiry() {
+	let ctx = TestContext::new("server/arkoor_cosign_is_replayed_after_input_expiry").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	let cosign = async |rpc: &mut ArkClient| {
+		let policy = VtxoPolicy::new_pubkey(*RANDOM_PK);
+		let builder = ArkoorPackageBuilder::new_claim_all([input.clone()], policy)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_arkoor_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await
+	};
+	cosign(&mut rpc).await.expect("the first request is cosigned");
+
+	let height = ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32() + 1).await;
+	srv.wait_for_sync_height(height).await;
+
+	cosign(&mut rpc).await.expect("the repeated request is cosigned again");
+}
+
+/// A request that spends the same input into another HTLC is not a replay of
+/// the request the server cosigned, whatever the server compares to tell.
+#[tokio::test]
+async fn arkoor_cosign_replay_with_other_htlc_output_is_refused() {
+	let ctx = TestContext::new(
+		"server/arkoor_cosign_replay_with_other_htlc_output_is_refused",
+	).await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let cosign = async |rpc: &mut ArkClient, htlc_expiry: BlockHeight| {
+		let policy = VtxoPolicy::new_htlc(
+			*RANDOM_PK, key.public_key(), payment_hash, htlc_expiry, input.exit_delta(),
+		).unwrap();
+		let builder = ArkoorPackageBuilder::new_claim_all([input.clone()], policy)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_arkoor_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await
+	};
+
+	let htlc_expiry = tip + BlockDelta::new(10);
+	cosign(&mut rpc, htlc_expiry).await.expect("the first request is cosigned");
+
+	// The same input and amount, but an HTLC that the server would never cosign.
+	cosign(&mut rpc, tip).await.expect_err("an HTLC that expired already is refused");
+	// Nor one that it would cosign for an input that is not spent yet.
+	cosign(&mut rpc, htlc_expiry + BlockDelta::new(1)).await
+		.expect_err("another HTLC for a spent input is refused");
+
+	cosign(&mut rpc, htlc_expiry).await.expect("the first request is cosigned again");
+}
+
+/// A client that lost the response to an arkoor cosign request with an HTLC
+/// output sends the same request again. The server marked the inputs as spent
+/// the first time, so it must cosign again even when the HTLC has expired
+/// since.
+#[tokio::test]
+async fn arkoor_cosign_with_htlc_output_is_replayed_after_htlc_expiry() {
+	let ctx = TestContext::new(
+		"server/arkoor_cosign_with_htlc_output_is_replayed_after_htlc_expiry",
+	).await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxos and their keys; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let lost_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let fresh_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let lost_input = client.get_full_vtxo(lost_ids[0]).await.unwrap();
+	let lost_key = client.get_vtxo_key(&lost_input).await.unwrap();
+	let fresh_input = client.get_full_vtxo(fresh_ids[0]).await.unwrap();
+	let fresh_key = client.get_vtxo_key(&fresh_input).await.unwrap();
+
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let htlc_expiry = tip + BlockDelta::new(2);
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let policy = VtxoPolicy::new_htlc(
+		*RANDOM_PK, lost_key.public_key(), payment_hash, htlc_expiry, lost_input.exit_delta(),
+	).unwrap();
+
+	// The first response never reaches the client.
+	let builder = ArkoorPackageBuilder::new_claim_all([lost_input.clone()], policy.clone())
+		.unwrap().generate_user_nonces(&[lost_key]).unwrap();
+	rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(builder.cosign_request()))
+		.await.expect("the first request is cosigned");
+
+	let tip = ctx.generate_blocks(3).await;
+	srv.wait_for_sync_height(tip).await;
+
+	// A request with this expiry that the server never cosigned is too late now.
+	let builder = ArkoorPackageBuilder::new_claim_all([fresh_input], policy.clone())
+		.unwrap().generate_user_nonces(&[fresh_key]).unwrap();
+	let status = rpc.request_arkoor_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect_err("a new request with an expired htlc is refused");
+	assert!(status.message().contains("not past the chain tip"), "unexpected error: {status:?}");
+
+	// The client sends the lost request again, with new nonces like bark does.
+	let builder = ArkoorPackageBuilder::new_claim_all([lost_input], policy)
+		.unwrap().generate_user_nonces(&[lost_key]).unwrap();
+	let response = rpc.request_arkoor_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect("the repeated request is cosigned again").into_inner();
+
+	// The client now holds the HTLC, so it can take its money back.
+	let response = ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response).unwrap();
+	let htlcs = builder.user_cosign(&[lost_key], response).unwrap().build_signed_vtxos();
+	client.register_vtxo_transactions_with_server(&htlcs).await.unwrap();
+	let refund_policy = VtxoPolicy::new_pubkey(lost_key.public_key());
+	let builder = ArkoorPackageBuilder::new_htlc_refund(htlcs, refund_policy)
+		.unwrap().generate_user_nonces(&[lost_key]).unwrap();
+	rpc.request_htlc_refund_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect("the HTLC can be refunded");
+}
+
+/// A claim or refund is exempt from the exit depth limit, because it ends a
+/// contract. One that creates a new HTLC is not: that HTLC can be spent the
+/// same way again, so such a chain would never have to stop.
+#[tokio::test]
+async fn htlc_spend_into_htlc_respects_exit_depth_limit() {
+	let ctx = TestContext::new("server/htlc_spend_into_htlc_respects_exit_depth_limit").await;
+	// A board vtxo is below this limit, the HTLC made from it is not.
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+		cfg.max_vtxo_exit_depth = 2;
+	}).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	// Both parties of the contract are the same key.
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let preimage = ark::lightning::Preimage::random();
+	let policy = VtxoPolicy::new_htlc(
+		key.public_key(), key.public_key(), preimage.compute_payment_hash(),
+		tip + BlockDelta::new(10), input.exit_delta(),
+	).unwrap();
+
+	let builder = ArkoorPackageBuilder::new_claim_all([input], policy.clone())
+		.unwrap().generate_user_nonces(&[key]).unwrap();
+	let response = rpc.request_arkoor_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect("the htlc is cosigned").into_inner();
+	let response = ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response).unwrap();
+	let htlcs = builder.user_cosign(&[key], response).unwrap().build_signed_vtxos();
+	client.register_vtxo_transactions_with_server(&htlcs).await.unwrap();
+	assert!(htlcs[0].exit_depth() >= srv.config().max_vtxo_exit_depth);
+
+	let claim = async |rpc: &mut ArkClient, output: VtxoPolicy| {
+		let builder = ArkoorPackageBuilder::new_htlc_claim(htlcs.clone(), output, preimage)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_htlc_claim_cosign(protos::HtlcClaimCosignRequest {
+			parts: protos::ArkoorPackageCosignRequest::from(builder.cosign_request()).parts,
+			payment_preimage: preimage.to_vec(),
+		}).await
+	};
+
+	let settlement = async |rpc: &mut ArkClient| {
+		rpc.check_htlc_settlement(protos::CheckHtlcSettlementRequest {
+			payment_hash: preimage.compute_payment_hash().to_vec(),
+		}).await.expect("settlement check").into_inner().payment_preimage
+	};
+
+	let status = claim(&mut rpc, policy).await
+		.expect_err("a claim into a new HTLC above the depth limit is refused");
+	assert_eq!(status.code(), tonic::Code::InvalidArgument, "unexpected error: {status:?}");
+	assert!(status.message().contains("exit depth"), "unexpected error: {status:?}");
+	// The server does not hand out the preimage of a claim that it refused.
+	assert_eq!(settlement(&mut rpc).await, None);
+
+	claim(&mut rpc, VtxoPolicy::new_pubkey(key.public_key())).await
+		.expect("a claim that ends the contract is exempt from the depth limit");
+	// The payer of the HTLC gets the preimage from the server.
+	assert_eq!(settlement(&mut rpc).await, Some(preimage.to_vec()));
+}
+
+/// The HTLC claim and refund RPCs replay a request like the generic arkoor
+/// cosign does: a refund into a new HTLC is cosigned again after that HTLC
+/// expired.
+#[tokio::test]
+async fn htlc_refund_into_htlc_is_replayed_after_htlc_expiry() {
+	let ctx = TestContext::new("server/htlc_refund_into_htlc_is_replayed_after_htlc_expiry").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let htlc_policy = |htlc_expiry: BlockHeight| VtxoPolicy::new_htlc(
+		*RANDOM_PK, key.public_key(), payment_hash, htlc_expiry, input.exit_delta(),
+	).unwrap();
+
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let builder = ArkoorPackageBuilder::new_claim_all(
+		[input.clone()], htlc_policy(tip + BlockDelta::new(2)),
+	).unwrap().generate_user_nonces(&[key]).unwrap();
+	let response = rpc.request_arkoor_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect("the htlc is cosigned").into_inner();
+	let response = ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response).unwrap();
+	let htlcs = builder.user_cosign(&[key], response).unwrap().build_signed_vtxos();
+	client.register_vtxo_transactions_with_server(&htlcs).await.unwrap();
+
+	let tip = ctx.generate_blocks(3).await;
+	srv.wait_for_sync_height(tip).await;
+
+	// The refund goes into a new HTLC, and its response never reaches the client.
+	let next_policy = htlc_policy(tip + BlockDelta::new(2));
+	let refund = async |rpc: &mut ArkClient| {
+		let builder = ArkoorPackageBuilder::new_htlc_refund(htlcs.clone(), next_policy.clone())
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_htlc_refund_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await
+	};
+	refund(&mut rpc).await.expect("the first refund is cosigned");
+
+	let tip = ctx.generate_blocks(3).await;
+	srv.wait_for_sync_height(tip).await;
+
+	refund(&mut rpc).await.expect("the repeated refund is cosigned again");
+}
+
+/// The HTLC claim and refund RPCs cosign one contract at a time. A request
+/// that mixes contracts is a bad request, so the client knows not to retry it.
+#[tokio::test]
+async fn htlc_refund_of_different_contracts_is_rejected() {
+	let ctx = TestContext::new("server/htlc_refund_of_different_contracts_is_rejected").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxos and their keys; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let mut input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	input_ids.extend(bark.board_and_confirm_and_register(&ctx, sat(100_000)).await);
+	let client = bark.client().await;
+
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let htlc_expiry = tip + BlockDelta::new(2);
+
+	// Two contracts that differ in their payment hash.
+	let mut htlcs = Vec::new();
+	let mut keys = Vec::new();
+	for input_id in input_ids {
+		let input = client.get_full_vtxo(input_id).await.unwrap();
+		let key = client.get_vtxo_key(&input).await.unwrap();
+		let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+		let policy = VtxoPolicy::new_htlc(
+			*RANDOM_PK, key.public_key(), payment_hash, htlc_expiry, input.exit_delta(),
+		).unwrap();
+
+		let builder = ArkoorPackageBuilder::new_claim_all([input], policy)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		let response = rpc.request_arkoor_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await.expect("the htlc is cosigned").into_inner();
+		let response = ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response).unwrap();
+		let htlc = builder.user_cosign(&[key], response).unwrap().build_signed_vtxos();
+		client.register_vtxo_transactions_with_server(&htlc).await.unwrap();
+		htlcs.extend(htlc);
+		keys.push(key);
+	}
+
+	let tip = ctx.generate_blocks(3).await;
+	srv.wait_for_sync_height(tip).await;
+
+	let refund_policy = VtxoPolicy::new_pubkey(keys[0].public_key());
+	let builder = ArkoorPackageBuilder::new_htlc_refund(htlcs, refund_policy)
+		.unwrap().generate_user_nonces(&keys).unwrap();
+	let status = rpc.request_htlc_refund_cosign(
+		protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+	).await.expect_err("a refund of two contracts in one request is refused");
+	assert_eq!(status.code(), tonic::Code::InvalidArgument, "unexpected error: {status:?}");
+	assert!(status.message().contains("same policy"), "unexpected error: {status:?}");
+}
+
+/// The claim exit delta of an HTLC is the time the server has to answer an
+/// exit of an HTLC that was already spent, so the server sets a minimum.
+#[tokio::test]
+async fn htlc_output_with_short_claim_exit_delta_is_rejected() {
+	let ctx = TestContext::new(
+		"server/htlc_output_with_short_claim_exit_delta_is_rejected",
+	).await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let mut rpc = srv.get_public_rpc().await;
+
+	// The wallet only provides the vtxo and its key; the test talks to the server itself.
+	let bark = ctx.bark("bark", &srv).funded(sat(500_000)).create().await;
+	let input_ids = bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	let client = bark.client().await;
+	let input = client.get_full_vtxo(input_ids[0]).await.unwrap();
+	let key = client.get_vtxo_key(&input).await.unwrap();
+
+	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
+	let htlc_expiry = tip + BlockDelta::new(10);
+	let payment_hash = ark::lightning::Preimage::random().compute_payment_hash();
+	let min_delta = srv.config().vtxo_exit_delta;
+	let cosign = async |rpc: &mut ArkClient, claim_exit_delta: BlockDelta| {
+		let policy = VtxoPolicy::new_htlc(
+			*RANDOM_PK, key.public_key(), payment_hash, htlc_expiry, claim_exit_delta,
+		).unwrap();
+		let builder = ArkoorPackageBuilder::new_claim_all([input.clone()], policy)
+			.unwrap().generate_user_nonces(&[key]).unwrap();
+		rpc.request_arkoor_cosign(
+			protos::ArkoorPackageCosignRequest::from(builder.cosign_request()),
+		).await
+	};
+
+	let status = cosign(&mut rpc, min_delta.checked_sub(BlockDelta::new(1)).unwrap()).await
+		.expect_err("a claim exit delta below the minimum is refused");
+	assert_eq!(status.code(), tonic::Code::InvalidArgument, "unexpected error: {status:?}");
+	assert!(status.message().contains("claim exit delta"), "unexpected error: {status:?}");
+
+	cosign(&mut rpc, min_delta).await.expect("the minimum claim exit delta is cosigned");
+}
+
 #[tokio::test]
 async fn double_spend_round() {
 	require_bark_version!(> "0.5.0");

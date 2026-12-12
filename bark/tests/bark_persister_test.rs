@@ -206,6 +206,21 @@ impl BarkPersister for Dummy {
 		Ok(())
 	}
 
+	async fn store_htlc_preimage(
+		&self,
+		_payment_hash: PaymentHash,
+		_preimage: Preimage,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_htlc_preimage(
+		&self,
+		_payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<Preimage>> {
+		Ok(None)
+	}
+
 	async fn get_settled_lightning_receive(
 		&self,
 		_payment_hash: PaymentHash,

@@ -11,6 +11,7 @@
 mod connect;
 mod daemon;
 mod exit;
+mod htlc;
 mod lightning;
 mod nwc;
 mod onchain;
@@ -432,6 +433,10 @@ enum Command {
 	#[command(subcommand, visible_alias = "ln")]
 	Lightning(lightning::LightningCommand),
 
+	/// Create and claim HTLCs between two Ark users
+	#[command(subcommand)]
+	Htlc(htlc::HtlcCommand),
+
 	/// round-related commands
 	#[command(subcommand)]
 	Round(round::RoundCommand),
@@ -699,6 +704,7 @@ async fn execute_command(command: Command, config: &Configuration) -> anyhow::Re
 		Command::Onchain(cmd) => onchain::execute_onchain_command(cmd, config).await?,
 		Command::Exit(cmd) => exit::execute_exit_command(cmd, config).await?,
 		Command::Lightning(cmd) => lightning::execute_lightning_command(cmd, config).await?,
+		Command::Htlc(cmd) => htlc::execute_htlc_command(cmd, config).await?,
 		Command::Round(cmd) => round::execute_round_command(cmd, config).await?,
 		Command::Nwc(cmd) => nwc::execute_nwc_command(cmd, config).await?,
 		Command::Watch => {
