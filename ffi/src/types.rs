@@ -534,8 +534,9 @@ pub struct LightningSend {
 	/// Payment hash of the invoice being paid. Poll `lightning_send_state`
 	/// with it; for BOLT12 there is no invoice string to parse it from.
 	pub payment_hash: String,
-	/// Id of the `Movement` that records this send. `None` only for sends
-	/// checkpointed by a bark version that predates the field.
+	/// Id of the `Movement` that records this send. `None` until the send
+	/// has taken its first step, which locks the inputs and creates the
+	/// movement.
 	pub movement_id: Option<u32>,
 	/// Amount being paid, in sats (`payment_amount`).
 	pub amount_sats: u64,
@@ -552,7 +553,7 @@ impl From<bark::actions::lightning::pay::LightningSend> for LightningSend {
 	fn from(s: bark::actions::lightning::pay::LightningSend) -> Self {
 		Self {
 			payment_hash: s.invoice.payment_hash().to_string(),
-			movement_id: s.movement_id.map(|m| m.0),
+			movement_id: s.recorded_movement_id().map(|m| m.0),
 			invoice: s.invoice.to_string(),
 			amount_sats: s.payment_amount.to_sat(),
 			fee_sats: s.fee.to_sat(),

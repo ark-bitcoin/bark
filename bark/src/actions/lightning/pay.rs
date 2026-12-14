@@ -123,6 +123,21 @@ impl LightningSend {
 	pub fn has_failed_revocation(&self) -> bool {
 		matches!(self.progress, Progress::RevocationStuck { .. })
 	}
+
+	/// The movement that records this send. `None` while the send is at
+	/// [`Progress::Start`], before the first step creates the movement,
+	/// unless bark 0.7 or earlier created it.
+	pub fn recorded_movement_id(&self) -> Option<MovementId> {
+		match &self.progress {
+			Progress::Start => self.movement_id,
+			Progress::InputsLocked { movement_id } => Some(*movement_id),
+			Progress::HtlcReceived(htlcs)
+				| Progress::PaymentInitiated(htlcs)
+				| Progress::RevocableHtlcs { htlcs, .. }
+				| Progress::RevocationStuck { htlcs, .. }
+			=> Some(htlcs.movement_id),
+		}
+	}
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -1007,5 +1022,25 @@ mod test {
 		assert_eq!(second.offchain_fee, Amount::from_sat(20));
 		assert_eq!(second.effective_balance, -htlc.amount().to_signed().unwrap());
 		assert_eq!(second.metadata["payment_preimage"], serde_json::to_value(preimage).unwrap());
+	}
+
+	/// A new send records its movement in its progress, not in the legacy
+	/// `movement_id` field, so the recorded movement must come from there.
+	#[tokio::test]
+	async fn recorded_movement_id_follows_the_progress() {
+		let (wallet, _conn) = Wallet::offline_for_test().await;
+		let invoice = invoice_for(Preimage::random());
+
+		let (send, movement_id) = start_attempt(&wallet, &invoice, &vtxo(10_000), Amount::from_sat(10)).await;
+		assert_eq!(send.movement_id, None);
+		assert_eq!(send.recorded_movement_id(), Some(movement_id));
+
+		let send = receive_htlc(&wallet, send, &vtxo(1_010)).await;
+		assert_eq!(send.recorded_movement_id(), Some(movement_id));
+
+		let start = LightningSend { progress: Progress::Start, ..send };
+		assert_eq!(start.recorded_movement_id(), None);
+		let legacy = LightningSend { movement_id: Some(movement_id), ..start };
+		assert_eq!(legacy.recorded_movement_id(), Some(movement_id));
 	}
 }
