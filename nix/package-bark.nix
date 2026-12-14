@@ -177,11 +177,15 @@ let
 				# system libraries, which is required when cross-compiling.
 				buildPhaseCargoCommand = ''
 					cargoBuildLog=$(mktemp cargoBuildLogXXXX.json)
-					cargo zigbuild --release --locked -p bark-cli --bin bark --bin bark-cli --bin bark-legacy --bin barkd \
+					cargo zigbuild --release --locked -p bark-cli --bin bark-cli --bin bark-legacy --bin barkd \
 						--no-default-features \
 						--features tls-webpki-roots,sqlite-bundled,barkd-swagger-ui,barkd-web-ui,barkd-nwc \
 						--target ${zigbuildTarget target} \
 						--message-format json-render-diagnostics >"$cargoBuildLog"
+				'';
+				# bark and bark-legacy share a main.rs; link it once and copy.
+				postInstall = let exe = lib.optionalString isWindows ".exe"; in ''
+					cp "$out/bin/bark-legacy${exe}" "$out/bin/bark${exe}"
 				'';
 			}
 			// lib.optionalAttrs isDarwin {
