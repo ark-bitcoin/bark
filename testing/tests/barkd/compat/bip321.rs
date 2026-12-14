@@ -1,4 +1,6 @@
 
+use std::str::FromStr;
+
 use bark_rest_client::apis::Error;
 use bark_rest_client::apis::wallet_api;
 use bark_rest_client::models::{
@@ -6,9 +8,13 @@ use bark_rest_client::models::{
 	SendRequest,
 };
 
+use ark::lightning::{Bolt11Invoice, PaymentHash};
 use ark_testing::{btc, is_bark_version, require_bark_version, sat, TestContext};
 
 use ark_testing::barkd_helpers::wait_for_spendable;
+
+/// An expired regtest BOLT11 invoice without an amount
+const BOLT11_INVOICE: &str = "lnbcrt11p59rr6msp534kz2tahyrxl0rndcjrt8qpqvd0dynxxwfd28ea74rxjuj0tphfspp5nc0gf6vamuphaf4j49qzjvz2rg3del5907vdhncn686cj5yykvfsdqqcqzzs9qyysgqgalnpu3selnlgw8n66qmdpuqdjpqak900ru52v572742wk4mags8a8nec2unls57r5j95kkxxp4lr6wy9048uzgsvdhrz7dh498va2cq4t6qh8";
 
 /// Verify that `POST /wallet/bip321?uppercase=true` bundles an Ark address, a
 /// BOLT11 invoice, and an on-chain address into a single upper-cased URI.
@@ -152,6 +158,21 @@ async fn parse_destination_barkd() {
 	assert_eq!(parsed.amount_sat, Some(30_000));
 	assert_eq!(parsed.options.len(), 1);
 	assert!(!parsed.options[0].requires_amount, "the URI carries the amount");
+	assert_eq!(parsed.options[0].payment_hash, None, "only an invoice has a payment hash");
+	assert_eq!(parsed.options[0].expires_at, None, "only an invoice has an expiry");
+
+	if is_bark_version!(> "0.9.1") {
+		let invoice = Bolt11Invoice::from_str(BOLT11_INVOICE).unwrap();
+		let parsed = wallet_api::parse_destination(&config, parse(BOLT11_INVOICE)).await
+			.expect("parsing an invoice failed");
+		assert_eq!(parsed.options.len(), 1);
+		let option = &parsed.options[0];
+		assert_eq!(option.payment_hash, Some(PaymentHash::from(&invoice)));
+		let expires_at = invoice.expires_at().unwrap().as_secs() as i64;
+		assert_eq!(option.expires_at, Some(jiff::Timestamp::from_second(expires_at).unwrap()));
+		assert!(option.expires_at.unwrap() < jiff::Timestamp::now(),
+			"the expiry isn't checked, so an expired invoice still parses");
+	}
 
 	match wallet_api::parse_destination(&config, parse("not a destination")).await {
 		Err(Error::ResponseError(rc)) => assert_eq!(rc.status, 400),
