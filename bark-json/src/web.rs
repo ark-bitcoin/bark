@@ -9,6 +9,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::offboard::OffboardRequest;
 use ark::tree::signed::UnlockHash;
 use ark::vtxo::{Full, VtxoPolicyKind};
+use bark::movement::MovementId;
 use bark::round::RoundFlowKind;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
@@ -514,6 +515,11 @@ pub struct SendResponse {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
 	pub payment_hash: Option<PaymentHash>,
+	/// The movement that records this payment in the wallet history, when
+	/// the destination resolved to an Ark or lightning payment.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<u32>))]
+	pub movement_id: Option<MovementId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -756,6 +762,10 @@ pub struct LightningPayResponse {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
 	pub payment_hash: Option<PaymentHash>,
+	/// The movement that records this payment in the wallet history.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<u32>))]
+	pub movement_id: Option<MovementId>,
 }
 
 /// Response of the HTLC claim public key endpoint.

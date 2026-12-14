@@ -735,7 +735,9 @@ pub async fn pending_rounds(
 	summary = "Send a payment",
 	request_body = bark_json::web::SendRequest,
 	responses(
-		(status = 200, description = "Payment sent successfully", body = bark_json::web::SendResponse),
+		(status = 200, description = "Returns a success message. For Ark and Lightning \
+			payments, also returns the ID of the movement that records the payment. For \
+			Lightning payments, also returns the payment hash", body = bark_json::web::SendResponse),
 		(status = 400, description = "The destination is not a valid payment string, has no \
 			valid payment method, or the request lacks a required amount", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
@@ -801,16 +803,20 @@ pub async fn send(
 		.retry_for(body.retry_for_secs.map(Duration::from_secs));
 	let output = wallet.send_payment_with(method, amount, body.comment, opts).await?;
 
-	let (message, payment_hash) = match output {
+	let (message, payment_hash, movement_id) = match output {
 		PaymentInitOutput::Lightning(invoice) => {
-			("Payment sent successfully".to_string(), Some(invoice.payment_hash()))
+			let payment_hash = invoice.payment_hash();
+			let movement_id = super::lightning::send_movement_id(&wallet, payment_hash).await;
+			("Payment sent successfully".to_string(), Some(payment_hash), movement_id)
 		},
-		PaymentInitOutput::Ark(_) => ("Payment sent successfully".to_string(), None),
+		PaymentInitOutput::Ark(movement_id) => {
+			("Payment sent successfully".to_string(), None, Some(movement_id))
+		},
 		PaymentInitOutput::Onchain(txid) => {
-			(format!("Payment sent successfully in transaction {}", txid), None)
+			(format!("Payment sent successfully in transaction {}", txid), None, None)
 		},
 	};
-	Ok(axum::Json(bark_json::web::SendResponse { message, payment_hash }))
+	Ok(axum::Json(bark_json::web::SendResponse { message, payment_hash, movement_id }))
 }
 
 #[utoipa::path(

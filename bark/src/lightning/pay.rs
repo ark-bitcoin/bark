@@ -21,7 +21,7 @@ use crate::actions::lightning::pay::{
 	start_lightning_send, store_new_lightning_send, ln_pay_action_id,
 };
 use crate::lightning::{lnaddr_invoice, lnurlp_invoice};
-use crate::movement::PaymentMethod;
+use crate::movement::{MovementId, PaymentMethod};
 
 /// Options for a lightning send, see [`Wallet::pay_lightning_invoice_with`].
 #[derive(Debug, Clone, Default)]
@@ -124,6 +124,26 @@ impl Wallet {
 	{
 		Ok(self.inner.db.get_wallet_action_checkpoint(&ln_pay_action_id(hash)).await?
 			.and_then(|cp| cp.into_lightning_send()))
+	}
+
+	/// The movement that records the latest attempt to pay the invoice with
+	/// the given payment hash.
+	///
+	/// Returns `None` when no attempt has reached the step that creates the
+	/// movement. Once a lightning payment call returns successfully, the
+	/// movement exists.
+	pub async fn lightning_send_movement_id(&self, hash: PaymentHash)
+		-> anyhow::Result<Option<MovementId>>
+	{
+		// A send started by bark 0.7 or earlier keeps its movement in the
+		// checkpoint, unlinked from the action.
+		if let Some(id) = self.lightning_send_checkpoint(hash).await?.and_then(|s| s.movement_id) {
+			return Ok(Some(id));
+		}
+
+		// The checkpoint is deleted once the send is done, but the movement
+		// keeps its action index.
+		Ok(self.inner.db.get_movement_id_by_action(&ln_pay_action_id(hash)).await?)
 	}
 
 	/// Triage a payment hash: paid, in-progress, or unknown.

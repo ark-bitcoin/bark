@@ -7,10 +7,12 @@ use axum::routing::{get, post};
 use axum::{debug_handler, Json, Router};
 use bitcoin::Amount;
 use anyhow::Context;
+use log::warn;
 use utoipa::OpenApi;
 
-use ark::lightning::Offer;
-use bark::LightningSendOptions;
+use ark::lightning::{Offer, PaymentHash};
+use bark::{LightningSendOptions, Wallet};
+use bark::movement::MovementId;
 use bark::lightning_invoice::Bolt11Invoice;
 use bark::lnurllib::lightning_address::LightningAddress;
 use bark::lnurllib::lnurl::LnUrl;
@@ -284,8 +286,8 @@ pub async fn cancel_receive(
 	summary = "Send a Lightning payment",
 	request_body = bark_json::web::LightningPayRequest,
 	responses(
-		(status = 200, description = "Returns a success message and the payment \
-			hash", body = bark_json::web::LightningPayResponse),
+		(status = 200, description = "Returns a success message, the payment hash, and \
+			the ID of the movement that records the payment", body = bark_json::web::LightningPayResponse),
 		(status = 400, description = "The provided destination is not a valid \
 			BOLT11 invoice, BOLT12 offer, Lightning address, or LNURL", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
@@ -327,8 +329,31 @@ pub async fn pay(
 		badarg!("argument is not a valid BOLT-11 invoice, BOLT-12 offer, Lightning address or LNURL");
 	};
 
+	let payment_hash = invoice.payment_hash();
 	Ok(axum::Json(bark_json::web::LightningPayResponse {
 		message: "Payment initiated successfully".to_string(),
-		payment_hash: Some(invoice.payment_hash()),
+		payment_hash: Some(payment_hash),
+		movement_id: send_movement_id(&wallet, payment_hash).await,
 	}))
+}
+
+/// The movement of the lightning send with the given payment hash.
+///
+/// Only call this after the payment has been initiated. A failed lookup is
+/// logged and gives `None`, so the response still reports the payment.
+pub(crate) async fn send_movement_id(
+	wallet: &Wallet,
+	payment_hash: PaymentHash,
+) -> Option<MovementId> {
+	match wallet.lightning_send_movement_id(payment_hash).await {
+		Ok(Some(id)) => Some(id),
+		Ok(None) => {
+			warn!("Lightning send {} has no movement", payment_hash);
+			None
+		},
+		Err(e) => {
+			warn!("Failed to look up the movement of lightning send {}: {:#}", payment_hash, e);
+			None
+		},
+	}
 }
