@@ -1892,7 +1892,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns the created invoice",
+            "description": "Returns the created invoice, its payment hash and expiry time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1937,7 +1937,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns the created invoice",
+            "description": "Returns the created invoice, its payment hash and expiry time",
             "content": {
               "application/json": {
                 "schema": {
@@ -7025,12 +7025,23 @@
       "InvoiceInfo": {
         "type": "object",
         "required": [
-          "invoice"
+          "invoice",
+          "payment_hash",
+          "expires_at"
         ],
         "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The time after which the invoice can no longer be paid"
+          },
           "invoice": {
             "type": "string",
             "description": "The invoice string"
+          },
+          "payment_hash": {
+            "type": "string",
+            "description": "The payment hash of the invoice\n\nUse it to look up the Lightning receive."
           }
         }
       },

@@ -14,6 +14,7 @@ use ark::VtxoId;
 use ark::lightning::{PaymentHash, Preimage};
 use bitcoin_ext::{AmountExt, BlockDelta};
 
+use bark::lightning_invoice::Bolt11Invoice;
 use bark::actions::lightning::pay::{LightningSendState, Progress as SendProgress};
 use bark::movement::MovementId;
 use bark::actions::lightning::receive::{
@@ -613,6 +614,31 @@ pub struct RoundStateInfo {
 pub struct InvoiceInfo {
 	/// The invoice string
 	pub invoice: String,
+	// The next two fields are always set. They are optional only so that
+	// output from older Bark versions still parses.
+	/// The payment hash of the invoice
+	///
+	/// Use it to look up the Lightning receive.
+	#[serde(default)]
+	#[cfg_attr(feature = "utoipa", schema(value_type = String, required = true))]
+	pub payment_hash: Option<PaymentHash>,
+	/// The time after which the invoice can no longer be paid
+	#[serde(default, with = "serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime, required = true))]
+	pub expires_at: Option<jiff::Timestamp>,
+}
+
+impl<'a> From<&'a Bolt11Invoice> for InvoiceInfo {
+	fn from(invoice: &'a Bolt11Invoice) -> Self {
+		let expires_at = invoice.expires_at()
+			.and_then(|d| jiff::SignedDuration::try_from(d).ok())
+			.and_then(|d| jiff::Timestamp::from_duration(d).ok());
+		InvoiceInfo {
+			invoice: invoice.to_string(),
+			payment_hash: Some(PaymentHash::from(invoice)),
+			expires_at,
+		}
+	}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
