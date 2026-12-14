@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bark_json::cli::LightningSendStateKind;
 
-use ark_testing::{btc, lightning_test, require_bark_version, sat, Captaind, TestContext};
+use ark_testing::{btc, is_bark_version, lightning_test, require_bark_version, sat, Captaind, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::context::LightningPaymentSetup;
 use ark_testing::daemon::captaind::{self, ArkClient};
@@ -239,15 +239,28 @@ async fn pay_with_retry_for() {
 	// Above the maximum is capped to it.
 	let pay_invoice = lightning.external.invoice(Some(btc(0.1)), "pay", "pay").await;
 	let resp = lightning_api::pay(&config, LightningPayRequest {
-		destination: pay_invoice,
+		destination: pay_invoice.clone(),
 		amount_sat: None,
 		comment: None,
 		retry_for_secs: Some(max + 1),
 	}).await.expect("lightning pay");
 
 	let send_invoice = lightning.external.invoice(Some(btc(0.1)), "send", "send").await;
-	barkd.pay_lightning(&send_invoice, Some(max - 2)).await;
+	let send_resp = barkd.pay_lightning(&send_invoice, Some(max - 2)).await;
 	let send_payment_hash = Invoice::from_str(&send_invoice).expect("invoice").payment_hash();
+
+	// Both endpoints return the movement that records the payment.
+	if is_bark_version!(> "0.9.1") {
+		for (invoice, movement_id) in [
+			(&pay_invoice, resp.movement_id),
+			(&send_invoice, send_resp.movement_id),
+		] {
+			let movement_id = movement_id.expect("a lightning payment returns its movement");
+			let history = barkd.history(Some("invoice"), Some(invoice)).await;
+			assert_eq!(history.len(), 1, "one movement should pay the invoice");
+			assert_eq!(history[0].id, movement_id);
+		}
+	}
 
 	for (payment_hash, retry_for_secs) in [
 		(resp.payment_hash.expect("payment hash"), max),

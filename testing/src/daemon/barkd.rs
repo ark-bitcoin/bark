@@ -35,7 +35,7 @@ use bark_rest_client::models::{
 	BoardRequest, DelegatedRefreshRequest, ExitClaimAllRequest, ExitClaimVtxosRequest,
 	ExitPresignRequest, ExitProgressRequest, ExitStartRequest, LightningInvoiceRequest,
 	OffboardAllRequest, RemainingExitTransactions,
-	RefreshRequest, SendOnchainRequest, SendRequest, WaitNotificationResponse,
+	RefreshRequest, SendOnchainRequest, SendRequest, SendResponse, WaitNotificationResponse,
 };
 use futures::{Stream, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -281,7 +281,7 @@ impl Barkd {
 	/// invoice. `retry_for_secs` is how long the server keeps trying to pay,
 	/// `None` for its default. The REST send does not wait for the payment to
 	/// resolve, so callers should drive resolution with [`Barkd::sync`].
-	pub async fn pay_lightning(&self, invoice: &str, retry_for_secs: Option<u64>) {
+	pub async fn pay_lightning(&self, invoice: &str, retry_for_secs: Option<u64>) -> SendResponse {
 		let config = self.client_config();
 		wallet_api::send(&config, SendRequest {
 			destination: invoice.to_string(),
@@ -289,7 +289,7 @@ impl Barkd {
 			comment: None,
 			retry_for_secs,
 			method: None,
-		}).await.expect("barkd lightning send failed");
+		}).await.expect("barkd lightning send failed")
 	}
 
 	/// Offboard `amount` to a Bitcoin `destination` address (send-onchain),

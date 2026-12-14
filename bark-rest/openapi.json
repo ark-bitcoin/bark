@@ -1799,7 +1799,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns a success message and the payment hash",
+            "description": "Returns a success message, the payment hash, and the ID of the movement that records the payment",
             "content": {
               "application/json": {
                 "schema": {
@@ -4078,7 +4078,7 @@
         },
         "responses": {
           "200": {
-            "description": "Payment sent successfully",
+            "description": "Returns a success message. For Ark and Lightning payments, also returns the ID of the movement that records the payment. For Lightning payments, also returns the payment hash",
             "content": {
               "application/json": {
                 "schema": {
@@ -7153,6 +7153,15 @@
             "type": "string",
             "description": "Success message"
           },
+          "movement_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The movement that records this payment in the wallet history.",
+            "minimum": 0
+          },
           "payment_hash": {
             "type": [
               "string",
@@ -8793,6 +8802,15 @@
           "message": {
             "type": "string",
             "description": "Success message"
+          },
+          "movement_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The movement that records this payment in the wallet history, when\nthe destination resolved to an Ark or lightning payment.",
+            "minimum": 0
           },
           "payment_hash": {
             "type": [

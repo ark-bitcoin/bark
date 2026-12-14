@@ -6,7 +6,7 @@ use bark_rest_client::models::{
 	SendRequest,
 };
 
-use ark_testing::{btc, require_bark_version, sat, TestContext};
+use ark_testing::{btc, is_bark_version, require_bark_version, sat, TestContext};
 
 use ark_testing::barkd_helpers::wait_for_spendable;
 
@@ -94,6 +94,15 @@ async fn send_to_bip321_uri_barkd() {
 		.expect("sending to the URI failed");
 	assert_eq!(resp.payment_hash, None, "the Ark address should be picked: {}", resp.message);
 	wait_for_spendable(&recipient, sat(50_000)).await;
+
+	// An Ark send returns the movement that records it.
+	if is_bark_version!(> "0.9.1") {
+		let movement_id = resp.movement_id.expect("an Ark send returns its movement");
+		let history = sender.history(None, None).await;
+		let movement = history.iter().find(|m| m.id == movement_id)
+			.expect("the returned movement is in the history");
+		assert_eq!(movement.intended_balance, -sat(50_000).to_signed().unwrap());
+	}
 
 	let uri = format!("bitcoin:?amount=0.0003&ark={}", recipient.ark_address().await);
 	wallet_api::send(&config, send(&uri, None, Some(PaymentMethodKind::Ark))).await
