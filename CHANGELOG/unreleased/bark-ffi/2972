@@ -1,0 +1,11 @@
+- Fix `board_psbt` refusing the PSBT for an address from `board_funding_address`
+  The funding script commits to the server's board cosign session, but
+  `BoardFundingInfo` dropped it. `board_psbt` then expected the legacy
+  funding script and refused the PSBT. The new optional `session` field
+  keeps the session.
+  [#2972](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2972)
+  - Added the `BoardCosignSession` record
+  - The `board_funding_address` and `board_psbt` docs now say to call
+    `board_psbt` soon, to broadcast the funding transaction only after it
+    returns, and to make a new funding address for a changed funding
+    transaction
