@@ -953,12 +953,18 @@ impl From<BarkPendingBoard> for PendingBoard {
 /// Destination for an externally funded board (e.g. a payjoin receive),
 /// mirroring `bark::BoardFundingSession`.
 ///
-/// The funding script commits to `user_pubkey` and `expiry_height`, so persist
-/// this record and pass it back unchanged to `board_psbt` once the funding
-/// PSBT is available — including on retries after the sender changes the
-/// transaction. Fund it right away: the board VTXO's lifetime started when
-/// the address was made, and once it expires the server can sweep the funding
-/// output alone.
+/// The funding script commits to `user_pubkey`, `expiry_height` and the
+/// ephemeral server pubkey in `session`, so pass this record unchanged to
+/// `board_psbt`.
+///
+/// The server keeps the board cosign session for a limited time and accepts
+/// one cosign request per session. Call `board_psbt` soon after
+/// `board_funding_address`. A changed funding transaction needs a new record.
+///
+/// Broadcast the funding transaction only after `board_psbt` returns. Until
+/// then there is no signed exit transaction: the wallet cannot spend coins
+/// sent to the address, and after `expiry_height` the server can sweep them
+/// alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
 	feature = "wasm-web",
@@ -968,8 +974,8 @@ impl From<BarkPendingBoard> for PendingBoard {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BoardFundingInfo {
 	/// Address the funding transaction must pay. Informational only:
-	/// `board_psbt` rebuilds the funding script from `user_pubkey` and
-	/// `expiry_height` and does not read it.
+	/// `board_psbt` rebuilds the funding script from the other fields and
+	/// does not read it.
 	pub address: String,
 	/// Block height at which the board VTXO expires.
 	pub expiry_height: u32,

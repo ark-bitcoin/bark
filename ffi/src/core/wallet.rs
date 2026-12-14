@@ -1490,10 +1490,11 @@ impl Wallet {
 		Ok(pb.into())
 	}
 
-	/// Derive a fresh key and return the address to fund a board with from
-	/// elsewhere, e.g. as a payjoin receiver. Persist the returned info and
-	/// pass it to [`Self::board_psbt`] with the funding PSBT. See
-	/// [`Self::board_builder`] for `expiry_height`.
+	/// Derive a fresh key, open a board cosign session with the server and
+	/// return the address to fund a board with from elsewhere, e.g. as a
+	/// payjoin receiver. Pass the returned info to [`Self::board_psbt`] with
+	/// the funding PSBT, before anyone broadcasts the funding transaction.
+	/// See [`Self::board_builder`] for `expiry_height`.
 	pub async fn board_funding_address(
 		&self,
 		expiry_height: Option<u32>,
@@ -1545,9 +1546,12 @@ impl Wallet {
 	///
 	/// A finalized PSBT is broadcast by bark; an unfinalized one leaves the
 	/// broadcast to another party and bark waits for the transaction to
-	/// appear. The board commits to the PSBT's txid, so if the other party
-	/// changes the transaction, call this again with the new PSBT and the
-	/// same `funding`.
+	/// appear. Nobody may broadcast the funding transaction before this
+	/// returns.
+	///
+	/// The board commits to the PSBT's txid, and the server accepts one
+	/// cosign request per board cosign session. For a changed funding
+	/// transaction, make a new funding address and PSBT.
 	///
 	/// Fails once `funding` is too close to its expiry height; make a new
 	/// funding address then.
