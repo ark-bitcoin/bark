@@ -60,7 +60,7 @@ pub fn router() -> Router<Arc<ServerState>> {
 	summary = "Create a BOLT11 invoice",
 	request_body = bark_json::web::LightningInvoiceRequest,
 	responses(
-		(status = 200, description = "Returns the created invoice", body = bark_json::cli::InvoiceInfo),
+		(status = 200, description = "Returns the created invoice, its payment hash and expiry time", body = bark_json::cli::InvoiceInfo),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Generates a new BOLT11 invoice for the specified amount via the Ark server, \
@@ -84,9 +84,7 @@ pub async fn generate_invoice(
 		.build().await
 		.context("Failed to create invoice")?;
 
-	Ok(axum::Json(bark_json::cli::InvoiceInfo {
-		invoice: invoice.to_string(),
-	}))
+	Ok(axum::Json(bark_json::cli::InvoiceInfo::from(&invoice)))
 }
 
 #[utoipa::path(
@@ -95,7 +93,7 @@ pub async fn generate_invoice(
 	summary = "Create a BOLT11 invoice for an Ark address",
 	request_body = bark_json::web::LightningInvoiceForAddressRequest,
 	responses(
-		(status = 200, description = "Returns the created invoice", body = bark_json::cli::InvoiceInfo),
+		(status = 200, description = "Returns the created invoice, its payment hash and expiry time", body = bark_json::cli::InvoiceInfo),
 		(status = 400, description = "Bad request", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
@@ -125,9 +123,7 @@ pub async fn generate_invoice_for_address(
 		.build().await
 		.context("Failed to create invoice for address")?;
 
-	Ok(axum::Json(bark_json::cli::InvoiceInfo {
-		invoice: invoice.to_string(),
-	}))
+	Ok(axum::Json(bark_json::cli::InvoiceInfo::from(&invoice)))
 }
 
 #[utoipa::path(

@@ -176,7 +176,7 @@ pub async fn execute_lightning_command(
 				.expiry(expiry_secs.map(Duration::from_secs))
 				.token(token)
 				.build().await?;
-			output_json(&InvoiceInfo { invoice: invoice.to_string() });
+			output_json(&InvoiceInfo::from(&invoice));
 			if wait {
 				wallet.try_claim_lightning_receive(invoice.into(), true).await?;
 			}
@@ -189,7 +189,7 @@ pub async fn execute_lightning_command(
 				.expiry(expiry_secs.map(Duration::from_secs))
 				.token(token)
 				.build().await?;
-			output_json(&InvoiceInfo { invoice: invoice.to_string() });
+			output_json(&InvoiceInfo::from(&invoice));
 			if wait {
 				wallet.try_claim_lightning_receive(invoice.into(), true).await?;
 			}
