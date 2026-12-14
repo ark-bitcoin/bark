@@ -232,7 +232,7 @@ impl fmt::Debug for MovementStatus {
 impl FromStr for MovementStatus {
 	type Err = anyhow::Error;
 
-	/// Formats the kind as its canonical string (same as [`MovementStatus::as_str`]).
+	/// Parse a canonical string into a [`MovementStatus`].
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		match s {
 			MOVEMENT_PENDING => Ok(MovementStatus::Pending),
@@ -258,8 +258,18 @@ impl<'de> Deserialize<'de> for MovementStatus {
 	where
 		D: serde::Deserializer<'de>,
 	{
-		let s = String::deserialize(deserializer)?;
-		MovementStatus::from_str(&s).map_err(serde::de::Error::custom)
+		struct Visitor;
+		impl<'de> serde::de::Visitor<'de> for Visitor {
+			type Value = MovementStatus;
+			fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+				write!(f, "a MovementStatus string")
+			}
+
+			fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+				MovementStatus::from_str(v).map_err(serde::de::Error::custom)
+			}
+		}
+		deserializer.deserialize_str(Visitor)
 	}
 }
 
@@ -330,4 +340,33 @@ pub struct MovementTimestamp {
 	pub updated_at: jiff::Timestamp,
 	/// The action responsible for registering the movement.
 	pub completed_at: Option<jiff::Timestamp>,
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn movement_status_serde_roundtrip() {
+		let statuses = [
+			MovementStatus::Pending,
+			MovementStatus::Successful,
+			MovementStatus::Failed,
+			MovementStatus::Canceled,
+		];
+
+		for status in statuses {
+			let json = serde_json::to_string(&status).unwrap();
+			let parsed: MovementStatus = serde_json::from_str(&json).unwrap();
+			assert_eq!(parsed, status);
+
+			let from_reader: MovementStatus = serde_json::from_reader(json.as_bytes()).unwrap();
+			assert_eq!(from_reader, status);
+		}
+	}
+
+	#[test]
+	fn movement_status_deserialize_unknown() {
+		assert!(serde_json::from_str::<MovementStatus>("\"done\"").is_err());
+	}
 }
