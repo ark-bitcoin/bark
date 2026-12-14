@@ -975,6 +975,27 @@ pub struct BoardFundingInfo {
 	pub expiry_height: u32,
 	/// Hex-encoded wallet public key the board VTXO is locked to.
 	pub user_pubkey: String,
+	/// The server's board cosign session. Absent on a record made by
+	/// `legacy_board_funding_address`.
+	#[cfg_attr(feature = "wasm-web", tsify(optional))]
+	#[cfg_attr(feature = "uniffi", uniffi(default = None))]
+	#[serde(default)]
+	pub session: Option<BoardCosignSession>,
+}
+
+/// The ephemeral server key and nonce the server made for one board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+	feature = "wasm-web",
+	derive(tsify::Tsify),
+	serde(rename_all = "camelCase")
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct BoardCosignSession {
+	/// Hex-encoded ephemeral server public key the funding script commits to.
+	pub ephemeral_server_pubkey: String,
+	/// Hex-encoded public nonce of the server for the exit transaction.
+	pub server_pub_nonce: String,
 }
 
 /// `bark::BoardFundingSession` keeps its fields private and only exposes them
@@ -984,6 +1005,13 @@ struct BarkBoardFundingSession {
 	address: String,
 	user_pubkey: String,
 	expiry_height: u32,
+	session: Option<BarkBoardSession>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BarkBoardSession {
+	ephemeral_server_pubkey: String,
+	server_pub_nonce: String,
 }
 
 impl TryFrom<&bark::BoardFundingSession> for BoardFundingInfo {
@@ -998,6 +1026,10 @@ impl TryFrom<&bark::BoardFundingSession> for BoardFundingInfo {
 			address: raw.address,
 			expiry_height: raw.expiry_height,
 			user_pubkey: raw.user_pubkey,
+			session: raw.session.map(|s| BoardCosignSession {
+				ephemeral_server_pubkey: s.ephemeral_server_pubkey,
+				server_pub_nonce: s.server_pub_nonce,
+			}),
 		})
 	}
 }
@@ -1010,6 +1042,10 @@ impl TryFrom<BoardFundingInfo> for bark::BoardFundingSession {
 			address: f.address,
 			user_pubkey: f.user_pubkey,
 			expiry_height: f.expiry_height,
+			session: f.session.map(|s| BarkBoardSession {
+				ephemeral_server_pubkey: s.ephemeral_server_pubkey,
+				server_pub_nonce: s.server_pub_nonce,
+			}),
 		};
 		let value = serde_json::to_value(raw)
 			.map_err(|e| format!("failed to encode board funding info: {}", e))?;
@@ -3751,6 +3787,7 @@ mod tests {
 			address: address.to_string(),
 			expiry_height: 1_234,
 			user_pubkey: pubkey.to_string(),
+			session: None,
 		};
 		(info, address)
 	}
@@ -3764,6 +3801,32 @@ mod tests {
 		assert_eq!(upstream.address(), &address);
 		assert_eq!(upstream.expiry_height().to_u32(), 1_234);
 		assert_eq!(BoardFundingInfo::try_from(&upstream).unwrap(), info);
+	}
+
+	/// The funding script commits to the ephemeral server pubkey, so
+	/// `board_psbt` needs the session of the record it gets back.
+	#[test]
+	fn board_funding_info_keeps_the_board_cosign_session() {
+		use ark::ProtocolEncoding;
+		use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
+
+		let (info, _) = board_funding_info();
+		let ephemeral = Keypair::from_secret_key(
+			&Secp256k1::new(), &SecretKey::from_slice(&[8; 32]).unwrap(),
+		);
+		let (_, server_pub_nonce) = ark::musig::nonce_pair(&ephemeral);
+		let upstream: bark::BoardFundingSession = serde_json::from_value(serde_json::json!({
+			"address": info.address,
+			"user_pubkey": info.user_pubkey,
+			"expiry_height": info.expiry_height,
+			"session": {
+				"ephemeral_server_pubkey": ephemeral.public_key().to_string(),
+				"server_pub_nonce": server_pub_nonce.serialize_hex(),
+			},
+		})).unwrap();
+
+		let info = BoardFundingInfo::try_from(&upstream).unwrap();
+		assert_eq!(bark::BoardFundingSession::try_from(info).unwrap(), upstream);
 	}
 
 	#[test]
