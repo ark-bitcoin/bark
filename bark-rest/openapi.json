@@ -3761,7 +3761,7 @@
           "wallet"
         ],
         "summary": "Parse a payment destination",
-        "description": "Parses a destination the same way the `send` endpoint does, without paying it, and lists every payment method it offers. Accepts an Ark address, BOLT11 invoice, BOLT12 offer, Lightning address, LNURL, bitcoin address, or BIP 321 URI. A BIP 321 URI can offer several methods, grouped by type rather than in URI order; the other formats offer one. Each option lists the problems that make it unusable, each with a `code` such as `network_mismatch`, and tells whether `send` needs an `amount_sat` or accepts a comment for it. Pass an option's `kind` as `method` to `send` to pay with that kind of option; when the destination offers several usable options of the same kind, `send` pays the first one. An option without a `kind` can't be paid with `send`. The option marked `is_default` is the one `send` picks without a `method`.",
+        "description": "Parses a destination the same way the `send` endpoint does, without paying it, and lists every payment method it offers. Accepts an Ark address, BOLT11 invoice, BOLT12 offer, Lightning address, LNURL, bitcoin address, or BIP 321 URI. A BIP 321 URI can offer several methods, grouped by type rather than in URI order; the other formats offer one. Each option lists the problems that make it unusable, each with a `code` such as `network_mismatch`, and tells whether `send` needs an `amount_sat` or accepts a comment for it. An option for a lightning invoice also carries the invoice's `payment_hash` and `expires_at`; the expiry isn't checked, so it can be in the past. Pass an option's `kind` as `method` to `send` to pay with that kind of option; when the destination offers several usable options of the same kind, `send` pays the first one. An option without a `kind` can't be paid with `send`. The option marked `is_default` is the one `send` picks without a `method`.",
         "operationId": "parse_destination",
         "requestBody": {
           "content": {
@@ -8115,6 +8115,14 @@
             },
             "description": "Problems that make this option unusable, such as a network mismatch.\nThe option can only be paid when this list is empty."
           },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a lightning invoice expires and can no longer be paid. Empty for\nevery other method. Parsing doesn't check the expiry, so this can be\nin the past."
+          },
           "is_default": {
             "type": "boolean",
             "description": "Whether the `send` endpoint picks this option when no `method` is given"
@@ -8133,6 +8141,13 @@
           "method": {
             "$ref": "#/components/schemas/PaymentMethod",
             "description": "The payment method"
+          },
+          "payment_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The payment hash of a lightning invoice. Empty for every other method,\nincluding an offer, a lightning address or LNURL, because those only\nresolve to an invoice when paid."
           },
           "requires_amount": {
             "type": "boolean",

@@ -251,6 +251,18 @@ impl Invoice {
 		}
 	}
 
+	/// When the invoice expires and should no longer be paid
+	///
+	/// An expiry past the latest [jiff::Timestamp] saturates to [jiff::Timestamp::MAX].
+	pub fn expires_at(&self) -> jiff::Timestamp {
+		let since_epoch = match self {
+			Invoice::Bolt11(invoice) => invoice.expires_at(),
+			Invoice::Bolt12(invoice) => invoice.created_at().checked_add(invoice.relative_expiry()),
+		};
+		let secs = since_epoch.map(|d| d.as_secs()).unwrap_or(u64::MAX);
+		crate::util::timestamp_saturating(i64::try_from(secs).unwrap_or(i64::MAX))
+	}
+
 	/// The network the invoice is for
 	///
 	/// Returns `None` for a BOLT12 invoice whose chain is not a known network.
@@ -489,6 +501,8 @@ impl OfferAmountExt for OfferAmount {}
 mod test {
 	use super::*;
 
+	use std::time::Duration;
+
 	use hex_conservative::FromHex;
 	use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 	use lightning::blinded_path::BlindedHop;
@@ -703,5 +717,47 @@ mod test {
 		let usd = CurrencyCode::from_str("USD").unwrap();
 		let currency = OfferAmount::Currency { iso4217_code: usd, amount: 100 };
 		assert_eq!(currency.to_bitcoin_amount(), None);
+	}
+
+	#[test]
+	fn invoice_expires_at() {
+		let secp = Secp256k1::new();
+		let keys = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[43; 32]).unwrap());
+		let created_at = Duration::from_secs(1_700_000_000);
+
+		let bolt11 = lightning_invoice::InvoiceBuilder::new(lightning_invoice::Currency::Regtest)
+			.description(String::new())
+			.payment_hash(sha256::Hash::from_byte_array([1; 32]))
+			.payment_secret(lightning_invoice::PaymentSecret([2; 32]))
+			.duration_since_epoch(created_at)
+			.min_final_cltv_expiry_delta(144)
+			.expiry_time(Duration::from_secs(600))
+			.build_signed(|msg| secp.sign_ecdsa_recoverable(msg, &keys.secret_key()))
+			.unwrap();
+		let expected = jiff::Timestamp::from_second(1_700_000_600).unwrap();
+		assert_eq!(Invoice::from(bolt11).expires_at(), expected);
+
+		let bolt12 = |created_at: Duration| {
+			let offer = OfferBuilder::new(keys.public_key()).amount_msats(1_000).build().unwrap();
+			let unsigned = offer
+				.request_invoice(&ExpandedKey::new([42; 32]),
+					Nonce::from_entropy_source(&FixedEntropy), &secp, PaymentId([1; 32]))
+				.unwrap()
+				.build_and_sign()
+				.unwrap()
+				.respond_with_no_std(payment_paths(),
+					lightning::types::payment::PaymentHash([99; 32]), created_at)
+				.unwrap()
+				.relative_expiry(600)
+				.build()
+				.unwrap();
+			Invoice::from(unsigned.sign(|msg: &lightning::offers::invoice::UnsignedBolt12Invoice| {
+				Ok(secp.sign_schnorr_no_aux_rand(msg.as_ref().as_digest(), &keys))
+			}).unwrap())
+		};
+		assert_eq!(bolt12(created_at).expires_at(), expected);
+
+		// An expiry jiff can't represent saturates instead of failing.
+		assert_eq!(bolt12(Duration::from_secs(u64::MAX)).expires_at(), jiff::Timestamp::MAX);
 	}
 }

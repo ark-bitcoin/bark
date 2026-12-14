@@ -566,6 +566,18 @@ pub struct PaymentOption {
 	pub requires_amount: bool,
 	/// Whether this option supports a comment
 	pub supports_comment: bool,
+	/// The payment hash of a lightning invoice. Empty for every other method,
+	/// including an offer, a lightning address or LNURL, because those only
+	/// resolve to an invoice when paid.
+	#[serde(default)]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
+	pub payment_hash: Option<PaymentHash>,
+	/// When a lightning invoice expires and can no longer be paid. Empty for
+	/// every other method. Parsing doesn't check the expiry, so this can be
+	/// in the past.
+	#[serde(default, with = "crate::serde_utils::local_time::opt")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
+	pub expires_at: Option<jiff::Timestamp>,
 	/// Problems that make this option unusable, such as a network mismatch.
 	/// The option can only be paid when this list is empty.
 	pub errors: Vec<PaymentOptionError>,

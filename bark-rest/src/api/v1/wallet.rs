@@ -15,7 +15,7 @@ use ark::VtxoId;
 use ark::ProtocolEncoding;
 
 use bark::{ImportVtxoError, LightningSendOptions};
-use bark::payment_request::PaymentInitOutput;
+use bark::payment_request::{PaymentInitOutput, PaymentMethod};
 use bark::round::RoundStatus;
 use bark::vtxo::VtxoFilter;
 use bark_json::web::PendingRoundInfo;
@@ -837,7 +837,9 @@ pub async fn send(
 		A BIP 321 URI can offer several methods, grouped by type rather than in URI order; \
 		the other formats offer one. Each option lists the problems that make it unusable, \
 		each with a `code` such as `network_mismatch`, and tells whether `send` needs an \
-		`amount_sat` or accepts a comment for it. Pass an option's `kind` as `method` to \
+		`amount_sat` or accepts a comment for it. An option for a lightning invoice also \
+		carries the invoice's `payment_hash` and `expires_at`; the expiry isn't checked, so \
+		it can be in the past. Pass an option's `kind` as `method` to \
 		`send` to pay with that kind of option; when the destination offers several usable \
 		options of the same kind, `send` pays the first one. An option without a `kind` \
 		can't be paid with `send`. The option marked `is_default` is the one `send` picks \
@@ -858,13 +860,21 @@ pub async fn parse_destination(
 
 	let default = request.default_option();
 	let options = request.options.iter()
-		.map(|o| bark_json::web::PaymentOption {
-			method: o.method.clone().into(),
-			kind: bark_json::web::PaymentMethodKind::of(&o.method),
-			is_default: default.is_some_and(|d| std::ptr::eq(d, o)),
-			requires_amount: request.amount.is_none() && o.method.requires_amount(),
-			supports_comment: o.method.supports_comment(),
-			errors: o.errors.iter().map(From::from).collect(),
+		.map(|o| {
+			let invoice = match &o.method {
+				PaymentMethod::Invoice(invoice) => Some(invoice),
+				_ => None,
+			};
+			bark_json::web::PaymentOption {
+				method: o.method.clone().into(),
+				kind: bark_json::web::PaymentMethodKind::of(&o.method),
+				is_default: default.is_some_and(|d| std::ptr::eq(d, o)),
+				requires_amount: request.amount.is_none() && o.method.requires_amount(),
+				supports_comment: o.method.supports_comment(),
+				payment_hash: invoice.map(|i| i.payment_hash()),
+				expires_at: invoice.map(|i| i.expires_at()),
+				errors: o.errors.iter().map(From::from).collect(),
+			}
 		})
 		.collect::<Vec<_>>();
 
