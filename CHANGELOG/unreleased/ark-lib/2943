@@ -1,0 +1,4 @@
+- Add `Tree::max_leaves_for_depth`
+  The most leaves a tree with a given number of levels above them holds, so
+  the outputs a round of `nb_round_nonces` holds are computed in one place.
+  [#2943](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2943)

@@ -1,0 +1,7 @@
+- Add a client for cosigners
+  A new `[cosigners]` section names a registry and the identity keys of the
+  cosigners captaind works with. captaind finds a cosigner's domain in the
+  registry, has the host there prove the cosigner's identity key and uses the
+  cosigner only if one session can sign a full round. At startup it logs
+  whether each cosigner can be used. Rounds don't use them yet.
+  [#2943](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2943)
