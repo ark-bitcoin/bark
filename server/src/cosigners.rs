@@ -21,8 +21,7 @@ use ark::musig;
 use ark::tree::Tree;
 use snot_cosignerd_client::apis::{self as cosignerd, identity_api, session_api};
 use snot_cosignerd_client::coordinator::CoordinatorAuth;
-use snot_protocol::challenge::ChallengeRequest;
-use snot_protocol::crypto::Hex32;
+use snot_protocol::challenge::{Challenge, ChallengeRequest};
 use snot_protocol::protocol::{
 	CosignRequest, CosignResponse, CreateSession, ErrorResponse, SessionCreated,
 };
@@ -312,7 +311,7 @@ impl Cosigners {
 		// Neither the registry's word nor the host's own proves who answers
 		// there, now or later. The signature covers the domain, so another
 		// host can't get it from the cosigner.
-		let challenge = Hex32(rand::random());
+		let challenge = Challenge(rand::random());
 		let answer = identity_api::challenge(&api, ChallengeRequest { challenge }).await
 			.map_err(cosigner_error)
 			.with_context(|| format!("cosigner at {}", domain))?;

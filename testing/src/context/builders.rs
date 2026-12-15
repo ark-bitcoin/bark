@@ -796,7 +796,6 @@ impl<'a> CosignerdBuilder<'a> {
 		let identity_key = bitcoin::secp256k1::SecretKey::new(&mut rng).secret_bytes();
 		let mut cfg = snot_cosignerd::config::Config {
 			data_dir: self.ctx.datadir.join(&self.name),
-			allow_any_coordinator: self.coordinators.is_empty(),
 			coordinators: self.coordinators.into_iter().map(musig::pubkey_to).collect(),
 			// a full round of a test server, which a server asks of its cosigners
 			max_nonces: 21845,

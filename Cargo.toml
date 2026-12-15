@@ -94,12 +94,12 @@ nostr = { version = "0.45.7", default-features = false, features = [ "std", "os-
 nostr-sdk = { version = "0.45.6", default-features = false }
 url = "2.5.8"
 # Cosigners
-snot-protocol = "0.2.0"
-snot-cosignerd-client = { version = "0.2.0", default-features = false, features = [ "rustls-no-provider" ] }
-snot-registry-client = { version = "0.2.0", default-features = false, features = [ "rustls-no-provider" ] }
+snot-protocol = "0.3.0"
+snot-cosignerd-client = { version = "0.3.0", default-features = false, features = [ "rustls-no-provider" ] }
+snot-registry-client = { version = "0.3.0", default-features = false, features = [ "rustls-no-provider" ] }
 # For the config types of the daemons the tests run.
-snot-cosignerd = "0.2.0"
-snot-registry = "0.2.0"
+snot-cosignerd = "0.3.0"
+snot-registry = "0.3.0"
 # async + gRPC stack
 parking_lot = "0.12.4"
 prost = "0.14.1"
@@ -142,3 +142,4 @@ tracing-core = { version = "0.1.35" }
 tracing-opentelemetry = "0.31.0"
 tracing-subscriber = { version = "0.3.22", features = [ "std", "registry", "ansi", "fmt", "json", "env-filter" ] }
 tracing-attributes = "0.1.31"
+
