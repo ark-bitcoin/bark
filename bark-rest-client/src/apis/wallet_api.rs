@@ -465,7 +465,7 @@ pub async fn bip321_uri(configuration: &configuration::Configuration, bip321_uri
     }
 }
 
-/// Checks whether the wallet has an active connection to the Ark server. Returns `true` if the wallet can reach the server and retrieve its configuration, `false` otherwise. While the server is unreachable, the background daemon tries to reconnect, waiting one sync interval between attempts, set by the `daemon_sync_interval_secs` config setting, so this reflects the most recent known state.
+/// Checks whether the wallet has connected to the Ark server and retrieved its configuration. Returns `true` if it has, `false` otherwise.
 pub async fn connected(configuration: &configuration::Configuration, ) -> Result<models::ConnectedResponse, Error<ConnectedError>> {
 
     let uri_str = format!("{}/api/v1/wallet/connected", configuration.base_path);

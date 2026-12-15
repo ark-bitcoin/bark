@@ -149,12 +149,8 @@ pub struct WalletApiDoc;
 		(status = 200, description = "Returns whether the wallet is connected to an Ark server", body = bark_json::web::ConnectedResponse),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Checks whether the wallet has an active connection to the Ark server. \
-		Returns `true` if the wallet can reach the server and retrieve its configuration, \
-		`false` otherwise. While the server is unreachable, the background daemon tries to \
-		reconnect, waiting one sync interval between attempts, set by the \
-		`daemon_sync_interval_secs` config setting, so this reflects the most recent known \
-		state.",
+	description = "Checks whether the wallet has connected to the Ark server and retrieved \
+		its configuration. Returns `true` if it has, `false` otherwise.",
 	tag = "wallet"
 )]
 #[debug_handler]
