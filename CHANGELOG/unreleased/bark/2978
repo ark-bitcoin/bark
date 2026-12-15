@@ -1,0 +1,5 @@
+- Fix rounds that the wallet failed but the Ark server finished
+  A wallet that missed the end of a round released input VTXOs that the Ark
+  server had spent, and did not get its new VTXOs. The wallet now asks the
+  Ark server for the round status and gets its new VTXOs.
+  [#2978](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2978)
