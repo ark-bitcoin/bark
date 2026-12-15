@@ -36,7 +36,7 @@ use ark::rounds::{RoundAttempt, RoundEvent, RoundFinished, RoundSeq, ROUND_TX_VT
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockHash, VtxoTreeSpec};
 use bitcoin_ext::{BlockDelta, BlockHeight, TxStatus};
 use server_rpc::{
-	protos, ServerConnection, TryFromBytes, MAX_NB_FORFEIT_NONCE_IDS,
+	protos, ServerConnection, StatusExt, TryFromBytes, MAX_NB_FORFEIT_NONCE_IDS,
 	MAX_NB_ROUND_PARTICIPATION_INPUTS,
 };
 
@@ -1836,10 +1836,15 @@ async fn sign_vtxo_tree(
 			part_sigs.len(), key.public_key(),
 		);
 
-		srv.client.provide_vtxo_signatures(protos::VtxoSignaturesRequest {
+		match srv.client.provide_vtxo_signatures(protos::VtxoSignaturesRequest {
 			pubkey: key.public_key().serialize().to_vec(),
 			signatures: part_sigs.iter().map(|s| s.serialize().to_vec()).collect(),
-		}).await.context("error sending vtxo signatures")?;
+		}).await {
+			// Without a rejection, the Ark server can have received the
+			// signatures, so the attempt goes on.
+			Err(e) if !e.is_rejection() => warn!("Error sending vtxo signatures: {:#}", e),
+			res => { res.context("error sending vtxo signatures")?; },
+		}
 	}
 	trace!("Done sending vtxo signatures to server");
 
