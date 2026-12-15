@@ -18,6 +18,12 @@ use crate::{fee_estimator, utils, vtxopool};
 use crate::secret::Secret;
 
 
+/// Maximum accepted value for [Config::nb_round_nonces]
+///
+/// This results in rounds with 16,777,216 leaves.
+pub const MAX_NB_ROUND_NONCES: usize = 12;
+
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Bitcoind {
 	/// the URL of the bitcoind RPC (mandatory)
@@ -668,6 +674,10 @@ impl Config {
 				through, when it splits its inputs with an arkoor.",
 				self.max_offboard_amount, self.max_arkoor_amount,
 			);
+		}
+
+		if self.nb_round_nonces > MAX_NB_ROUND_NONCES {
+			bail!("nb_round_nonces exceeds maximum of {MAX_NB_ROUND_NONCES}");
 		}
 
 		let round_capacity = 4_usize.saturating_pow(self.nb_round_nonces as u32);
