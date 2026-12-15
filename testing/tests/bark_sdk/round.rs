@@ -1427,8 +1427,24 @@ async fn delegated_participation_is_redelegated_when_input_consumed() {
 ///   the first round and the round fails.
 /// - `missed` sees no event after it sent its signatures in the second round.
 ///   It gets its new VTXOs from the Ark server.
+/// - `lost` gets an error as response to its signatures in the second round.
+///   It completes the refresh on the Finished event.
 #[tokio::test]
 async fn interactive_round_without_finished_event() {
+	/// Forwards the cosign signatures, then answers with an error.
+	#[derive(Clone)]
+	struct LoseSignatureResponse;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for LoseSignatureResponse {
+		async fn provide_vtxo_signatures(
+			&self, upstream: &mut ArkClient, req: protos::VtxoSignaturesRequest,
+		) -> Result<protos::Empty, tonic::Status> {
+			upstream.provide_vtxo_signatures(req).await?;
+			Err(tonic::Status::unavailable("connection lost"))
+		}
+	}
+
 	/// A wallet that registered a refresh of its only VTXO for the next round.
 	///
 	/// The wallet futures are boxed to keep them out of the test frame.
@@ -1491,9 +1507,11 @@ async fn interactive_round_without_finished_event() {
 		// mailbox of the participation.
 		cfg.round_status_attestation_required = true;
 	}).funded(btc(10)).create().await;
+	let lose_response = srv.start_proxy_no_mailbox(LoseSignatureResponse).await;
 
 	let unfinished = RoundWallet::new(&ctx, "unfinished", &srv).await;
 	let missed = RoundWallet::new(&ctx, "missed", &srv).await;
+	let lost = RoundWallet::new(&ctx, "lost", &lose_response).await;
 
 	let mut rpc = srv.get_public_rpc().await;
 	let mut events = rpc.subscribe_rounds(protos::Empty {}).await.unwrap().into_inner();
@@ -1515,6 +1533,7 @@ async fn interactive_round_without_finished_event() {
 			unfinished.assert_input_locked().await;
 			unfinished.process(&event).await;
 			missed.process(&event).await;
+			lost.process(&event).await;
 			break a.round_seq;
 		}
 	};
@@ -1526,12 +1545,14 @@ async fn interactive_round_without_finished_event() {
 
 	let funding_txid = loop {
 		let event = next_event(&mut events).await;
+		lost.process(&event).await;
 		match &event {
 			RoundEvent::VtxoProposal(_) => missed.process(&event).await,
 			RoundEvent::Finished(f) => break f.signed_round_tx.compute_txid(),
 			_ => {},
 		}
 	};
+	lost.assert_input_locked().await;
 
 	// `missed` sees the next event only in the third round.
 	srv.trigger_round().await;
@@ -1546,7 +1567,7 @@ async fn interactive_round_without_finished_event() {
 
 	ctx.await_transaction(funding_txid).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
-	for w in [&missed] {
+	for w in [&missed, &lost] {
 		for _ in 0..30 {
 			w.wallet.chain().invalidate_caches().await;
 			Box::pin(w.wallet.sync()).await;
