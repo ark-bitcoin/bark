@@ -65,6 +65,15 @@ bitcoind-async-client.workspace = true
 
 lightning.workspace = true
 
+snot-protocol.workspace = true
+snot-cosignerd-client.workspace = true
+snot-registry-client.workspace = true
+# TLS for the cosigner client: rustls with ring and the webpki roots, like tonic.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+reqwest-middleware = "0.5"
+
 tonic = { workspace = true, features = ["tls-ring"] }
 tonic-health.workspace = true
 tonic-web = { workspace = true }

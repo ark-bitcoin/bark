@@ -495,6 +495,7 @@ impl TestContext {
 			},
 			postgres: postgres_cfg,
 			cln,
+			cosigners: None,
 			cln_reconnect_interval: Duration::from_secs(10),
 			invoice_check_interval: Duration::from_secs(3),
 			cln_xpay_timeout: Duration::from_secs(5),

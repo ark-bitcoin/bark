@@ -444,3 +444,28 @@ url = "http://127.0.0.1:18443"
 #rpc_user = "admin"
 #rpc_pass = "super_secure"
 
+
+
+#############
+# COSIGNERS #
+#############
+
+# Cosigners sign rounds next to the server, each running cosignerd. Leave
+# this section out to run without them.
+#[cosigners]
+# The registry that maps a cosigner's public key to its domain. Once the
+# server has found a cosigner there, the cosigner stays in use without the
+# registry until the server restarts.
+#registry_url = "https://registry.example.com"
+# The cosigners this server works with, by identity public key. A cosigner is
+# used only if its limits let one session sign a full round, see
+# nb_round_nonces: 21845 nonces for the default of 8
+#pubkeys = [ "02..." ]
+# The longest one request to the registry or a cosigner may take
+#request_timeout = "30s"
+# The longest a round attempt waits for a cosigner to open a session
+#session_open_timeout = "5s"
+# How long rounds leave a cosigner out after it failed. Doubles with every
+# failure in a row, up to max_retry_delay
+#min_retry_delay = "1m"
+#max_retry_delay = "1h"

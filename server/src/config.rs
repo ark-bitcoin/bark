@@ -1,10 +1,12 @@
 use std::{cmp, fs, io};
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::Amount;
+use bitcoin::secp256k1::PublicKey;
 use config::{Environment, File, Value};
 use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
@@ -196,6 +198,47 @@ pub struct Postgres {
 	pub idle_timeout_secs: u64,
 }
 
+/// Cosigners that sign rounds next to the server, each running cosignerd.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Cosigners {
+	/// The registry that maps a cosigner's public key to its domain.
+	///
+	/// Once the server has found a cosigner there, the cosigner stays in use
+	/// without the registry until the server restarts.
+	pub registry_url: String,
+	/// The cosigners this server works with, by identity public key.
+	///
+	/// A cosigner is used only if one session with it can sign a full
+	/// round, a tree of `4 ^ nb_round_nonces` outputs: its `max_nonces`
+	/// must allow a nonce for every transaction above the tree's leaves.
+	#[serde(default)]
+	pub pubkeys: Vec<PublicKey>,
+	/// The longest one request to the registry or a cosigner may take.
+	#[serde(default = "defaults::cosigner_request_timeout", with = "utils::serde::duration")]
+	pub request_timeout: Duration,
+	/// The longest a round attempt waits for a cosigner to open a session,
+	/// which includes finding and verifying a cosigner not used recently.
+	///
+	/// The participants of the attempt wait this long as well.
+	#[serde(default = "defaults::cosigner_session_open_timeout", with = "utils::serde::duration")]
+	pub session_open_timeout: Duration,
+	/// How long rounds leave a cosigner out after it failed to open a
+	/// session or to sign. Doubles with every failure in a row, up to
+	/// [Cosigners::max_retry_delay].
+	///
+	/// A failing cosigner costs every round it is part of an attempt.
+	#[serde(default = "defaults::cosigner_min_retry_delay", with = "utils::serde::duration")]
+	pub min_retry_delay: Duration,
+	/// The longest a failing cosigner is left out.
+	#[serde(default = "defaults::cosigner_max_retry_delay", with = "utils::serde::duration")]
+	pub max_retry_delay: Duration,
+	/// Reach cosigners over plain HTTP.
+	///
+	/// Only intended for testing.
+	#[serde(default)]
+	pub allow_insecure: bool,
+}
+
 mod defaults {
 	pub fn board_tick_interval() -> std::time::Duration { std::time::Duration::from_secs(10) }
 
@@ -237,6 +280,23 @@ mod defaults {
 	/// out of the round that replaces the abandoned one.
 	pub fn round_withheld_signatures_ban() -> bitcoin_ext::BlockDelta {
 		bitcoin_ext::BlockDelta::new(9)
+	}
+
+	/// Long enough for a cosigner to sign a full round.
+	pub fn cosigner_request_timeout() -> std::time::Duration {
+		std::time::Duration::from_secs(30)
+	}
+
+	pub fn cosigner_session_open_timeout() -> std::time::Duration {
+		std::time::Duration::from_secs(5)
+	}
+
+	pub fn cosigner_min_retry_delay() -> std::time::Duration {
+		std::time::Duration::from_secs(60)
+	}
+
+	pub fn cosigner_max_retry_delay() -> std::time::Duration {
+		std::time::Duration::from_secs(60 * 60)
 	}
 }
 
@@ -394,6 +454,11 @@ pub struct Config {
 
 	#[serde(default)]
 	pub cln: Option<Lightningd>,
+
+	/// Leave out to run without cosigners.
+	#[serde(default)]
+	pub cosigners: Option<Cosigners>,
+
 	#[serde(with = "utils::serde::duration")]
 	pub cln_reconnect_interval: Duration,
 	#[serde(with = "utils::serde::duration")]
@@ -735,6 +800,30 @@ impl Config {
 
 		if self.network == bitcoin::Network::Bitcoin && self.round_legacy_hashlock_clauses {
 			bail!("Cannot turn on round_legacy_hashlock_clauses on mainnet");
+		}
+
+		if let Some(ref cosigners) = self.cosigners {
+			if self.network == bitcoin::Network::Bitcoin && cosigners.allow_insecure {
+				bail!("Cannot turn on cosigners.allow_insecure on mainnet");
+			}
+			let registry_url = reqwest::Url::parse(&cosigners.registry_url)
+				.context("Invalid configuration: cosigners.registry_url is not a URL")?;
+			match registry_url.scheme() {
+				"https" => {},
+				"http" if cosigners.allow_insecure => {},
+				_ => bail!("Invalid configuration: cosigners.registry_url must be an https URL"),
+			}
+			// a cosigner listed twice would sign every round twice
+			let mut seen = HashSet::new();
+			if let Some(dup) = cosigners.pubkeys.iter().find(|pk| !seen.insert(**pk)) {
+				bail!("Invalid configuration: cosigners.pubkeys lists {} twice", dup);
+			}
+			if cosigners.min_retry_delay > cosigners.max_retry_delay {
+				bail!("Invalid configuration: cosigners.min_retry_delay ({:?}) may not exceed \
+					cosigners.max_retry_delay ({:?})",
+					cosigners.min_retry_delay, cosigners.max_retry_delay,
+				);
+			}
 		}
 
 		// at zero the user's preimage path opens with the server's reclaim
@@ -1111,6 +1200,50 @@ mod test {
 
 		let cfg = Config::load(&path).expect("a config without the setting still loads");
 		assert!(!cfg.forfeit_attestation_required);
+	}
+
+	#[test]
+	fn cosigners_section_takes_defaults() {
+		let dir = std::env::temp_dir().join("captaind-config-test");
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let pubkey = "02bbaeff9dc50394a21886a2cf2018fce2e3a215032ba4f0ff9bb7b37c52614605";
+		let default = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap();
+		let with = format!("{}\n[cosigners]\nregistry_url = \"https://registry.example.com\"\n\
+			pubkeys = [\"{}\"]\n", default, pubkey);
+		let path = dir.join("with-cosigners.toml");
+		std::fs::write(&path, with).unwrap();
+
+		let mut cfg = Config::load(&path).unwrap();
+		assert!(Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap().cosigners.is_none());
+		let cosigners = cfg.cosigners.clone().expect("the section loads");
+		assert_eq!(cosigners.pubkeys, vec![PublicKey::from_str(pubkey).unwrap()]);
+		assert_eq!(cosigners.request_timeout, Duration::from_secs(30));
+		assert_eq!(cosigners.session_open_timeout, Duration::from_secs(5));
+		assert_eq!(cosigners.min_retry_delay, Duration::from_secs(60));
+		assert_eq!(cosigners.max_retry_delay, Duration::from_secs(60 * 60));
+		assert!(!cosigners.allow_insecure);
+
+		cfg.bitcoind.cookie = Some(".cookie".into());
+		cfg.network = bitcoin::Network::Bitcoin;
+		cfg.validate().unwrap();
+		cfg.cosigners.as_mut().unwrap().allow_insecure = true;
+		cfg.validate().expect_err("plain http on mainnet");
+		cfg.cosigners.as_mut().unwrap().allow_insecure = false;
+
+		cfg.cosigners.as_mut().unwrap().min_retry_delay = Duration::from_secs(60 * 60 + 1);
+		cfg.validate().expect_err("retry delays out of order");
+		cfg.cosigners.as_mut().unwrap().min_retry_delay = Duration::ZERO;
+
+		cfg.cosigners.as_mut().unwrap().registry_url = "http://registry.example.com".into();
+		cfg.validate().expect_err("registry over plain http");
+		cfg.network = bitcoin::Network::Regtest;
+		cfg.cosigners.as_mut().unwrap().allow_insecure = true;
+		cfg.validate().expect("plain http for testing");
+
+		let cosigner = cfg.cosigners.as_ref().unwrap().pubkeys[0];
+		cfg.cosigners.as_mut().unwrap().pubkeys.push(cosigner);
+		cfg.validate().expect_err("a cosigner listed twice");
 	}
 
 	#[test]

@@ -17,6 +17,7 @@ mod board;
 mod board_legacy;
 pub mod sync;
 pub mod config;
+pub mod cosigners;
 pub mod database;
 pub mod filters;
 pub mod mailbox_manager;
@@ -43,6 +44,7 @@ pub mod utils;
 
 
 use crate::bitcoin_blocklist::BitcoinAddressBlocklist;
+use crate::cosigners::Cosigners;
 use crate::database::BlockTable;
 use crate::database::htlc_vtxo::{self, HtlcDirection};
 use crate::database::tree::VtxoTreeUpdate;
@@ -244,6 +246,7 @@ pub struct Server {
 	fee_estimator: Arc<FeeEstimator>,
 	/// scriptPubkeys in the bitcoin address blocklist
 	bitcoin_address_blocklist: Option<BitcoinAddressBlocklist>,
+	cosigners: Option<Arc<Cosigners>>,
 }
 
 impl Server {
@@ -482,6 +485,10 @@ impl Server {
 		);
 		}
 
+		let cosigners = cfg.cosigners.as_ref()
+			.map(|c| Cosigners::new(c, &server_key, cfg.nb_round_nonces)).transpose()?
+			.map(Arc::new);
+
 		let (round_event_tx, _rx) = broadcast::channel(8);
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
@@ -521,6 +528,7 @@ impl Server {
 			board_cosign_sessions: parking_lot::Mutex::new(TimedEntryMap::new()),
 			fee_estimator,
 			bitcoin_address_blocklist,
+			cosigners,
 		};
 
 		let srv = Arc::new(srv);
@@ -539,6 +547,10 @@ impl Server {
 		srv.lightning_manager.spawn_hold_settler(srv.clone(), settlement_stream);
 
 		srv.clone().start_offboard_retry_task().await;
+
+		if let Some(cosigners) = srv.cosigners.clone() {
+			tokio::spawn(async move { cosigners.verify_all().await });
+		}
 
 		let srv2 = srv.clone();
 		tokio::spawn(async move {
