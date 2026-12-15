@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 
 use ark::VtxoId;
 use ark::lightning::{PaymentHash, Preimage};
+use ark::tree::Tree;
 use bitcoin_ext::{AmountExt, BlockDelta};
 
 use bark::lightning_invoice::Bolt11Invoice;
@@ -189,7 +190,7 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			max_offboard_inputs: v.max_offboard_inputs,
 			// Older daemons don't report it; their server allowed a whole round.
 			max_round_participation_outputs: match v.max_round_participation_outputs {
-				0 => 4_usize.saturating_pow(v.nb_round_nonces as u32),
+				0 => Tree::max_leaves_for_depth(v.nb_round_nonces),
 				n => n,
 			},
 			max_round_participation_inputs: v.max_round_participation_inputs,

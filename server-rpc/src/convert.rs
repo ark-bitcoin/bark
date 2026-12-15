@@ -22,6 +22,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::BlindedMailboxIdentifier;
 use ark::offboard::OffboardRequest;
 use ark::rounds::{Challenge, RoundId};
+use ark::tree::Tree;
 use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, VtxoTreeSpec};
 use ark::vtxo::{Bare, Full, VtxoRef};
 
@@ -220,7 +221,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			max_offboard_inputs: v.max_offboard_inputs as usize,
 			// Servers from before this field allowed a whole round.
 			max_round_participation_outputs: match v.max_round_participation_outputs {
-				0 => 4_usize.saturating_pow(v.nb_round_nonces),
+				0 => Tree::max_leaves_for_depth(v.nb_round_nonces as usize),
 				n => n as usize,
 			},
 			max_round_participation_inputs: (v.max_round_participation_inputs != 0)

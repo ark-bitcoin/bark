@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 use ark::fees::FeeSchedule;
+use ark::tree::Tree;
 use bitcoin_ext::BlockDelta;
 use cln_rpc::node_client::NodeClient;
 use cln_rpc::plugins::hold::hold_client::HoldClient;
@@ -680,7 +681,7 @@ impl Config {
 			bail!("nb_round_nonces exceeds maximum of {MAX_NB_ROUND_NONCES}");
 		}
 
-		let round_capacity = 4_usize.saturating_pow(self.nb_round_nonces as u32);
+		let round_capacity = Tree::max_leaves_for_depth(self.nb_round_nonces);
 		if self.max_round_participation_outputs == 0
 			|| self.max_round_participation_outputs > round_capacity
 		{
