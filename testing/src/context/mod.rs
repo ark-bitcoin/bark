@@ -32,6 +32,7 @@ use bitcoind_async_client::traits::Reader;
 use crate::daemon::bitcoind::BitcoindRpcHandle;
 use crate::daemon::bitcoind::snapshot;
 use crate::daemon::captaind::proxy::ArkRpcProxyServer;
+use crate::daemon::cosignerd::{self, Registryd};
 use crate::ports::pick_port;
 use crate::postgres::{self, PostgresDatabaseManager};
 use crate::util::{
@@ -380,6 +381,25 @@ impl TestContext {
 			.request_database(db_name).await
 	}
 
+	/// A registryd that accepts cosigners on plain http.
+	pub async fn registryd(&self, name: impl AsRef<str>) -> Registryd {
+		let name = name.as_ref();
+		let db = self.new_postgres(&format!("{}/{}", self.test_name, name)).await;
+		let cfg = snot_registry::config::Config {
+			database_url: cosignerd::database_url(&db),
+			// cosigners listen on plain http at 127.0.0.1
+			allow_insecure: true,
+			..Default::default()
+		};
+		let ret = Registryd::new(name, self.datadir.join(name), cfg);
+		ret.start().await.expect("registryd failed to start");
+		ret
+	}
+
+	pub fn cosignerd(&self, name: impl AsRef<str>) -> builders::CosignerdBuilder<'_> {
+		builders::CosignerdBuilder::new(self, name)
+	}
+
 	async fn captaind_default_cfg(
 		&self,
 		name: impl AsRef<str>,
@@ -495,6 +515,7 @@ impl TestContext {
 			},
 			postgres: postgres_cfg,
 			cln,
+			cosigners: None,
 			cln_reconnect_interval: Duration::from_secs(10),
 			invoice_check_interval: Duration::from_secs(3),
 			cln_xpay_timeout: Duration::from_secs(5),

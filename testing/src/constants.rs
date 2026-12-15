@@ -28,6 +28,8 @@ pub mod env {
 	/// and upgrade it to the current binary mid-test.
 	pub const OLD_CAPTAIND_EXEC: &str = "OLD_CAPTAIND_EXEC";
 	pub const WATCHMAND_EXEC: &str = "WATCHMAND_EXEC";
+	pub const COSIGNERD_EXEC: &str = "COSIGNERD_EXEC";
+	pub const REGISTRYD_EXEC: &str = "REGISTRYD_EXEC";
 	pub const LIGHTNINGD_DOCKER_IMAGE: &str = "LIGHTNINGD_DOCKER_IMAGE";
 	pub const LIGHTNINGD_EXEC: &str = "LIGHTNINGD_EXEC";
 	pub const LIGHTNINGD_PLUGIN_DIR: &str = "LIGHTNINGD_PLUGIN_DIR";

@@ -100,6 +100,12 @@ pub struct Tree {
 }
 
 impl Tree {
+	/// The most leaves a tree can have with `depth` levels of nodes above them.
+	/// Saturates at `usize::MAX`.
+	pub fn max_leaves_for_depth(depth: usize) -> usize {
+		RADIX.saturating_pow(u32::try_from(depth).unwrap_or(u32::MAX))
+	}
+
 	/// Calculate the total number of nodes a tree would have
 	/// for the given number of leaves.
 	// Tree-size accumulation: bounded by RADIX-base log of nb_leaves.
@@ -318,6 +324,14 @@ use super::*;
 			}));
 			assert_eq!(Tree::nb_nodes_for_leaves(n), tree.nb_nodes(), "leaves: {}", n);
 		}
+	}
+
+	#[test]
+	fn max_leaves_for_depth() {
+		assert_eq!(Tree::max_leaves_for_depth(0), 1);
+		assert_eq!(Tree::max_leaves_for_depth(1), RADIX);
+		assert_eq!(Tree::max_leaves_for_depth(8), 65536);
+		assert_eq!(Tree::max_leaves_for_depth(64), usize::MAX);
 	}
 
 	#[test]

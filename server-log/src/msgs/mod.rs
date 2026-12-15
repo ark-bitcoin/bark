@@ -3,6 +3,8 @@ mod arkoor;
 pub use self::arkoor::*;
 mod board;
 pub use self::board::*;
+mod cosigners;
+pub use self::cosigners::*;
 mod lightning;
 pub use self::lightning::*;
 mod locks;

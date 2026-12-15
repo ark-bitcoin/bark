@@ -29,6 +29,7 @@ use ark::rounds::{
 	RoundAttempt, RoundAttemptAttestation, RoundEvent, RoundFinished, RoundSeq, VtxoProposal,
 	RoundFailed,
 };
+use ark::tree::Tree;
 use ark::tree::signed::{
 	CachedSignedVtxoTree, HashlockVersion, UnlockHash, UnlockPreimage, UnsignedVtxoTree,
 	VtxoLeafSpec, VtxoTreeSpec, check_leaf_keys,
@@ -1679,7 +1680,7 @@ async fn perform_round(
 		// The maximum number of output vtxos per round based on the max number
 		// of vtxo tree nonces we require users to provide.
 		//TODO(stevenroose) should probably reverse the config here
-		max_output_vtxos: 4_usize.saturating_pow(srv.config.nb_round_nonces as u32),
+		max_output_vtxos: Tree::max_leaves_for_depth(srv.config.nb_round_nonces),
 		max_participation_outputs: srv.config.max_round_participation_outputs,
 		nb_vtxo_nonces: srv.config.nb_round_nonces,
 		max_vtxo_amount: srv.config.max_vtxo_amount,

@@ -3,6 +3,7 @@ mod blocklist;
 mod board;
 mod board_legacy;
 mod block_index;
+mod cosigners;
 mod forfeit;
 mod lightning;
 mod mailbox;
@@ -40,6 +41,7 @@ use ark::attestations::VtxoStatusAttestation;
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::rounds::{Challenge, RoundAttemptAttestation, RoundEvent, RoundSeq};
 use ark::test_util::dummy::{DummyTestVtxoSpec, DUMMY_USER_KEY};
+use ark::tree::Tree;
 use ark::tree::signed::builder::SignedTreeBuilder;
 use ark::tree::signed::{LeafVtxoCosignContext, LeafVtxoCosignRequest, UnlockPreimage};
 use ark::vtxo::Full;
@@ -952,7 +954,7 @@ async fn full_round() {
 
 	// based on nb_round_nonces
 	const MAX_OUTPUTS: usize = 16; // 4**cfg.nb_round_nonces
-	assert_eq!(MAX_OUTPUTS, 4usize.pow(srv.config().nb_round_nonces as u32));
+	assert_eq!(MAX_OUTPUTS, Tree::max_leaves_for_depth(srv.config().nb_round_nonces));
 	const NB_BARKS: usize = 17;
 	assert!(NB_BARKS > MAX_OUTPUTS);
 
