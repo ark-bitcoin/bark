@@ -9,6 +9,7 @@ pub mod balance;
 pub mod context;
 pub mod constants;
 pub mod daemon;
+pub mod http_proxy;
 pub mod lightning;
 pub mod ports;
 pub mod util;

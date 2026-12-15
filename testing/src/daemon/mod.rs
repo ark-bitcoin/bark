@@ -4,6 +4,7 @@ pub mod barkd;
 pub mod electrs;
 pub mod lightningd;
 pub mod postgres;
+pub mod cosignerd;
 pub mod tor;
 pub mod watchmand;
 
@@ -62,6 +63,12 @@ pub trait DaemonHelper {
 
 	/// Drop the reservations so a retried start makes fresh ones.
 	async fn drop_reservations(&self) {}
+
+	/// A log handler that also sees what the daemon logs before
+	/// [DaemonHelper::wait_for_init] returns.
+	fn init_log_handler(&self) -> Option<Box<dyn LogHandler>> {
+		None
+	}
 
 	/// A hook to run right after daemon succesfully started.
 	async fn post_start(
@@ -171,6 +178,9 @@ impl<T> Daemon<T>
 
 		// Read the log-file for stdout
 		let (log_hander_tx, log_handler_rx) = mpsc::channel(8);
+		if let Some(handler) = self.inner.init_log_handler() {
+			log_hander_tx.send(handler).await.unwrap();
+		}
 		let _jh = tokio::spawn(process_log_file(stdout_path.clone(), log_handler_rx));
 		*self.log_handler_tx.lock() = Some(log_hander_tx);
 

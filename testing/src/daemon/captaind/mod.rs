@@ -17,7 +17,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{self, mpsc};
 use tokio::process::Command;
 
-use server_log::{parse_record, FinishedPoolIssuance, ParsedRecord, LogMsg, SyncedToHeight};
+use server_log::{
+	parse_record, FinishedPoolIssuance, ParsedRecord, LogMsg, CosignerReady,
+	CosignerUnavailable, SyncedToHeight,
+};
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 use server::database::Db;
@@ -110,10 +113,18 @@ impl Default for VtxoPoolState {
 	fn default() -> Self { VtxoPoolState::NotReady }
 }
 
+/// What captaind logged when it verified its cosigners at startup.
+#[derive(Debug, Default, Clone)]
+pub struct CosignerChecks {
+	pub ready: Vec<CosignerReady>,
+	pub unavailable: Vec<CosignerUnavailable>,
+}
+
 #[derive(Debug, Default)]
 pub struct State {
 	vtxopool_state: VtxoPoolState,
 	sync_height: BlockHeight,
+	cosigner_checks: CosignerChecks,
 }
 
 impl SlogHandler for Arc<parking_lot::Mutex<State>> {
@@ -126,6 +137,14 @@ impl SlogHandler for Arc<parking_lot::Mutex<State>> {
 		if log.is::<SyncedToHeight>() {
 			let sth = log.try_as::<SyncedToHeight>().unwrap();
 			self.lock().sync_height = sth.height;
+		}
+
+		// logged right at startup, before a test could add a handler
+		if let Ok(l) = log.try_as::<CosignerReady>() {
+			self.lock().cosigner_checks.ready.push(l);
+		}
+		if let Ok(l) = log.try_as::<CosignerUnavailable>() {
+			self.lock().cosigner_checks.unavailable.push(l);
 		}
 
 		false
@@ -527,6 +546,20 @@ impl Captaind {
 		}
 	}
 
+	/// Wait until captaind verified this many cosigners at startup.
+	pub async fn wait_for_cosigner_checks(&self, nb_cosigners: usize) -> CosignerChecks {
+		info!("Waiting for {} cosigner checks...", nb_cosigners);
+		async {
+			loop {
+				let checks = self.inner.state.lock().cosigner_checks.clone();
+				if checks.ready.len() + checks.unavailable.len() >= nb_cosigners {
+					return checks;
+				}
+				tokio::time::sleep(poll_interval()).await;
+			}
+		}.wait(wait_timeout()).await
+	}
+
 	/// Wait until synced to the given height.
 	///
 	/// Returns immediately if the daemon has been stopped, so callers that
@@ -637,12 +670,14 @@ impl DaemonHelper for CaptaindHelper {
 		Ok(())
 	}
 
+	fn init_log_handler(&self) -> Option<Box<dyn LogHandler>> {
+		Some(self.init_slog_handler())
+	}
+
 	async fn post_start(
 		&self,
-		log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
+		_log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
 	) -> anyhow::Result<()> {
-		log_handler_tx.send(self.init_slog_handler()).await.unwrap();
-
 		// create human-readable log file if we have our `slf` tool
 		spawn_slf_pipe(self.datadir()).await;
 

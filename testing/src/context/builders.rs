@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
+use ark::musig;
 use bark::{BarkNetwork, OpenWalletArgs, WalletSeed};
 use bark::onchain::{OnchainWallet, OnchainWalletTrait};
 use bark::persist::BarkPersister;
@@ -14,6 +15,8 @@ use tokio::fs;
 
 use crate::constants::BOARD_CONFIRMATIONS;
 use crate::daemon::barkd::{Barkd, BarkdChainSource};
+use crate::daemon::cosignerd::Cosignerd;
+use crate::http_proxy::{HttpProxy, HttpProxyHandler};
 use crate::daemon::watchmand::Watchmand;
 use crate::{Bark, Bitcoind, Captaind, Lightningd, LightningdConfig};
 use crate::util::{poll_interval, FutureExt};
@@ -740,6 +743,74 @@ impl<'a> LightningdBuilder<'a> {
 			}
 		}.wait_millis(5000).await;
 
+		ret
+	}
+}
+
+pub struct CosignerdBuilder<'a> {
+	ctx: &'a TestContext,
+	name: String,
+	coordinators: Vec<bitcoin::secp256k1::PublicKey>,
+	mod_cfg: Option<Box<dyn FnOnce(&mut snot_cosignerd::config::Config)>>,
+	proxy: Option<Arc<dyn HttpProxyHandler>>,
+}
+
+impl<'a> CosignerdBuilder<'a> {
+	pub(super) fn new(ctx: &'a TestContext, name: impl AsRef<str>) -> Self {
+		CosignerdBuilder {
+			ctx,
+			name: name.as_ref().to_owned(),
+			coordinators: Vec::new(),
+			mod_cfg: None,
+			proxy: None,
+		}
+	}
+
+	/// Serve only the listed coordinators. Without any, anyone is served.
+	pub fn coordinator(mut self, pubkey: bitcoin::secp256k1::PublicKey) -> Self {
+		self.coordinators.push(pubkey);
+		self
+	}
+
+	/// Changes the cosigner's config. Its `listen` and `domain` are set when
+	/// it starts.
+	pub fn cfg(mut self, f: impl FnOnce(&mut snot_cosignerd::config::Config) + 'static) -> Self {
+		self.mod_cfg = Some(Box::new(f));
+		self
+	}
+
+	/// Puts a proxy in front of the cosigner. The cosigner takes the proxy's
+	/// address as its domain, so the registry and servers reach it there.
+	pub fn proxy(mut self, handler: impl HttpProxyHandler) -> Self {
+		self.proxy = Some(Arc::new(handler));
+		self
+	}
+
+	/// Starts the cosigner with a fresh identity key.
+	pub async fn create(self) -> Cosignerd {
+		let proxy = match self.proxy {
+			Some(handler) => Some(HttpProxy::start(handler).await),
+			None => None,
+		};
+		let mut rng = bitcoin::secp256k1::rand::thread_rng();
+		let identity_key = bitcoin::secp256k1::SecretKey::new(&mut rng).secret_bytes();
+		let mut cfg = snot_cosignerd::config::Config {
+			data_dir: self.ctx.datadir.join(&self.name),
+			allow_any_coordinator: self.coordinators.is_empty(),
+			coordinators: self.coordinators.into_iter().map(musig::pubkey_to).collect(),
+			// a full round of a test server, which a server asks of its cosigners
+			max_nonces: 21845,
+			..Default::default()
+		};
+		if let Some(mod_cfg) = self.mod_cfg {
+			mod_cfg(&mut cfg);
+		}
+		let domain = proxy.as_ref().map(|p| p.domain());
+		let ret = Cosignerd::new(&self.name, identity_key, domain, cfg);
+		ret.start().await.expect("cosignerd failed to start");
+		if let Some(proxy) = proxy {
+			proxy.set_upstream(ret.url());
+		}
 		ret
 	}
 }
