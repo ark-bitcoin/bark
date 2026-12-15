@@ -9,6 +9,7 @@ pub mod tor;
 pub mod watchmand;
 
 use std::fs;
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,9 +18,10 @@ use log::{error, info, trace, warn};
 use nix::sys::signal;
 use nix::unistd::Pid;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader};
 use tokio::process::{Command, Child};
 use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
 
 use crate::constants::env::DAEMON_INIT_TIMEOUT_MILLIS;
 use crate::util::{FutureExt, poll_interval, wait_for_completion, wait_timeout};
@@ -96,6 +98,7 @@ pub struct Daemon<T>
 	daemon_state: Mutex<DaemonState>,
 	child: Mutex<Option<Child>>,
 	log_handler_tx: parking_lot::Mutex<Option<mpsc::Sender<Box<dyn LogHandler>>>>,
+	log_reader: parking_lot::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl<T> Daemon<T>
@@ -108,6 +111,7 @@ impl<T> Daemon<T>
 			daemon_state: Mutex::new(DaemonState::Init),
 			child: Mutex::new(None),
 			log_handler_tx: parking_lot::Mutex::new(None),
+			log_reader: parking_lot::Mutex::new(None),
 		}
 	}
 
@@ -161,6 +165,11 @@ impl<T> Daemon<T>
 	}
 
 	pub async fn try_start(&self) -> anyhow::Result<()> {
+		// the reader of an earlier start would pass this start's output to its handlers
+		if let Some(reader) = self.log_reader.lock().take() {
+			reader.abort();
+			let _ = reader.await;
+		}
 		trace!("Preparing {}", self.name);
 		self.inner.make_reservations().await?;
 		self.inner.prepare().await?;
@@ -171,7 +180,10 @@ impl<T> Daemon<T>
 		// Create files to where the outputs is logged
 		let stdout_path = self.inner.datadir().join(STDOUT_LOGFILE);
 		let stderr_path = self.inner.datadir().join(STDERR_LOGFILE);
-		cmd.stdout(std::fs::File::options().create(true).append(true).open(&stdout_path)?);
+		let stdout = std::fs::File::options().create(true).append(true).open(&stdout_path)?;
+		// every start appends, what is there already is an earlier start's
+		let stdout_start = stdout.metadata()?.len();
+		cmd.stdout(stdout);
 		cmd.stderr(std::fs::File::options().create(true).append(true).open(&stderr_path)?);
 
 		let mut child = cmd.spawn()?;
@@ -181,7 +193,8 @@ impl<T> Daemon<T>
 		if let Some(handler) = self.inner.init_log_handler() {
 			log_hander_tx.send(handler).await.unwrap();
 		}
-		let _jh = tokio::spawn(process_log_file(stdout_path.clone(), log_handler_rx));
+		let reader = process_log_file(stdout_path.clone(), stdout_start, log_handler_rx);
+		*self.log_reader.lock() = Some(tokio::spawn(reader));
 		*self.log_handler_tx.lock() = Some(log_hander_tx);
 
 		// Wait for initialization
@@ -315,11 +328,14 @@ impl<T> Drop for Daemon<T>
 }
 
 
+/// Hands every line from byte `start` on to the handlers.
 async fn process_log_file<P: AsRef<Path>>(
 	filename: P,
+	start: u64,
 	mut log_handler_rx: mpsc::Receiver<Box<dyn LogHandler>>,
 ) {
-	let file = tokio::fs::File::open(filename).await.expect("failed to open log file");
+	let mut file = tokio::fs::File::open(filename).await.expect("failed to open log file");
+	file.seek(SeekFrom::Start(start)).await.expect("failed to seek log file");
 	let mut reader = BufReader::new(file);
 
 	let mut handlers = Vec::new();

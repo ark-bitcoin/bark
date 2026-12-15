@@ -113,7 +113,7 @@ impl Default for VtxoPoolState {
 	fn default() -> Self { VtxoPoolState::NotReady }
 }
 
-/// What captaind logged when it verified its cosigners at startup.
+/// What captaind logged when it verified its cosigners at its latest start.
 #[derive(Debug, Default, Clone)]
 pub struct CosignerChecks {
 	pub ready: Vec<CosignerReady>,
@@ -546,7 +546,7 @@ impl Captaind {
 		}
 	}
 
-	/// Wait until captaind verified this many cosigners at startup.
+	/// Wait until captaind verified this many cosigners at its latest start.
 	pub async fn wait_for_cosigner_checks(&self, nb_cosigners: usize) -> CosignerChecks {
 		info!("Waiting for {} cosigner checks...", nb_cosigners);
 		async {
@@ -639,6 +639,7 @@ impl DaemonHelper for CaptaindHelper {
 	}
 
 	async fn prepare(&self) -> anyhow::Result<()> {
+		self.state.lock().cosigner_checks = CosignerChecks::default();
 		let mut first_run = false;
 
 		let data_dir = self.datadir();

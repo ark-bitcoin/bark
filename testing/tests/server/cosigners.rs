@@ -96,6 +96,25 @@ async fn captaind_checks_cosigners_at_startup() {
 	);
 }
 
+#[tokio::test]
+async fn restarted_captaind_reports_only_its_own_cosigner_checks() {
+	let ctx = TestContext::new("server/restarted_captaind_cosigner_checks").await;
+	let registry = ctx.registryd("registry").await;
+	let cosignerd = ctx.cosignerd("cosigner").create().await;
+	registry.register(&cosignerd).await;
+	let cfg = cosigners_config(&registry, vec![cosignerd.pubkey()]);
+	let srv = ctx.captaind("server").cfg(move |c| c.cosigners = Some(cfg)).create().await;
+	assert_eq!(srv.wait_for_cosigner_checks(1).await.ready.len(), 1);
+
+	srv.stop().await.unwrap();
+	cosignerd.stop().await.unwrap();
+	srv.start().await.unwrap();
+
+	let checks = srv.wait_for_cosigner_checks(1).await;
+	assert!(checks.ready.is_empty(), "the first start's check: {:?}", checks.ready);
+	assert_eq!(checks.unavailable.len(), 1);
+}
+
 /// The registry only says where to look for a cosigner. Whatever it says, a
 /// host that can't prove the cosigner's identity key under its own name is
 /// not used.
