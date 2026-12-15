@@ -112,6 +112,7 @@ macro_rules! bark_persister_tests {
 			test_exit_processing_state_roundtrip,
 			test_exit_child_tx_roundtrip,
 			test_exit_entries_with_states,
+			test_exited_vtxos_without_live_exit,
 		);
 	};
 }
@@ -1147,6 +1148,38 @@ pub async fn test_exit_entries_with_states(db: &impl BarkPersister) {
 		expected.sort();
 		assert_eq!(ids, expected, "with_states wrong entries: {}", name);
 	}
+}
+
+pub async fn test_exited_vtxos_without_live_exit(db: &impl BarkPersister) {
+	let no_exit = &VTXO_VECTORS.round1_vtxo;
+	let canceled = &VTXO_VECTORS.round2_vtxo;
+	let live = &VTXO_VECTORS.arkoor2_vtxo;
+	let spendable = &VTXO_VECTORS.arkoor_htlc_out_vtxo;
+
+	db.store_vtxos(&[
+		(no_exit, &VtxoState::Exited),
+		(canceled, &VtxoState::Exited),
+		(live, &VtxoState::Exited),
+		(spendable, &VtxoState::Spendable),
+	]).await.expect("store_vtxos");
+
+	let start = ExitState::Start(crate::exit::ExitStartState { tip_height: BlockHeight::new(100) });
+	let entries = [
+		(canceled.id(), ExitState::new_canceled(BlockHeight::new(150))),
+		(live.id(), start),
+	];
+	for (vtxo_id, state) in entries {
+		db.store_exit_vtxo_entry(&StoredExit { vtxo_id, state, history: vec![], movement_id: None })
+			.await.expect("store entry");
+	}
+
+	let mut ids = db.get_exited_vtxos_without_live_exit().await
+		.expect("get_exited_vtxos_without_live_exit")
+		.into_iter().map(|v| v.vtxo.id()).collect::<Vec<_>>();
+	ids.sort();
+	let mut expected = vec![no_exit.id(), canceled.id()];
+	expected.sort();
+	assert_eq!(ids, expected, "only Exited VTXOs without a live exit");
 }
 
 pub async fn test_exit_child_tx_roundtrip(db: &impl BarkPersister) {

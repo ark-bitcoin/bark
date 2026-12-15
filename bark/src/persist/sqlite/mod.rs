@@ -482,6 +482,11 @@ impl BarkPersister for SqliteClient {
 		query::get_exit_vtxo_entries_with_states(&conn, states)
 	}
 
+	async fn get_exited_vtxos_without_live_exit(&self) -> anyhow::Result<Vec<WalletVtxo>> {
+		let conn = self.connect()?;
+		query::get_exited_vtxos_without_live_exit(&conn)
+	}
+
 	async fn get_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
 		let conn = self.connect()?;
 		query::get_exit_vtxo_entry(&conn, id)
