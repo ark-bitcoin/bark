@@ -863,6 +863,13 @@ impl rpc::server::ArkService for Server {
 			return Err(tonic::Status::unimplemented("offboards in rounds are no longer supported"));
 		}
 
+		let unblinded_mailbox_id = req.unblinded_mailbox_id
+			.map(|b| MailboxIdentifier::deserialize(&b[..]))
+			.transpose().badarg("invalid unblinded mailbox id")?;
+		if let Some(mailbox_id) = unblinded_mailbox_id {
+			self.refuse_server_pubkey(mailbox_id.as_pubkey())?;
+		}
+
 		self.verify_round_input_attestations(challenge, &inputs, &vtxo_requests).await
 			.to_status()?;
 
@@ -874,6 +881,7 @@ impl rpc::server::ArkService for Server {
 			challenge,
 			inputs: inputs.into_iter().map(|i| i.vtxo_id).collect(),
 			vtxo_requests,
+			unblinded_mailbox_id,
 			unlock_preimage: Secret::new(unlock_preimage),
 			user_agent: crate::telemetry::current_user_agent(),
 		};

@@ -629,8 +629,10 @@ message SubmitPaymentRequest {
 	repeated InputVtxo input_vtxos = 2;
 	repeated SignedVtxoRequest vtxo_requests = 3;
 	repeated OffboardRequest offboard_requests = 4 [ deprecated = true ];
-	// Optional unblinded mailbox identifier for VTXO delivery.
-	// The server will post the created VTXO to this mailbox after the round completes.
+	// Optional unblinded mailbox identifier of the participant.
+	// The server stores it with the participation. When the server requires an
+	// attestation for a RoundParticipationStatus request, the key of this
+	// mailbox must sign it.
 	optional bytes unblinded_mailbox_id = 5;
 }
 
