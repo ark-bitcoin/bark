@@ -96,7 +96,7 @@ This endpoint does not need any parameter.
 > models::Balance balance()
 Get wallet balance
 
-Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block, and waits at most one sync interval between passes, set by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.
+Returns the wallet balance broken down by category: spendable sats available for immediate use, sats pending in an Ark round, sats locked in outgoing or incoming Lightning payments, sats awaiting board confirmation, and sats in a pending exit. The balance is computed from local state, which the background daemon keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its sync pass on each new block, and waits at most one sync interval between passes, set by the `daemon.sync_interval_secs` config setting). For the most up-to-date figures, call `sync` before this endpoint.
 
 ### Parameters
 
@@ -757,7 +757,7 @@ Name | Type | Description  | Required | Notes
 > sync()
 Sync wallet
 
-Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block, with at most one sync interval between passes, set by the `daemon_sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.
+Triggers an immediate sync of the wallet's off-chain state. Updates on-chain fee rates, processes incoming arkoor payments, resolves outgoing and incoming Lightning payments, and progresses pending rounds and boards toward confirmation. The background daemon already runs these operations automatically (on each new block, with at most one sync interval between passes, set by the `daemon.sync_interval_secs` config setting), but calling `sync` forces all of them to run immediately.
 
 ### Parameters
 

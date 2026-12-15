@@ -532,7 +532,7 @@ pub async fn bip321_uri(
 		pending exit. The balance is computed from local state, which the background daemon \
 		keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its \
 		sync pass on each new block, and waits at most one sync interval between passes, set \
-		by the `daemon_sync_interval_secs` config setting). For the most up-to-date figures, \
+		by the `daemon.sync_interval_secs` config setting). For the most up-to-date figures, \
 		call `sync` before this endpoint.",
 	tag = "wallet"
 )]
@@ -1238,7 +1238,7 @@ pub async fn send_onchain(
 		incoming Lightning payments, and progresses pending rounds and boards toward \
 		confirmation. The background daemon already runs these operations automatically \
 		(on each new block, with at most one sync interval between passes, set by the \
-		`daemon_sync_interval_secs` config setting), but calling `sync` forces all of them \
+		`daemon.sync_interval_secs` config setting), but calling `sync` forces all of them \
 		to run immediately.",
 	tag = "wallet"
 )]
