@@ -79,28 +79,27 @@ ENV CARGO_INCREMENTAL=0
 ENV NIX_CONFIG="accept-flake-config = true"
 RUN echo "extra-trusted-users = nixuser" | sudo tee -a /etc/nix/nix.conf && \
 	echo "extra-substituters = https://bark.cachix.org" | sudo tee -a /etc/nix/nix.conf && \
-	echo "extra-trusted-public-keys = bark.cachix.org-1:Iaihe4ABbOQz1CHBoYUZS/sHVAcISasJZ+lL3I4gRB0=" | sudo tee -a /etc/nix/nix.conf
+	echo "extra-trusted-public-keys = bark.cachix.org-1:Iaihe4ABbOQz1CHBoYUZS/sHVAcISasJZ+lL3I4gRB0=" | sudo tee -a /etc/nix/nix.conf && \
+	echo "max-jobs = 4" | sudo tee -a /etc/nix/nix.conf && \
+	echo "cores = 8" | sudo tee -a /etc/nix/nix.conf
 
 RUN echo "clone bark" && \
 	git clone -b master https://gitlab.com/ark-bitcoin/bark.git
 
-RUN echo "build nix devShells and pin as GC roots" && \
+# Build the devShells and pre-build the nix release packages, and pin them as
+# GC roots. Release jobs rebuild only what changed since (the dependency
+# derivations stay valid as long as the Cargo.tomls/lock don't change), so
+# this keeps tag pipelines fast. Everything goes into one nix build, so
+# max-jobs can overlap independent builds (the shells' daemons, the release
+# packages' single-threaded LTO links); the loop after it only adds the GC
+# root links.
+RUN echo "build nix devShells and release packages and pin as GC roots" && \
 	. /etc/profile.d/nix.sh && \
 	cd ~/bark && \
 	nix flake archive && \
 	mkdir -p /home/nixuser/.nix-gc-roots && \
-	nix build .#devShells.x86_64-linux.default --out-link /home/nixuser/.nix-gc-roots/dev-default && \
-	nix build .#devShells.x86_64-linux.ci --out-link /home/nixuser/.nix-gc-roots/dev-ci && \
-	nix build .#devShells.x86_64-linux.msrv-lib --out-link /home/nixuser/.nix-gc-roots/dev-msrv-lib
-
-# Pre-build the nix release packages and pin them as GC roots. Release jobs
-# rebuild only what changed since (the dependency derivations stay valid as
-# long as the Cargo.tomls/lock don't change), so this keeps tag pipelines fast.
-RUN echo "pre-build nix release packages and pin as GC roots" && \
-	. /etc/profile.d/nix.sh && \
-	cd ~/bark && \
-	for pkg in \
-		bark-x86_64-unknown-linux-gnu \
+	shells="default ci msrv-lib" && \
+	pkgs="bark-x86_64-unknown-linux-gnu \
 		bark-x86_64-unknown-linux-musl \
 		bark-aarch64-unknown-linux-musl \
 		bark-armv7-unknown-linux-musleabihf \
@@ -108,8 +107,14 @@ RUN echo "pre-build nix release packages and pin as GC roots" && \
 		bark-aarch64-apple-darwin \
 		bark-x86_64-pc-windows-gnu \
 		bark-server-x86_64-unknown-linux-gnu \
-		bark-server-x86_64-unknown-linux-musl; \
-	do \
+		bark-server-x86_64-unknown-linux-musl" && \
+	nix build --no-link \
+		$(for shell in $shells; do echo ".#devShells.x86_64-linux.$shell"; done) \
+		$(for pkg in $pkgs; do echo ".#$pkg"; done) && \
+	for shell in $shells; do \
+		nix build ".#devShells.x86_64-linux.$shell" --out-link "/home/nixuser/.nix-gc-roots/dev-$shell"; \
+	done && \
+	for pkg in $pkgs; do \
 		nix build ".#$pkg" --out-link "/home/nixuser/.nix-gc-roots/$pkg"; \
 	done
 
