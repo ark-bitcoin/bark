@@ -118,8 +118,11 @@ RUN echo "build nix devShells and release packages and pin as GC roots" && \
 		nix build ".#$pkg" --out-link "/home/nixuser/.nix-gc-roots/$pkg"; \
 	done
 
+# CI uses memcached and builds its own test archives, so neither the local
+# sccache directory nor the archives belong in the image.
 RUN echo "build bark" && \
 	. /etc/profile.d/nix.sh && \
 	cd ~/bark && \
 	nix develop .#msrv-lib --command bash -c "just build-msrv-lib" && \
-	nix develop .#ci       --command bash -c "just ci-warmup"
+	nix develop .#ci       --command bash -c "just ci-warmup && (sccache --stop-server || true)" && \
+	rm -rf ~/.cache/sccache target/ci/*.tar.zst

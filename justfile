@@ -336,6 +336,15 @@ test-wasm TEST="": ensure-build-bins docker-pull
 	CHAIN_SOURCE=esplora cargo run -p wasm-testing --bin wasm-test-suite --features=bin -- "{{TEST}}"
 alias wasm := test-wasm
 
+# Compiles what test-wasm runs, without running it. wasm-testing reads the
+# URLs at compile time, so they have to be set.
+build-wasm-tests:
+	cargo build -p wasm-testing --bin wasm-test-suite --features=bin
+	ARK_CONTROL_URL="" ARK_ESPLORA_URL="" ARK_SERVER_URL="" \
+		cargo test --no-run -p wasm-testing --lib \
+		--no-default-features --features wasm \
+		--target wasm32-unknown-unknown
+
 test-wasm-unit:
 	wasm-pack test --headless --firefox bark-runtime --lib
 alias wasm-unit := test-wasm-unit
@@ -550,7 +559,7 @@ release-new-version NEW_VERSION: (bump-workspace-versions NEW_VERSION) generate-
 # `build-msrv-lib` is invoked separately from the Dockerfile because it needs
 # the .#msrv-lib nix shell rather than .#default.
 [doc("pre-run every CI recipe so the CI base image ships with a warm build cache")]
-ci-warmup: check build check-fuzz check-release check-bark-as-libs check-ffi test-ffi test-doc test-bark-wasm-indexed-db build-bark-wasm build-lib-wasm-release check-lib-arithmetic build-unit-tests-ci build-ci check-use-bark-as-dependency
+ci-warmup: check build check-fuzz check-release check-bark-as-libs check-ffi test-ffi test-doc test-bark-wasm-indexed-db test-wasm-unit build-bark-wasm build-wasm-tests check-lib-arithmetic build-unit-tests-ci build-integration-tests-ci build-ci check-use-bark-as-dependency
 
 [doc("build the dev shells and all flake packages and push them to the bark cachix cache")]
 cachix-push: cachix-push-shells cachix-push-packages
