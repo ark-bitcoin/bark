@@ -18,8 +18,8 @@ use bark::subsystem::RoundMovement;
 use bark::vtxo::{VtxoLockHolder, VtxoState};
 use server::database::Db;
 use server_log::{
-	AttemptingRound, NeedNewRound, NoRoundPayments, RestartMissingVtxoSigs, RoundFinished, RoundStarted,
-	RoundUserVtxoNotAllowed,
+	AttemptingRound, NeedNewRound, NoRoundPayments, ReceivedRoundPayments, RestartMissingVtxoSigs,
+	RoundFinished, RoundParticipationRejected, RoundStarted, RoundUserVtxoNotAllowed,
 };
 use server_rpc::protos;
 
@@ -210,6 +210,74 @@ async fn second_round_attempt() {
 		.pop().unwrap();
 	let tip = BlockHeight::new(ctx.bitcoind().get_block_count().await as u32);
 	vtxo.check_not_banned(tip).expect_err("a vtxo that withheld its signatures must be banned");
+}
+
+/// A delegated participation that arrives while an attempt waits for
+/// signatures joins the next attempt of the round. The server used to drop it
+/// there, as its input wasn't part of the attempt before.
+#[tokio::test]
+async fn delegated_refresh_joins_a_later_round_attempt() {
+	require_bark_version!(> "0.5.0");
+
+	#[derive(Clone)]
+	struct DropSignatures;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for DropSignatures {
+		async fn provide_vtxo_signatures(
+			&self, _upstream: &mut ArkClient, _req: protos::VtxoSignaturesRequest,
+		) -> Result<protos::Empty, tonic::Status> {
+			Ok(protos::Empty {})
+		}
+	}
+
+	let ctx = TestContext::new("bark/delegated_refresh_joins_a_later_round_attempt").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+	}).create().await;
+	ctx.fund_captaind(&srv, btc(10)).await;
+
+	// bark1 signs, so the round goes on once bark2 withheld its signatures
+	let bark1 = ctx.bark("bark1".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+	let bark3 = ctx.bark("bark3".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	bark3.board_and_confirm_and_register(&ctx, sat(500_000)).await;
+
+	let bark2 = ctx.bark("bark2".to_string(), &srv).create().await;
+	bark1.send_oor(bark2.address().await, sat(200_000)).await;
+	assert_eq!(bark2.vtxos().await.len(), 1);
+	let proxy = srv.start_proxy_no_mailbox(DropSignatures).await;
+	bark2.set_ark_url(&proxy.address).await;
+
+	let nb_bark1_inputs = bark1.vtxos().await.len();
+	let mut log_received = srv.subscribe_log::<ReceivedRoundPayments>();
+	let mut log_restart = srv.subscribe_log::<RestartMissingVtxoSigs>();
+	let mut log_rejected = srv.subscribe_log::<RoundParticipationRejected>();
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+
+	ctx.generate_blocks(1).await;
+	let (res1, _res2, ()) = tokio::join!(
+		bark1.try_refresh_all_no_retry(),
+		bark2.try_refresh_all_no_retry(),
+		async {
+			tokio::time::sleep(Duration::from_millis(500)).await;
+			let _ = srv.wallet_status().await;
+			srv.trigger_round().await;
+			// the first attempt has its participations and waits for signatures
+			let received = log_received.recv().wait(wait_timeout()).await.unwrap();
+			assert_eq!(received.attempt_seq, 0);
+			bark3.refresh_all_delegated_no_sync().await;
+			log_restart.recv().wait(Duration::from_secs(60)).await.unwrap();
+		},
+	);
+	res1.expect("bark1 should have refreshed successfully");
+
+	let finished = log_finished.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(finished.attempt_seq, 1);
+	assert_eq!(finished.nb_input_vtxos, nb_bark1_inputs + 1,
+		"the delegated participation should be in the second attempt",
+	);
+	assert!(log_rejected.try_recv().is_err(), "the delegated participation was dropped");
 }
 
 /// A round abandoned because nobody signed is followed by a new round right
