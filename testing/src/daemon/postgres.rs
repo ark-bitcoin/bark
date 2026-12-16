@@ -190,6 +190,11 @@ impl DaemonHelper for PostgresHelper {
 			"-k", LOCK_DIR,
 			"-D", &self.pgdata().display().to_string(),
 			"-p", &self.port().to_string(),
+			// The datadir is recreated on every start, so it never has to
+			// survive a crash. Syncing it only costs disk writes.
+			"-c", "fsync=off",
+			"-c", "synchronous_commit=off",
+			"-c", "full_page_writes=off",
 		]);
 
 		debug!("postgresql command: {:?}", cmd);
