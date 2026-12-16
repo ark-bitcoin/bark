@@ -99,6 +99,8 @@ Below is a more detailed summary for each version.
     defaults made the wallet fail to open, with an error about fields that
     apps could not set.
     [#2962](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2962)
+    - **BREAKING:** the three new fields of the uniffi `Config` record have no
+      default, so Kotlin and Swift code that builds a `Config` must pass them
   - Fix `board_psbt` refusing the PSBT for an address from `board_funding_address`
     The funding script commits to the server's board cosign session, but
     `BoardFundingInfo` dropped it. `board_psbt` then expected the legacy
