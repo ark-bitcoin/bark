@@ -6,8 +6,8 @@ let
 	holdPluginRevision = "efc7d5f50470ed9d87b2b3b9c99c049da72de91a";
 	esploraElectrsRevision = "ef4417921511610fe8c9663020ce7b835cb1f14a";
 	mempoolElectrsRevision = "v3.3.0";
-	# cosignerd v0.2.0
-	cosignerdRevision = "4a6e87ecaff7c792f32ebeaec52bb78139ff619e";
+	# cosignerd v0.3.0
+	cosignerdRevision = "e82aac27744e2dc72765996545630b9377574142";
 
 	isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
 

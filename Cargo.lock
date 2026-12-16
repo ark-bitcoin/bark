@@ -1779,6 +1779,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-epoch"
 version = "0.9.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4656,6 +4666,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5514,9 +5544,9 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 
 [[package]]
 name = "snot-cosignerd"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c60cd3a84c20ea724568d640425828c0e861b1f8f96fd3cf1f7222dcff4813bd"
+checksum = "ea1a2e8bf7b7e512f9597b129fa2031e127e104eadcc9e14ada775ca7ed172d2"
 dependencies = [
  "anyhow",
  "axum",
@@ -5529,6 +5559,7 @@ dependencies = [
  "libsqlite3-sys",
  "parking_lot",
  "rand 0.8.6",
+ "rayon",
  "serde",
  "serde_json",
  "snot-protocol",
@@ -5542,9 +5573,9 @@ dependencies = [
 
 [[package]]
 name = "snot-cosignerd-client"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9b298b8165b91e6bdf6168175c2af4a8b02a42c3547c11646bda1c3c7d55845"
+checksum = "c5201cea521e675f033abf57959d4baae34b888320d3aff8560b89e2324f82e2"
 dependencies = [
  "async-trait",
  "http",
@@ -5560,11 +5591,12 @@ dependencies = [
 
 [[package]]
 name = "snot-protocol"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "443c6c601713ba51f39e78066432d2537479efafd5a2931173ad0acb610c3a2c"
+checksum = "f64d10d8998c7e57db5044ec9e69847ab9c19f0438ac8c6058d0ccb5e0a0b3fa"
 dependencies = [
  "bitcoin",
+ "rayon",
  "secp256k1 0.33.0",
  "serde",
  "thiserror 2.0.18",
@@ -5573,9 +5605,9 @@ dependencies = [
 
 [[package]]
 name = "snot-registry"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c52d93d8e095e89c90f2f6103cebb2085144cbf1d8e68790a3d97066042e0850"
+checksum = "dfa63731bba23f854219f0fc45c0d7a9d755f946f2922c22c894b7bd2d2a41b2"
 dependencies = [
  "anyhow",
  "axum",
@@ -5604,9 +5636,9 @@ dependencies = [
 
 [[package]]
 name = "snot-registry-client"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba5c876b8b9ef1d455d82b8073dc5f804d18519d0777b612d0bf968d80fd16f8"
+checksum = "6b164fcaeedf00c41ee668dd7210cdb7bfd6ce5ee9714e90437557abb054513c"
 dependencies = [
  "reqwest 0.13.4",
  "reqwest-middleware",
@@ -5620,9 +5652,9 @@ dependencies = [
 
 [[package]]
 name = "snot-swagger-ui"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fb7ac694b90673f310dce4a1b9902ce620d48a0a4f30038c971c595605f1781"
+checksum = "70fc8dda6ae592bbe1cdbe5a209ce96f3a169546f35b8991630cb9bf50f2b5bd"
 dependencies = [
  "axum",
  "utoipa",
