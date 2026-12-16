@@ -191,8 +191,8 @@
 //!
 //! ## Receiving coins
 //!
-//! For the time being we haven't implemented an Ark address type (yet). You
-//! can send funds directly to a public key.
+//! Bark receives Ark payments on an [ark::Address]. Call
+//! [Wallet::new_address] to generate one.
 //!
 //! If you are on signet and your Ark server is [https://ark.signet.2nd.dev](https://ark.signet.2nd.dev),
 //! you can request some sats from our [faucet](https://signet.2nd.dev).
