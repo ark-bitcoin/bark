@@ -56,7 +56,7 @@ pub fn expiry_clause(server_pubkey: PublicKey, expiry_height: BlockHeight) -> Sc
 
 /// The hash-based unlock clause that requires a signature and a preimage
 ///
-/// It is used hidden in the leaf taproot as only script or used in the forfeit output.
+/// It is hidden in the leaf taproot next to the expiry clause, or used in the forfeit output.
 pub fn unlock_clause(pubkey: XOnlyPublicKey, unlock_hash: UnlockHash) -> ScriptBuf {
 	scripts::hash_and_sign(unlock_hash, pubkey)
 }
@@ -78,7 +78,7 @@ pub fn leaf_cosign_taproot(
 
 /// The hash-based unlock clause that requires a signature and a preimage
 ///
-/// It is used hidden in the leaf taproot as only script or used in the forfeit output.
+/// It is hidden in the leaf taproot next to the expiry clause, or used in the forfeit output.
 pub fn unlock_clause_v0(pubkey: XOnlyPublicKey, unlock_hash: UnlockHash) -> ScriptBuf {
 	scripts::hash_and_sign_v0(unlock_hash, pubkey)
 }
@@ -1522,7 +1522,7 @@ pub mod builder {
 		pub exit_delta: BlockDelta,
 		/// The cosign pubkey used to cosign all nodes in the tree
 		pub cosign_pubkey: PublicKey,
-		/// The unlock hash used to unlock all VTXOs in the tree
+		/// The unlock preimage used to unlock all VTXOs in the tree
 		pub unlock_preimage: UnlockPreimage,
 
 		tree: BuilderTree,

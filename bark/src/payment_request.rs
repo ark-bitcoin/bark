@@ -812,10 +812,14 @@ impl Wallet {
 	/// Initiate a payment for the given [`PaymentMethod`].
 	///
 	/// Dispatches to the appropriate per-method send routine. The `input_amount`
-	/// is required for methods that don't carry their own amount (bitcoin
-	/// address, lightning address, ark address) and is ignored otherwise.
-	/// `comment` is forwarded only to methods that support it (currently only
-	/// lightning addresses); a warning is logged if supplied for others.
+	/// is required for methods that don't carry their own amount: bitcoin
+	/// address, ark address, lightning address, LNURL, and an invoice or offer
+	/// without an amount. An offer denominated in a fiat currency has no
+	/// bitcoin amount, so it also requires one. For an invoice or offer with
+	/// a bitcoin amount, it is optional and is passed on to the lightning
+	/// send routine.
+	/// `comment` is forwarded only to methods that support it (lightning
+	/// addresses and LNURL); a warning is logged if supplied for others.
 	pub async fn send_payment(
 		&self,
 		payment_method: &PaymentMethod,

@@ -105,8 +105,9 @@ impl RecoveryReportEntry {
 /// Summary of a recovery scan over the mailboxes.
 ///
 /// `skipped` vs `failed` is the load-bearing distinction: a `skipped` VTXO was
-/// *decided* not to be spendable (spent, exited on-chain, or reported
-/// non-spendable), whereas a `failed` VTXO could not be decided due to an error.
+/// *decided* not to be spendable (spent, invalid, or reported non-spendable),
+/// whereas a `failed` VTXO could not be decided due to an error. A VTXO that
+/// was exited on-chain goes in `exited`, not in `skipped`.
 /// A non-empty `failed` or `foreign` set means funds may be missing, so it must
 /// not be taken for a complete recovery. Ids are kept (not counted) so a caller
 /// can log or retry the exact VTXOs.

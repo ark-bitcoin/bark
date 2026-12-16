@@ -1322,8 +1322,10 @@ impl Wallet {
 	/// Create a new wallet
 	///
 	/// This function simply initiates a new wallet; use [Wallet::open] to open
-	/// it afterwards. You can also call [Wallet::open] with `create_if_not_exists`
-	/// set to true to avoid having to call this function.
+	/// it afterwards. That open does not recover VTXOs from the mnemonic. To
+	/// restore a wallet, call [Wallet::open] with `create_if_not_exists` set to
+	/// true instead: it creates the wallet and, unless `skip_recovery` is set,
+	/// runs the recovery.
 	///
 	/// `lock_manager` coordinates access to the wallet's protected resources. Pick a backend
 	/// whose enforcement scope matches how the wallet is deployed — see [`crate::lock_manager`].
@@ -2320,8 +2322,8 @@ impl Wallet {
 
 	/// Progress unilateral exits
 	///
-	/// This risks spending users' funds because refreshing may cost fees and any
-	/// pending exits will be progressed.
+	/// This risks spending users' funds because progressing pending exits pays
+	/// onchain fees for their CPFP transactions.
 	pub async fn progress_exits(&self) -> anyhow::Result<()> {
 		self.exit_mgr().progress_exits_with_cpfp(&self, None).await?;
 		Ok(())

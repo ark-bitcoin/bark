@@ -112,7 +112,7 @@ impl MailboxIdentifier {
 		Self(pubkey)
 	}
 
-	/// Blind the mailbox id with the server pubkey and the VTXO privkey
+	/// Blind the mailbox id with the server's mailbox pubkey and the VTXO privkey
 	pub fn to_blinded(
 		&self,
 		server_pubkey: PublicKey,
@@ -189,7 +189,7 @@ impl ProtocolEncoding for MailboxIdentifier {
 /// Blinded identifier for a mailbox
 ///
 /// It is blinded by adding to the mailbox public key point the
-/// Diffie-Hellman secret between the server's key and the VTXO key from
+/// Diffie-Hellman secret between the server's mailbox key and the VTXO key from
 /// the address.
 ///
 /// Represented as a curve point.

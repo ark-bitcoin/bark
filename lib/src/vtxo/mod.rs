@@ -162,8 +162,10 @@ pub enum VtxoStandardnessError {
 	/// would have to split Alice's change and pull another 130 sat into
 	/// the pool. That leaves 270 sat as the leftover piece of Alice's
 	/// change — still sub-dust. Splitting trades one sub-dust output
-	/// for two, so the builder falls through and emits the 200/400
-	/// outputs as-is.
+	/// for two, so the builder does not split. It isolates Alice's
+	/// whole change together with Bob's 200 sat. The isolation fanout
+	/// transaction then has the 400-sat and the 200-sat outputs, and
+	/// the 200-sat output is a sub-dust sibling of Alice's change.
 	#[error("dust sibling output at genesis item {item_idx}/{item_count}, output {output_idx}")]
 	DustSibling {
 		item_idx: usize,

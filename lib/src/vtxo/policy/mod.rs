@@ -519,7 +519,7 @@ impl HarkLeaf_v0_VtxoPolicy {
 /// failed
 ///
 /// 2. The script-spend path contains one leaf that allows Server to spend
-/// the HTLC after the expiry, if it knows the preimage. Server can use
+/// the HTLC after the exit delta, if it knows the preimage. Server can use
 /// this path if Alice tries to spend using her clause.
 ///
 /// 3. The second leaf allows Alice to spend the HTLC after its expiry
@@ -602,7 +602,7 @@ impl ServerHtlcSend_v0_VtxoPolicy {
 /// failed
 ///
 /// 2. The script-spend path contains one leaf that allows Server to spend
-/// the HTLC after the expiry, if it knows the preimage. Server can use
+/// the HTLC after the exit delta, if it knows the preimage. Server can use
 /// this path if Alice tries to spend using her clause.
 ///
 /// 3. The second leaf allows Alice to spend the HTLC after its expiry
