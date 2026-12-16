@@ -510,6 +510,12 @@ impl DaemonProcess {
 					if let Err(e) = wallet.sync_pending_arkoor_sends().await {
 						warn!("An error occurred while syncing pending arkoor sends: {e:#}");
 					}
+
+					// Retries the recovery mailbox post and chain registration of
+					// the VTXOs for which either failed when they were stored.
+					if let Err(e) = wallet.catchup_recovery_vtxos().await {
+						warn!("An error occurred while catching up recovery VTXOs: {e:#}");
+					}
 				}
 
 				if let Err(e) = wallet.sync_onchain().await {
