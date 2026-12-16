@@ -49,7 +49,7 @@ use bark::Wallet;
 use bark_json::primitives::WalletVtxoInfo;
 use server::database::Db;
 use server::secret::Secret;
-use server_log::{FullRound, RoundError, RoundStarted, RoundUserVtxoAlreadyRegistered};
+use server_log::{FullRound, RoundError, RoundFinished, RoundStarted, RoundUserVtxoAlreadyRegistered};
 use server_rpc::protos::{self};
 
 use ark_testing::{btc, is_bark_version, require_bark_version, sat, secs, Captaind, TestContext};
@@ -779,6 +779,35 @@ async fn max_vtxo_exit_depth() {
 		err.contains("exit depth"),
 		"expected exit depth rejection, got: {err}",
 	);
+}
+
+#[tokio::test]
+async fn round_accepts_extra_nonces() {
+	let ctx = TestContext::new("server/round_accepts_extra_nonces").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+
+	// The client believes the server wants more nonces than it does.
+	#[derive(Clone)]
+	struct Proxy;
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for Proxy {
+		async fn get_ark_info(
+			&self, upstream: &mut ArkClient, req: protos::Empty,
+		) -> Result<protos::ArkInfo, tonic::Status> {
+			let mut info = upstream.get_ark_info(req).await?.into_inner();
+			info.nb_round_nonces += 2;
+			Ok(info)
+		}
+	}
+	let proxy = srv.start_proxy_with_mailbox(Proxy, ()).await;
+
+	let bark = ctx.bark("bark", &proxy.address).funded(sat(1_000_000)).create().await;
+	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+
+	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	ctx.refresh_all(&srv, &[&bark]).await;
+	log_round_finished.recv().wait(Duration::from_secs(30)).await
+		.expect("timed out waiting for round to finish");
 }
 
 #[tokio::test]
