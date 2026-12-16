@@ -120,9 +120,9 @@ Below is a more detailed summary for each version.
 
 - `bark-rest`
   - Add HTLC endpoints to barkd
-    `/api/v1/htlcs` creates and claims HTLCs between two users, makes the
-    public key of the claimer, returns the preimage that a claim revealed and
-    lists the HTLC VTXOs. barkd takes the refund of an HTLC that nobody
+    `/api/v1/htlcs` creates and claims HTLCs between two users, generates a
+    new public key for the claimer, returns the preimage that a claim revealed
+    and lists the HTLC VTXOs. barkd takes the refund of an HTLC that nobody
     claimed after its expiry.
     `bark-cli htlc` has the same commands.
     [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
