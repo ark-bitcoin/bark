@@ -422,6 +422,9 @@ wasm-tests:
     ASSUME_BUILT: "1"
     CHAIN_SOURCE: mempool
     TEST_DIRECTORY: ./test/wasm
+    # The build artifacts create target/, so it isn't linked to the base
+    # image's prebuilt one. Point cargo there instead.
+    CARGO_TARGET_DIR: /home/nixuser/bark/target
   script:
     - git log --oneline -1
     - export RUN_DATETIME=$(cat RUN_DATETIME)

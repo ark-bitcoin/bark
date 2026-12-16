@@ -51,8 +51,8 @@ RUN sudo mkdir -p /etc/containers && \
 # unchecked. Holding the hash here makes a changed upstream file fail the build.
 # To bump: set NIX_VERSION, then
 #   curl -sL https://releases.nixos.org/nix/nix-$NIX_VERSION/install.sha256
-ARG NIX_VERSION=2.35.2
-ARG NIX_INSTALLER_SHA256=9adda97297d9e8ab360df95c729eabff4f4f93d6db091953c3a68f29e3fb130c
+ARG NIX_VERSION=2.35.6
+ARG NIX_INSTALLER_SHA256=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
 RUN curl -fsSL -o /tmp/nix-install "https://releases.nixos.org/nix/nix-${NIX_VERSION}/install" && \
 	echo "${NIX_INSTALLER_SHA256}  /tmp/nix-install" | sha256sum -c - && \
 	bash /tmp/nix-install --daemon && \
@@ -79,28 +79,27 @@ ENV CARGO_INCREMENTAL=0
 ENV NIX_CONFIG="accept-flake-config = true"
 RUN echo "extra-trusted-users = nixuser" | sudo tee -a /etc/nix/nix.conf && \
 	echo "extra-substituters = https://bark.cachix.org" | sudo tee -a /etc/nix/nix.conf && \
-	echo "extra-trusted-public-keys = bark.cachix.org-1:Iaihe4ABbOQz1CHBoYUZS/sHVAcISasJZ+lL3I4gRB0=" | sudo tee -a /etc/nix/nix.conf
+	echo "extra-trusted-public-keys = bark.cachix.org-1:Iaihe4ABbOQz1CHBoYUZS/sHVAcISasJZ+lL3I4gRB0=" | sudo tee -a /etc/nix/nix.conf && \
+	echo "max-jobs = 4" | sudo tee -a /etc/nix/nix.conf && \
+	echo "cores = 8" | sudo tee -a /etc/nix/nix.conf
 
 RUN echo "clone bark" && \
 	git clone -b master https://gitlab.com/ark-bitcoin/bark.git
 
-RUN echo "build nix devShells and pin as GC roots" && \
+# Build the devShells and pre-build the nix release packages, and pin them as
+# GC roots. Release jobs rebuild only what changed since (the dependency
+# derivations stay valid as long as the Cargo.tomls/lock don't change), so
+# this keeps tag pipelines fast. Everything goes into one nix build, so
+# max-jobs can overlap independent builds (the shells' daemons, the release
+# packages' single-threaded LTO links); the loop after it only adds the GC
+# root links.
+RUN echo "build nix devShells and release packages and pin as GC roots" && \
 	. /etc/profile.d/nix.sh && \
 	cd ~/bark && \
 	nix flake archive && \
 	mkdir -p /home/nixuser/.nix-gc-roots && \
-	nix build .#devShells.x86_64-linux.default --out-link /home/nixuser/.nix-gc-roots/dev-default && \
-	nix build .#devShells.x86_64-linux.ci --out-link /home/nixuser/.nix-gc-roots/dev-ci && \
-	nix build .#devShells.x86_64-linux.msrv-lib --out-link /home/nixuser/.nix-gc-roots/dev-msrv-lib
-
-# Pre-build the nix release packages and pin them as GC roots. Release jobs
-# rebuild only what changed since (the dependency derivations stay valid as
-# long as the Cargo.tomls/lock don't change), so this keeps tag pipelines fast.
-RUN echo "pre-build nix release packages and pin as GC roots" && \
-	. /etc/profile.d/nix.sh && \
-	cd ~/bark && \
-	for pkg in \
-		bark-x86_64-unknown-linux-gnu \
+	shells="default ci msrv-lib" && \
+	pkgs="bark-x86_64-unknown-linux-gnu \
 		bark-x86_64-unknown-linux-musl \
 		bark-aarch64-unknown-linux-musl \
 		bark-armv7-unknown-linux-musleabihf \
@@ -108,13 +107,22 @@ RUN echo "pre-build nix release packages and pin as GC roots" && \
 		bark-aarch64-apple-darwin \
 		bark-x86_64-pc-windows-gnu \
 		bark-server-x86_64-unknown-linux-gnu \
-		bark-server-x86_64-unknown-linux-musl; \
-	do \
+		bark-server-x86_64-unknown-linux-musl" && \
+	nix build --no-link \
+		$(for shell in $shells; do echo ".#devShells.x86_64-linux.$shell"; done) \
+		$(for pkg in $pkgs; do echo ".#$pkg"; done) && \
+	for shell in $shells; do \
+		nix build ".#devShells.x86_64-linux.$shell" --out-link "/home/nixuser/.nix-gc-roots/dev-$shell"; \
+	done && \
+	for pkg in $pkgs; do \
 		nix build ".#$pkg" --out-link "/home/nixuser/.nix-gc-roots/$pkg"; \
 	done
 
+# CI uses memcached and builds its own test archives, so neither the local
+# sccache directory nor the archives belong in the image.
 RUN echo "build bark" && \
 	. /etc/profile.d/nix.sh && \
 	cd ~/bark && \
 	nix develop .#msrv-lib --command bash -c "just build-msrv-lib" && \
-	nix develop .#ci       --command bash -c "just ci-warmup"
+	nix develop .#ci       --command bash -c "just ci-warmup && (sccache --stop-server || true)" && \
+	rm -rf ~/.cache/sccache target/ci/*.tar.zst

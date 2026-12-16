@@ -63,7 +63,10 @@ default:
     - git config user.name "GitLab CI"
     - git config user.email "ci@second.tech"
     - |
-      if [ -d /home/nixuser/bark/target ] && [ ! -e target ]; then
-        echo "Linking bark target directory"
-        ln -sfn /home/nixuser/bark/target target
-      fi
+      # fuzz and msrv-lib are their own workspaces, with their own target dirs.
+      for dir in target fuzz/target testing/msrv-lib/target; do
+        if [ -d "/home/nixuser/bark/$dir" ] && [ ! -e "$dir" ]; then
+          echo "Linking bark $dir directory"
+          ln -sfn "/home/nixuser/bark/$dir" "$dir"
+        fi
+      done
