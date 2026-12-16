@@ -324,7 +324,14 @@ pub struct CollectingPayments {
 	locked_inputs: OwnedVtxoFluxGuard,
 
 	cosign_key: Keypair,
-	allowed_inputs: Option<HashSet<VtxoId>>,
+	/// The inputs interactive participants can register again after the
+	/// previous attempt, [None] in the first attempt.
+	///
+	/// Delegated participations are not held to it: they are read from the
+	/// database again in every attempt.
+	allowed_interactive_inputs: Option<HashSet<VtxoId>>,
+	/// Whether the previous attempt had delegated participations.
+	had_delegated_participations: bool,
 	all_inputs: HashMap<VtxoId, Vtxo<Full>>,
 	all_outputs: Vec<VtxoParticipant>,
 	/// Keep track of which input vtxos belong to which inputs.
@@ -347,14 +354,16 @@ impl CollectingPayments {
 		attempt_seq: usize,
 		round_data: RoundData,
 		locked_inputs: OwnedVtxoFluxGuard,
-		allowed_inputs: Option<HashSet<VtxoId>>,
+		allowed_interactive_inputs: Option<HashSet<VtxoId>>,
+		had_delegated_participations: bool,
 		common_round_tx_input: Option<WalletUtxoGuard>,
 	) -> CollectingPayments {
 		CollectingPayments {
 			round_data,
 			round_attempt_challenge: Challenge::generate(),
 			locked_inputs,
-			allowed_inputs,
+			allowed_interactive_inputs,
+			had_delegated_participations,
 
 			// Generate a one-time use signing key.
 			cosign_key: Keypair::new(&SECP, &mut rand::thread_rng()),
@@ -378,14 +387,19 @@ impl CollectingPayments {
 	}
 
 	fn first_attempt(&self) -> bool {
-		assert_eq!(self.round_step.attempt_seq() == 0, self.allowed_inputs.is_none());
+		assert_eq!(
+			self.round_step.attempt_seq() == 0, self.allowed_interactive_inputs.is_none(),
+		);
 		self.round_step.attempt_seq() == 0
 	}
 
-	/// Returns whether there are no valid inputs left in the round
-	/// and we need to start a new round.
+	/// Returns whether nothing is left of the previous attempt and we need
+	/// to start a new round: no interactive participant can register again
+	/// and it had no delegated participations.
 	fn need_new_round(&self) -> bool {
-		!self.first_attempt() && self.allowed_inputs.as_ref().unwrap().is_empty()
+		!self.first_attempt()
+			&& self.allowed_interactive_inputs.as_ref().unwrap().is_empty()
+			&& !self.had_delegated_participations
 	}
 
 	fn have_payments(&self) -> bool {
@@ -493,7 +507,7 @@ impl CollectingPayments {
 			}
 		}
 
-		if let Some(ref allowed) = self.allowed_inputs {
+		if let Some(ref allowed) = self.allowed_interactive_inputs {
 			// This means we're not trying first time and we filter inputs.
 			if let Some(bad) = inputs.iter().find(|i| !allowed.contains(*i)) {
 				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo: *bad);
@@ -829,16 +843,6 @@ impl CollectingPayments {
 					vtxo: input.vtxo_id,
 				);
 				return Err(ProcessHarkParticipationError::InputTaken(input.vtxo_id));
-			}
-		}
-
-		if let Some(ref allowed) = self.allowed_inputs {
-			// This means we're not trying first time and we filter inputs.
-			if let Some(bad) = input_ids.iter().find(|i| !allowed.contains(&i)) {
-				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo: *bad);
-				return Err(ProcessHarkParticipationError::BadParticipation(
-					anyhow!("input vtxo {} has been banned for this round", bad)
-				));
 			}
 		}
 
@@ -1232,7 +1236,10 @@ impl SigningVtxoTree {
 
 	/// Also returns the inputs of the cosigners that didn't sign.
 	fn restart(self) -> (CollectingPayments, HashSet<VtxoId>) {
-		let mut allowed_inputs = self.all_inputs.keys().copied().collect::<HashSet<_>>();
+		// Only the interactive inputs: a delegated participation needs no
+		// place kept, it is read from the database again.
+		let mut allowed_interactive_inputs = self.inputs_per_cosigner.values()
+			.flatten().copied().collect::<HashSet<_>>();
 		// A participation lists its inputs under each of its cosigners.
 		let mut withheld = HashSet::new();
 		for (pk, vtxos) in self.inputs_per_cosigner.iter() {
@@ -1242,7 +1249,7 @@ impl SigningVtxoTree {
 					disallowed_vtxos: vtxos.clone(),
 				);
 				for id in vtxos {
-					allowed_inputs.remove(id);
+					allowed_interactive_inputs.remove(id);
 				}
 				withheld.extend(vtxos.iter().copied());
 			}
@@ -1252,7 +1259,8 @@ impl SigningVtxoTree {
 			self.round_step.attempt_seq() + 1,
 			self.round_data,
 			self.locked_inputs,
-			Some(allowed_inputs),
+			Some(allowed_interactive_inputs),
+			!self.delegated_participants.is_empty(),
 			Some(self.funding_tx.into_pinned_input()),
 		);
 		(next, withheld)
@@ -1689,7 +1697,7 @@ async fn perform_round(
 	};
 
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
-		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, None,
+		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, false, None,
 	));
 	telemetry::set_round_state(round_state.kind());
 
@@ -2293,7 +2301,9 @@ mod tests {
 			max_round_amount: None,
 			server_pubkey: Keypair::new(&SECP, &mut rand::thread_rng()).public_key(),
 		};
-		CollectingPayments::new(0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, None)
+		CollectingPayments::new(
+			0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, false, None,
+		)
 	}
 
 	#[test]
@@ -2626,10 +2636,30 @@ mod tests {
 		assert!(state.is_full());
 	}
 
+	/// A restarted round goes on as long as an interactive participant can
+	/// register again or the previous attempt had delegated participations.
+	#[test]
+	fn test_need_new_round() {
+		let state = |attempt_seq, allowed: Option<Vec<VtxoId>>, had_delegated| {
+			let round_data = create_collecting_payments(2).round_data;
+			CollectingPayments::new(
+				0.into(), attempt_seq, round_data, OwnedVtxoFluxGuard::dummy(),
+				allowed.map(|a| a.into_iter().collect()), had_delegated, None,
+			)
+		};
+		let input = VTXO_VECTORS.round1_vtxo.id();
+
+		assert!(!state(0, None, false).need_new_round());
+		assert!(state(1, Some(vec![]), false).need_new_round());
+		assert!(!state(1, Some(vec![input]), false).need_new_round());
+		assert!(!state(1, Some(vec![]), true).need_new_round());
+		assert!(!state(1, Some(vec![input]), true).need_new_round());
+	}
+
 	#[test]
 	fn test_register_payment_disallowed_input() {
 		let mut state = create_collecting_payments(2);
-		state.allowed_inputs = Some(HashSet::new());
+		state.allowed_interactive_inputs = Some(HashSet::new());
 
 		let inputs = vec![VTXO_VECTORS.round1_vtxo.clone()];
 		let input_ids = inputs
