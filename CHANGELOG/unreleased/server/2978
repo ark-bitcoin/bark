@@ -1,0 +1,4 @@
+- Store the mailbox id of interactive round participations
+  Wallets can then get the round status when
+  `round_status_attestation_required` is set.
+  [#2978](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2978)

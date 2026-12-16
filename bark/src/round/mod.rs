@@ -36,7 +36,7 @@ use ark::rounds::{RoundAttempt, RoundEvent, RoundFinished, RoundSeq, ROUND_TX_VT
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockHash, VtxoTreeSpec};
 use bitcoin_ext::{BlockDelta, BlockHeight, TxStatus};
 use server_rpc::{
-	protos, ServerConnection, TryFromBytes, MAX_NB_FORFEIT_NONCE_IDS,
+	protos, ServerConnection, StatusExt, TryFromBytes, MAX_NB_FORFEIT_NONCE_IDS,
 	MAX_NB_ROUND_PARTICIPATION_INPUTS,
 };
 
@@ -526,6 +526,24 @@ impl RoundState {
 		}
 	}
 
+	/// Continue with the round that the Ark server finished with our participation
+	async fn set_finished(
+		&mut self,
+		wallet: &Wallet,
+		funding_tx: Transaction,
+		vtxos: Vec<Vtxo<Full>>,
+		unlock_hash: UnlockHash,
+	) {
+		self.new_vtxos = vtxos;
+		let funding_txid = funding_tx.compute_txid();
+		self.flow = RoundFlowState::Finished { funding_tx, unlock_hash };
+		if let Some(mid) = self.movement_id {
+			if let Err(e) = update_funding_txid(wallet, mid, funding_txid).await {
+				warn!("Error updating the round funding txid: {:#}", e);
+			}
+		}
+	}
+
 	/// Processes the given event and returns true if some update was made to the state
 	pub async fn process_event(
 		&mut self,
@@ -558,7 +576,30 @@ impl RoundState {
 
 				if event.round_seq() > round_seq {
 					// new round started, we don't support multiple parallel rounds,
-					// this means we failed
+					// this means our attempt is over
+
+					// The Ark server can have finished the round with our
+					// participation.
+					let unlock_hash = match state {
+						AttemptState::AwaitingAttempt => None,
+						AttemptState::AwaitingUnsignedVtxoTree { unlock_hash, .. }
+							| AttemptState::AwaitingFinishedRound { unlock_hash, .. }
+						=> Some(*unlock_hash),
+					};
+					if let Some(unlock_hash) = unlock_hash {
+						match fetch_finished_round(wallet, &self.participation, unlock_hash).await {
+							Ok(Some((funding_tx, vtxos))) => {
+								self.set_finished(wallet, funding_tx, vtxos, unlock_hash).await;
+								return true;
+							},
+							Ok(None) => {},
+							Err(e) => {
+								warn!("Error fetching the status of our round participation: {:#}", e);
+								return false;
+							},
+						}
+					}
+
 					self.flow = RoundFlowState::Failed {
 						error: format!("round {} started while we were on {}",
 							event.round_seq(), round_seq,
@@ -595,14 +636,7 @@ impl RoundState {
 						true
 					},
 					AttemptProgressResult::Finished { funding_tx, vtxos, unlock_hash } => {
-						self.new_vtxos = vtxos;
-						let funding_txid = funding_tx.compute_txid();
-						self.flow = RoundFlowState::Finished { funding_tx, unlock_hash };
-						if let Some(mid) = self.movement_id {
-							if let Err(e) = update_funding_txid(wallet, mid, funding_txid).await {
-								warn!("Error updating the round funding txid: {:#}", e);
-							}
-						}
+						self.set_finished(wallet, funding_tx, vtxos, unlock_hash).await;
 						true
 					},
 				};
@@ -1607,6 +1641,46 @@ async fn progress_delegated(
 	Ok(HarkProgressResult::Issued { funding_tx, new_vtxos })
 }
 
+/// Fetch the round that the Ark server finished with our participation
+///
+/// Returns `None` when the Ark server has no participation with the unlock
+/// hash.
+async fn fetch_finished_round(
+	wallet: &Wallet,
+	participation: &RoundParticipation,
+	unlock_hash: UnlockHash,
+) -> anyhow::Result<Option<(Transaction, Vec<Vtxo<Full>>)>> {
+	let (mut srv, ark_info) = wallet.require_server().await?;
+
+	let resp = match srv.client.round_participation_status(protos::RoundParticipationStatusRequest {
+		unlock_hash: unlock_hash.to_byte_array().to_vec(),
+		attestation: RoundParticipationStatusAttestation::new(
+			unlock_hash, &wallet.mailbox_keypair(),
+		).serialize(),
+	}).await {
+		Ok(resp) => resp.into_inner(),
+		Err(e) if e.code() == tonic::Code::NotFound => return Ok(None),
+		Err(e) => {
+			return Err(anyhow::Error::from(e).context("error checking round participation status"));
+		},
+	};
+
+	let funding_tx = resp.round_funding_tx.context("round participation is not in a round")?;
+	let funding_tx = deserialize::<Transaction>(&funding_tx).context("invalid funding tx")?;
+	let new_vtxos = resp.output_vtxos.iter()
+		.map(|v| <Vtxo<Full>>::deserialize(v))
+		.collect::<Result<Vec<_>, _>>()
+		.context("invalid output VTXOs from server")?;
+
+	let tip = wallet.inner.chain.tip().await.context("chain source error")?;
+	check_round_matches_participation(
+		participation, unlock_hash, &new_vtxos, &funding_tx, &ark_info, None,
+		tip, wallet.inner.config.vtxo_exit_margin,
+	).context("new VTXOs received from server don't match our participation")?;
+
+	Ok(Some((funding_tx, new_vtxos)))
+}
+
 async fn progress_attempt(
 	state: &mut AttemptState,
 	wallet: &Wallet,
@@ -1762,10 +1836,15 @@ async fn sign_vtxo_tree(
 			part_sigs.len(), key.public_key(),
 		);
 
-		srv.client.provide_vtxo_signatures(protos::VtxoSignaturesRequest {
+		match srv.client.provide_vtxo_signatures(protos::VtxoSignaturesRequest {
 			pubkey: key.public_key().serialize().to_vec(),
 			signatures: part_sigs.iter().map(|s| s.serialize().to_vec()).collect(),
-		}).await.context("error sending vtxo signatures")?;
+		}).await {
+			// Without a rejection, the Ark server can have received the
+			// signatures, so the attempt goes on.
+			Err(e) if !e.is_rejection() => warn!("Error sending vtxo signatures: {:#}", e),
+			res => { res.context("error sending vtxo signatures")?; },
+		}
 	}
 	trace!("Done sending vtxo signatures to server");
 

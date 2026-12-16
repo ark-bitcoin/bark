@@ -23,6 +23,7 @@ use server_rpc::{protos, StatusExt};
 
 use ark_testing::{btc, sat, secs, TestContext};
 use ark_testing::constants::ROUND_CONFIRMATIONS;
+use ark_testing::context::ToArkUrl;
 use ark_testing::daemon::captaind::{self, ArkClient, Captaind};
 use ark_testing::util::{FutureExt, poll_interval};
 use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
@@ -1416,4 +1417,169 @@ async fn delegated_participation_is_redelegated_when_input_consumed() {
 		.expect("the re-delegated refresh should execute in the round");
 	assert_eq!(finished.nb_input_vtxos, 1,
 		"exactly the re-delegated input should have been forfeited");
+}
+
+/// A wallet that does not get the Finished event of an interactive round asks
+/// the Ark server for the status of its participation on an event of a later
+/// round.
+///
+/// - `unfinished` sends no cosign signatures, so the Ark server does not finish
+///   the first round and the round fails.
+/// - `missed` sees no event after it sent its signatures in the second round.
+///   It gets its new VTXOs from the Ark server.
+/// - `lost` gets an error as response to its signatures in the second round.
+///   It completes the refresh on the Finished event.
+#[tokio::test]
+async fn interactive_round_without_finished_event() {
+	/// Forwards the cosign signatures, then answers with an error.
+	#[derive(Clone)]
+	struct LoseSignatureResponse;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for LoseSignatureResponse {
+		async fn provide_vtxo_signatures(
+			&self, upstream: &mut ArkClient, req: protos::VtxoSignaturesRequest,
+		) -> Result<protos::Empty, tonic::Status> {
+			upstream.provide_vtxo_signatures(req).await?;
+			Err(tonic::Status::unavailable("connection lost"))
+		}
+	}
+
+	/// A wallet that registered a refresh of its only VTXO for the next round.
+	///
+	/// The wallet futures are boxed to keep them out of the test frame.
+	struct RoundWallet {
+		name: &'static str,
+		wallet: bark::Wallet,
+		input: VtxoId,
+	}
+
+	impl RoundWallet {
+		async fn new<'a>(ctx: &'a TestContext, name: &'static str, srv: &'a dyn ToArkUrl) -> Self {
+			Box::pin(async move {
+				let wallet = ctx.bark_sdk(name, srv)
+					.cfg(|c| c.daemon.manual_sync = true)
+					.boarded(sat(800_000))
+					.create().await;
+				let [vtxo] = wallet.spendable_vtxos().await.unwrap().try_into().unwrap();
+				let input = vtxo.id();
+				let participation = wallet.build_refresh_participation(vec![input]).await
+					.unwrap().unwrap();
+				wallet.join_next_round(participation, Some(RoundMovement::Refresh)).await.unwrap();
+				RoundWallet { name, wallet, input }
+			}).await
+		}
+
+		async fn process(&self, event: &RoundEvent) {
+			Box::pin(self.wallet.progress_pending_rounds(Some(event))).await.unwrap();
+		}
+
+		async fn input_state(&self) -> VtxoState {
+			self.wallet.get_vtxo_by_id(self.input).await.unwrap().state
+		}
+
+		async fn round_pending(&self) -> bool {
+			!interactive_round_states(&self.wallet).await.is_empty()
+		}
+
+		async fn refresh_status(&self) -> Vec<MovementStatus> {
+			self.wallet.history().await.unwrap().into_iter()
+				.filter(|m| m.subsystem.name == "bark.round" && m.input_vtxos.contains(&self.input))
+				.map(|m| m.status)
+				.collect()
+		}
+
+		async fn assert_input_locked(&self) {
+			let state = self.input_state().await;
+			assert!(matches!(state, VtxoState::Locked { .. }), "{}: {:?}", self.name, state);
+		}
+	}
+
+	async fn next_event(events: &mut tonic::Streaming<protos::RoundEvent>) -> RoundEvent {
+		let event = events.next().wait(secs(30)).await.unwrap().unwrap();
+		RoundEvent::try_from(event).unwrap()
+	}
+
+	let ctx = TestContext::new("bark_sdk/interactive_round_without_finished_event").await;
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.round_interval = Duration::from_secs(3600);
+		// The Ark server then gives the status of a participation only to the
+		// mailbox of the participation.
+		cfg.round_status_attestation_required = true;
+	}).funded(btc(10)).create().await;
+	let lose_response = srv.start_proxy_no_mailbox(LoseSignatureResponse).await;
+
+	let unfinished = RoundWallet::new(&ctx, "unfinished", &srv).await;
+	let missed = RoundWallet::new(&ctx, "missed", &srv).await;
+	let lost = RoundWallet::new(&ctx, "lost", &lose_response).await;
+
+	let mut rpc = srv.get_public_rpc().await;
+	let mut events = rpc.subscribe_rounds(protos::Empty {}).await.unwrap().into_inner();
+
+	// First round: only `unfinished` takes part and withholds its signatures.
+	srv.trigger_round().await;
+	let first_round = loop {
+		let event = next_event(&mut events).await;
+		if let RoundEvent::Attempt(a) = &event {
+			unfinished.process(&event).await;
+			break a.round_seq;
+		}
+	};
+
+	// The Ark server abandons the first round and starts the second one at once.
+	let second_round = loop {
+		let event = next_event(&mut events).await;
+		if let RoundEvent::Attempt(a) = &event && a.round_seq > first_round {
+			unfinished.assert_input_locked().await;
+			unfinished.process(&event).await;
+			missed.process(&event).await;
+			lost.process(&event).await;
+			break a.round_seq;
+		}
+	};
+
+	// The Ark server has no participation of `unfinished`.
+	assert_eq!(unfinished.input_state().await, VtxoState::Spendable);
+	assert!(!unfinished.round_pending().await);
+	assert_eq!(unfinished.refresh_status().await, vec![MovementStatus::Failed]);
+
+	let funding_txid = loop {
+		let event = next_event(&mut events).await;
+		lost.process(&event).await;
+		match &event {
+			RoundEvent::VtxoProposal(_) => missed.process(&event).await,
+			RoundEvent::Finished(f) => break f.signed_round_tx.compute_txid(),
+			_ => {},
+		}
+	};
+	lost.assert_input_locked().await;
+
+	// `missed` sees the next event only in the third round.
+	srv.trigger_round().await;
+	loop {
+		let event = next_event(&mut events).await;
+		if event.round_seq() > second_round {
+			missed.process(&event).await;
+			break;
+		}
+	}
+	missed.assert_input_locked().await;
+
+	ctx.await_transaction(funding_txid).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	for w in [&missed, &lost] {
+		for _ in 0..30 {
+			w.wallet.chain().invalidate_caches().await;
+			Box::pin(w.wallet.sync()).await;
+			if !w.round_pending().await {
+				break;
+			}
+			tokio::time::sleep(poll_interval()).await;
+		}
+		assert!(!w.round_pending().await, "{}", w.name);
+		assert_eq!(w.input_state().await, VtxoState::Spent, "{}", w.name);
+		let [new] = w.wallet.spendable_vtxos().await.unwrap().try_into().unwrap();
+		assert_ne!(new.id(), w.input, "{}", w.name);
+		assert_eq!(w.refresh_status().await, vec![MovementStatus::Successful], "{}", w.name);
+	}
 }
