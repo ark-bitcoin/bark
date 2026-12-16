@@ -500,6 +500,13 @@ impl DaemonProcess {
 						warn!("An error occurred while syncing pending htlcs: {e:#}");
 					}
 
+					// Until the recovery from seed has read the regular mailbox,
+					// the mailbox process leaves every received arkoor package to
+					// it, so the recovery must not wait for a wallet sync.
+					if let Err(e) = wallet.sync_pending_recovery().await {
+						warn!("An error occurred while resuming the recovery from seed: {e:#}");
+					}
+
 					if let Err(e) = wallet.sync_pending_arkoor_sends().await {
 						warn!("An error occurred while syncing pending arkoor sends: {e:#}");
 					}
