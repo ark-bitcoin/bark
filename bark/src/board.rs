@@ -119,7 +119,8 @@ impl<'a> BoardBuilder<'a> {
 
 	/// Board the given amount from the on-chain wallet.
 	///
-	/// NB we will spend a little more onchain to cover fees.
+	/// NB we will spend a little more onchain to cover the miner fee. The server's
+	/// board fee is deducted from the amount, so the board VTXO can be smaller.
 	pub fn amount(mut self, amount: Amount) -> Self {
 		self.amount = Some(BoardAmount::Exact(amount));
 		self
@@ -242,7 +243,8 @@ impl Wallet {
 		BoardBuilder { wallet: self, amount: None, expiry_height: None }
 	}
 
-	/// Board a [ark::Vtxo] with the given amount.
+	/// Board the given amount into a [ark::Vtxo]. The amount excludes the miner fee
+	/// but includes the server's board fee, so the VTXO can be smaller.
 	///
 	/// Shorthand for `self.board().amount(amount).build()`.
 	pub async fn board_amount(&self, amount: Amount) -> anyhow::Result<PendingBoard> {

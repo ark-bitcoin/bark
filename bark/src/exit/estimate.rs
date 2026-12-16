@@ -86,7 +86,7 @@ impl Exit {
 	/// - [ExitError::InvalidFeeMargin] if `fee_margin` is not finite and non-negative, or scales
 	///   the fee out of range.
 	/// - [ExitError::UnknownVtxo] if a VTXO id isn't known to the wallet.
-	/// - [ExitError::DustLimit] if a VTXO is below the dust limit (it can't be exited).
+	/// - [ExitError::NonStandardVtxo] if a VTXO is non-standard, such as one below the dust limit.
 	/// - [ExitError::VtxoAlreadyExited] if a VTXO has already completed its exit.
 	/// - [ExitError::VtxoAlreadySpent] if a VTXO was already spent (e.g. forfeited in a round).
 	/// - [ExitError::VtxoSwept] if an output a VTXO's exit chain needs was spent on chain.

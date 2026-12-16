@@ -7,7 +7,7 @@ pub enum CpfpError {
 	CreateError(String),
 	#[error("Unable to finalize CPFP transaction: {0}")]
 	FinalizeError(String),
-	#[error("You need more confirmations on your on-chain funds, {available} is available but {needed} is needed.")]
+	#[error("Insufficient confirmed on-chain funds, {available} is available but {needed} is needed.")]
 	InsufficientConfirmedFunds { needed: Amount, available: Amount },
 	#[error("An internal error occurred while creating CPFP: {0}")]
 	InternalError(String),

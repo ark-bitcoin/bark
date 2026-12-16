@@ -15,8 +15,11 @@ pub struct ExitCpfpRequest {
 	pub vtxo_id: VtxoId,
 	/// The exit transaction whose P2A anchor output must be spent by the CPFP child.
 	pub exit_tx: Transaction,
-	/// If set, a third-party CPFP is already in the mempool and the child must replace it
-	/// via RBF. `None` means no CPFP exists yet and any valid fee is acceptable.
+	/// If set, a CPFP child is already in the mempool, provided earlier by the caller
+	/// or by a third party. If its fee rate is high enough, nothing needs to be done.
+	/// Otherwise a new child must replace it under the RBF rules, which can cost
+	/// slightly more than the target fee rate.
+	/// `None` means no CPFP exists yet and any valid fee is acceptable.
 	pub rbf_requirement: Option<RbfRequirement>,
 }
 

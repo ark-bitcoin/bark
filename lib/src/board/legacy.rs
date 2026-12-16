@@ -382,8 +382,6 @@ impl BoardBuilder<state::ServerCanCosign> {
 	}
 
 	/// This method is used by the server to cosign the board request.
-	///
-	/// Returns `None` if utxo or user_pub_nonce field is not provided.
 	pub fn server_cosign(&self, key: &Keypair) -> BoardCosignResponse {
 		let exit_data = self.exit_data.as_ref().expect("state invariant");
 		let sighash = exit_data.sighash;
