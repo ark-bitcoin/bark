@@ -15,7 +15,7 @@ use server_rpc::protos;
 use ark_testing::{sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
-use ark_testing::util::action_drive_factor;
+use ark_testing::util::{FutureExt, action_drive_factor};
 use ark_testing::refresh_schedule::{assert_scheduled_since, refresh_generation};
 
 /// The gap limit must tolerate a run of unused key indices *between* matches,
@@ -647,6 +647,134 @@ async fn recovery_resumes_failed_status_batches_on_sync() {
 		.iter().map(|v| v.id()).collect::<Vec<_>>();
 	recovered_ids.sort();
 	assert_eq!(recovered_ids, expected, "the resumed recovery must recover every vtxo");
+}
+
+/// Wait for the daemon to finish the recovery from seed, without syncing.
+async fn await_recovered_by_daemon(wallet: &bark::Wallet) {
+	for _ in 0..60 {
+		if wallet.pending_recovery().await.expect("read pending recovery").is_none() {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
+	let pending = wallet.pending_recovery().await.expect("read pending recovery");
+	panic!("the daemon did not finish the recovery: {:?}", pending);
+}
+
+/// The daemon finishes a recovery parked on failed status batches once the
+/// server answers, without a wallet sync.
+#[tokio::test]
+async fn daemon_resumes_a_parked_recovery() {
+	let ctx = TestContext::new("bark_sdk/daemon_resumes_a_parked_recovery").await;
+	// The xpub lookup carries each VTXO's body and status itself, so it is
+	// turned off to send recovery through the mailbox path under test.
+	let srv = ctx.captaind("server")
+		.cfg(|c| c.recovery_xpub_nb_keys = 0)
+		.create().await;
+
+	let target = ctx.bark_sdk("target", &srv).boarded(sat(100_000)).create().await;
+	let expected = target.spendable_vtxos().await.expect("list target vtxos")
+		.iter().map(|v| v.id()).collect::<Vec<_>>();
+	assert_eq!(expected.len(), 1);
+
+	/// Fails every status request while `down` is set, and counts the failures.
+	#[derive(Clone)]
+	struct StatusDown {
+		down: Arc<AtomicBool>,
+		failed: Arc<AtomicUsize>,
+	}
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for StatusDown {
+		async fn get_vtxos_status_by_ids(
+			&self, upstream: &mut ArkClient, req: protos::GetVtxosStatusByIdsRequest,
+		) -> Result<protos::GetVtxosStatusByIdsResponse, tonic::Status> {
+			if self.down.load(Ordering::Relaxed) {
+				self.failed.fetch_add(1, Ordering::Relaxed);
+				return Err(tonic::Status::unavailable("status down"));
+			}
+			Ok(upstream.get_vtxos_status_by_ids(req).await?.into_inner())
+		}
+	}
+
+	let status = StatusDown {
+		down: Arc::new(AtomicBool::new(true)),
+		failed: Arc::new(AtomicUsize::new(0)),
+	};
+	let proxy = srv.start_proxy_with_mailbox(status.clone(), ()).await;
+
+	let recovered = ctx.bark_sdk("recovered", &proxy)
+		.mnemonic(read_mnemonic(&ctx, "target").await)
+		.create().await;
+	let pending = recovered.pending_recovery().await.expect("read pending recovery")
+		.expect("a recovery without status answers must stay in progress");
+	assert!(matches!(pending.progress, recovery::Progress::Resolving { .. }),
+		"only the status is missing, got {:?}", pending.progress);
+
+	// The startup sync of the daemon drives the recovery once more, from the
+	// same state, so it fails as many status requests as the open did. Once it
+	// parked, only the periodic sync of the daemon drives the recovery.
+	let failed_at_open = status.failed.load(Ordering::Relaxed);
+	assert!(failed_at_open > 0, "the open must ask the server for the status");
+	async {
+		while status.failed.load(Ordering::Relaxed) < 2 * failed_at_open {
+			tokio::time::sleep(Duration::from_millis(100)).await;
+		}
+	}.wait_millis(30_000).await;
+
+	status.down.store(false, Ordering::Relaxed);
+	await_recovered_by_daemon(&recovered).await;
+
+	let recovered_ids = recovered.spendable_vtxos().await.expect("list recovered vtxos")
+		.iter().map(|v| v.id()).collect::<Vec<_>>();
+	assert_eq!(recovered_ids, expected, "the daemon must recover every vtxo");
+}
+
+/// An arkoor payment received while a recovery from seed has yet to read the
+/// regular mailbox is left to the recovery. The daemon resumes the recovery once
+/// the mailbox is back, so the payment arrives without a wallet sync.
+#[tokio::test]
+async fn daemon_resumes_a_recovery_holding_up_an_arkoor_receive() {
+	let ctx = TestContext::new("bark_sdk/daemon_resumes_a_recovery_holding_up_an_arkoor_receive").await;
+	// The xpub lookup carries each VTXO's body and status itself, so it is
+	// turned off to send recovery through the mailbox path under test.
+	let srv = ctx.captaind("server")
+		.cfg(|c| c.recovery_xpub_nb_keys = 0)
+		.create().await;
+
+	let source = ctx.bark_sdk("source", &srv).boarded(sat(400_000)).create().await;
+	let target = ctx.bark_sdk("target", &srv).boarded(sat(100_000)).create().await;
+	let boarded = target.spendable_vtxos().await.expect("list target vtxos")
+		.iter().map(|v| v.id()).collect::<Vec<_>>();
+	assert_eq!(boarded.len(), 1);
+
+	// Every mailbox read fails, so the recovery stops at the regular mailbox.
+	// The mailbox subscription of the daemon is not affected.
+	let down = Arc::new(AtomicBool::new(true));
+	let mailbox = FlakyMailbox { allowed: Arc::new(AtomicUsize::new(0)), down: down.clone() };
+	let proxy = srv.start_proxy_with_mailbox((), mailbox).await;
+
+	let recovered = ctx.bark_sdk("recovered", &proxy)
+		.mnemonic(read_mnemonic(&ctx, "target").await)
+		.create().await;
+	let pending = recovered.pending_recovery().await.expect("read pending recovery")
+		.expect("a recovery stopped by a failed read must stay in progress");
+	assert_eq!(pending.progress, recovery::Progress::Scanning {
+		mailbox: recovery::RecoveryMailbox::Regular,
+		checkpoint: 0,
+	}, "the recovery must stop before it read the regular mailbox");
+
+	let address = recovered.new_address().await.expect("new address");
+	source.send_arkoor_payment(&address, sat(20_000)).await.expect("arkoor send");
+
+	down.store(false, Ordering::Relaxed);
+	await_recovered_by_daemon(&recovered).await;
+
+	let vtxos = recovered.spendable_vtxos().await.expect("list recovered vtxos");
+	assert!(boarded.iter().all(|id| vtxos.iter().any(|v| v.id() == *id)),
+		"the board vtxo must be recovered, got {:?}", vtxos);
+	assert!(vtxos.iter().any(|v| v.amount() == sat(20_000)),
+		"the arkoor payment must arrive, got {:?}", vtxos);
 }
 
 /// A recovery gives up on a VTXO the server keeps answering for without a

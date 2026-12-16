@@ -480,10 +480,6 @@ impl DaemonProcess {
 						warn!("An error occurred while syncing pending lightning sends: {e:#}");
 					}
 
-					if let Err(e) = wallet.sync_pending_arkoor_sends().await {
-						warn!("An error occurred while syncing pending arkoor sends: {e:#}");
-					}
-
 					if let Err(e) = wallet.sync_pending_arkoor_receives().await {
 						warn!("An error occurred while syncing pending arkoor receives: {e:#}");
 					}
@@ -500,8 +496,21 @@ impl DaemonProcess {
 						warn!("An error occurred while syncing pending htlcs: {e:#}");
 					}
 
+					// Until the recovery from seed has read the regular mailbox,
+					// the mailbox process leaves every received arkoor package to
+					// it, so the recovery must not wait for a wallet sync.
+					if let Err(e) = wallet.sync_pending_recovery().await {
+						warn!("An error occurred while resuming the recovery from seed: {e:#}");
+					}
+
 					if let Err(e) = wallet.sync_pending_arkoor_sends().await {
 						warn!("An error occurred while syncing pending arkoor sends: {e:#}");
+					}
+
+					// Retries the recovery mailbox post and chain registration of
+					// the VTXOs for which either failed when they were stored.
+					if let Err(e) = wallet.catchup_recovery_vtxos().await {
+						warn!("An error occurred while catching up recovery VTXOs: {e:#}");
 					}
 				}
 
