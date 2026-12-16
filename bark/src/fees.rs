@@ -136,7 +136,7 @@ impl Wallet {
 	}
 
 	/// Estimate fees for an offboard operation. `FeeEstimate::net_amount` is the onchain amount the
-	/// user can expect to receive by offboarding `FeeEstimate::vtxos_used`.
+	/// user can expect to receive by offboarding `FeeEstimate::vtxos_spent`.
 	pub async fn estimate_offboard<G>(
 		&self,
 		address: &bitcoin::Address,
@@ -215,7 +215,7 @@ impl Wallet {
 
 	/// Estimate fees for a send-onchain operation. `FeeEstimate::net_amount` is the onchain amount
 	/// the user will receive and `FeeEstimate::gross_amount` is the offchain amount the user will
-	/// pay using `FeeEstimate::vtxos_used`.
+	/// pay using `FeeEstimate::vtxos_spent`.
 	///
 	/// Uses the same input selection as `send_onchain`, so the estimate accounts for VTXO
 	/// expiry-based fees and skips the VTXOs the send would skip, such as those at the server's
