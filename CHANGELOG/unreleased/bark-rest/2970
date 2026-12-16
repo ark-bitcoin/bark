@@ -1,5 +1,0 @@
-- Return the payment hash and expiry time when you create an invoice
-  `POST /api/v1/lightning/receives/invoice` and `/receives/invoice/for-address`
-  now return `payment_hash` and `expires_at` with the invoice. You can track
-  the receive by its payment hash immediately, without a decode of the invoice.
-  [#2970](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2970)

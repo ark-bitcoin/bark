@@ -1,3 +1,0 @@
-- Add `payment_hash` and `expires_at` to `InvoiceInfo`
-  Both are `None` only when you parse output from an older Bark version.
-  [#2970](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2970)
