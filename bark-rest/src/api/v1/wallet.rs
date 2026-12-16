@@ -699,10 +699,10 @@ pub async fn history(
 		(status = 200, description = "Returns the wallet pending rounds", body = Vec<bark_json::web::PendingRoundInfo>),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Returns all active round participations and their current status. A round \
-		participation is created when you call one of the `refresh` endpoints and persists \
-		until the round's funding transaction is confirmed on-chain (2 confirmations on \
-		mainnet, 1 on testnet). The list can contain multiple entries—for example, a \
+	description = "Returns all active round participations and their current status. The wallet \
+		creates a round participation when you call one of the `refresh` endpoints and when it \
+		refreshes VTXOs automatically. A participation persists until the round's funding \
+		transaction confirms on-chain. The list can contain multiple entries—for example, a \
 		previous round awaiting on-chain confirmation alongside a newly submitted round \
 		waiting for the next server round to start. Confirmed and failed rounds are \
 		removed automatically by the background daemon.",
