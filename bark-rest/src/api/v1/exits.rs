@@ -247,7 +247,7 @@ pub async fn get_live_exit_status(
 	),
 	description = "Registers the specified VTXOs for emergency exit. The daemon \
 		automatically progresses registered exits in the background at the interval set \
-		by the `daemon_sync_interval_secs` config setting, creating and broadcasting the required \
+		by the `daemon.sync_interval_secs` config setting, creating and broadcasting the required \
 		transactions in sequence. Once all exit transactions are confirmed and the \
 		timelock has elapsed, call `claim` to sweep the resulting outputs to an \
 		on-chain address.",
@@ -303,7 +303,7 @@ pub async fn exit_start_vtxos(
 	),
 	description = "Registers all wallet VTXOs for emergency exit. The daemon \
 		automatically progresses registered exits in the background at the interval set \
-		by the `daemon_sync_interval_secs` config setting, creating and broadcasting the required \
+		by the `daemon.sync_interval_secs` config setting, creating and broadcasting the required \
 		transactions in sequence. Once all exit transactions are confirmed and the \
 		timelock has elapsed, call `claim` to sweep the resulting outputs to an \
 		on-chain address.",
@@ -516,7 +516,7 @@ pub async fn exit_claim_all(
 		verifies directly against the chain that the final transaction hasn't been broadcast; \
 		nothing is rebroadcast in the process. Canceling an already-canceled exit succeeds as a \
 		no-op, so retries are safe. Note the daemon auto-progresses exits at the interval set \
-		by the `daemon_sync_interval_secs` config setting, so cancel promptly once an exit \
+		by the `daemon.sync_interval_secs` config setting, so cancel promptly once an exit \
 		reaches a state you no longer wish to pursue.",
 	tag = "exits"
 )]
@@ -693,8 +693,9 @@ pub async fn emergency_exit_fee(
 		per VTXO, the transaction ids it needs confirmed in broadcast order, plus each \
 		transaction exactly once with parents before children. Read-only: nothing is signed and \
 		the wallet is never touched, so this works whether or not an exit has been started. \
-		Transaction statuses reflect the last exit sync; the daemon refreshes them at the cadence \
-		of `SLOW_INTERVAL`, and `POST /exits/progress` forces a refresh. Use \
+		Transaction statuses reflect the last exit sync; the daemon refreshes them at the interval \
+		set by the `daemon.sync_interval_secs` config setting, and `POST /exits/progress` forces \
+		a refresh. Use \
 		`POST /exits/presign` to sign CPFP children for the listed transactions.",
 	tag = "exits"
 )]

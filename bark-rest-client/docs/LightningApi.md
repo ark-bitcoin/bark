@@ -19,7 +19,7 @@ Method | HTTP request | Description
 > cancel_receive(identifier)
 Cancel a pending receive
 
-Cancels a pending Lightning receive identified by its payment hash or invoice string. The server will refuse cancellation if HTLC-recv VTXOs have already been granted. Bark also prevents cancellation when the preimage has been revealed.
+Cancels a pending Lightning receive identified by its payment hash or invoice string. Bark refuses the cancellation when HTLC-recv VTXOs have already been granted or when the preimage has been revealed. The cancellation is local: the Ark server does not cancel a hold invoice on request, so the invoice expires on its own.
 
 ### Parameters
 
@@ -169,7 +169,7 @@ Name | Type | Description  | Required | Notes
 > Vec<models::LightningReceiveInfo> list_receive_statuses()
 List all pending receive statuses
 
-Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until its `finished_at` timestamp is set, indicating it has settled or been canceled.
+Returns the statuses of all pending Lightning receives, ordered from oldest to newest. A receive is pending until it settles, fails, is canceled, or its invoice expires unpaid.
 
 ### Parameters
 

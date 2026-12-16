@@ -149,10 +149,8 @@ pub struct WalletApiDoc;
 		(status = 200, description = "Returns whether the wallet is connected to an Ark server", body = bark_json::web::ConnectedResponse),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
-	description = "Checks whether the wallet has an active connection to the Ark server. \
-		Returns `true` if the wallet can reach the server and retrieve its configuration, \
-		`false` otherwise. The background daemon checks the server connection every second, \
-		so this reflects the most recent known state.",
+	description = "Checks whether the wallet has connected to the Ark server and retrieved \
+		its configuration. Returns `true` if it has, `false` otherwise.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -532,8 +530,10 @@ pub async fn bip321_uri(
 		available for immediate use, sats pending in an Ark round, sats locked in outgoing \
 		or incoming Lightning payments, sats awaiting board confirmation, and sats in a \
 		pending exit. The balance is computed from local state, which the background daemon \
-		keeps reasonably fresh (Lightning syncs every second, mailbox and boards every \
-		30 seconds). For the most up-to-date figures, call `sync` before this endpoint.",
+		keeps reasonably fresh (it processes mailbox messages as they arrive, and it runs its \
+		sync pass on each new block, and waits at most one sync interval between passes, set \
+		by the `daemon.sync_interval_secs` config setting). For the most up-to-date figures, \
+		call `sync` before this endpoint.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -902,9 +902,10 @@ pub async fn parse_destination(
 		with every VTXO that is due for a refresh: close to its expiry, too deep for the \
 		server to accept as an out-of-round input, or uneconomical to exit, as far as one \
 		round participation holds them next to the specified ones. The input VTXOs \
-		are locked immediately and will be forfeited once the round completes, yielding new \
-		VTXOs with a fresh expiry. The background daemon automatically participates in the \
-		round and progresses it to completion. Use the `rounds` endpoint to track progress.",
+		are only locked once a round attempt starts and will be forfeited once the round \
+		completes, yielding new VTXOs with a fresh expiry. The background daemon \
+		automatically participates in the round and progresses it to completion. Use the \
+		`rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -1005,11 +1006,10 @@ pub async fn refresh_delegated(
 	description = "Registers the spendable VTXOs for refresh in the next Ark round, as \
 		many as one round participation holds, soonest expiry first: the server limits its \
 		number of inputs and the amount of its output, and the rest stays scheduled for a \
-		delegated refresh. The \
-		input VTXOs are locked immediately and will be forfeited once the round completes, \
-		yielding new VTXOs with a fresh expiry. The background daemon automatically \
-		participates in the round and progresses it to completion. Use the `rounds` \
-		endpoint to track progress.",
+		delegated refresh. The input VTXOs are only locked once a round attempt starts and \
+		will be forfeited once the round completes, yielding new VTXOs with a fresh expiry. \
+		The background daemon automatically participates in the round and progresses it to \
+		completion. Use the `rounds` endpoint to track progress.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -1106,8 +1106,11 @@ pub async fn refresh_counterparty(
 	),
 	description = "Cooperatively moves the specified VTXOs off the Ark protocol to an \
 		on-chain address. Each VTXO is offboarded in full—partial amounts are not \
-		supported. The on-chain transaction fee is deducted from the total, and the \
-		remaining amount is sent to the destination. If no address is specified, the \
+		supported. The offboard fee is deducted from the total, and the remaining \
+		amount is sent to the destination. This fee is set by the Ark server: it covers \
+		the on-chain transaction and can include a base fee and a fee that depends on \
+		the amount and on the remaining lifetime of the VTXOs. Use \
+		`POST /fees/offboard` to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1161,8 +1164,11 @@ pub async fn offboard_vtxos(
 	),
 	description = "Cooperatively moves all spendable VTXOs off the Ark protocol to an \
 		on-chain address. Each VTXO is offboarded in full—partial amounts are not \
-		supported. The on-chain transaction fee is deducted from the total, and the \
-		remaining amount is sent to the destination. If no address is specified, the \
+		supported. The offboard fee is deducted from the total, and the remaining \
+		amount is sent to the destination. This fee is set by the Ark server: it covers \
+		the on-chain transaction and can include a base fee and a fee that depends on \
+		the amount and on the remaining lifetime of the VTXOs. Use \
+		`GET /fees/offboard-all` to estimate it. If no address is specified, the \
 		wallet generates a new on-chain address. To send a specific amount on-chain, \
 		use `send-onchain` instead.",
 	tag = "wallet"
@@ -1204,8 +1210,11 @@ pub async fn offboard_all(
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sends the specified amount to an on-chain address using the wallet's \
-		off-chain Ark balance. The on-chain transaction fee is paid on top of the \
-		specified amount. Internally creates an out-of-round transaction to consolidate \
+		off-chain Ark balance. The offboard fee is paid on top of the specified \
+		amount. This fee is set by the Ark server: it covers the on-chain transaction \
+		and can include a base fee and a fee that depends on the amount and on the \
+		remaining lifetime of the VTXOs. Use `GET /fees/send-onchain` to \
+		estimate it. Internally creates an out-of-round transaction to consolidate \
 		VTXOs into the exact amount needed, then cooperatively sends the on-chain \
 		payment via the Ark server. To offboard entire VTXOs without specifying an \
 		amount, use `offboard/vtxos` or `offboard/all` instead.",
@@ -1244,8 +1253,9 @@ pub async fn send_onchain(
 		on-chain fee rates, processes incoming arkoor payments, resolves outgoing and \
 		incoming Lightning payments, and progresses pending rounds and boards toward \
 		confirmation. The background daemon already runs these operations automatically \
-		(e.g., Lightning every second, mailbox and boards every 30 seconds), but calling \
-		`sync` forces all of them to run immediately.",
+		(on each new block, with at most one sync interval between passes, set by the \
+		`daemon.sync_interval_secs` config setting), but calling `sync` forces all of them \
+		to run immediately.",
 	tag = "wallet"
 )]
 #[debug_handler]

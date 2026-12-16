@@ -439,9 +439,9 @@ impl From<bark::BalanceSummary> for BalanceSummary {
 pub struct ExitProgressResponse {
 	/// Status of each pending exit transaction
 	pub exits: Vec<ExitProgressStatus>,
-	/// Whether all transactions have been confirmed
+	/// Whether no exit is still in the `start`, `processing`, or `awaiting-delta` state
 	pub done: bool,
-	/// Block height at which all exit outputs will be spendable
+	/// Highest claimable height among the exits in the `awaiting-delta`, `claimable`, or `claim-in-progress` state
 	pub claimable_height: Option<u32>,
 	/// Top-level error that prevented progress from running cleanly this round. Per-exit
 	/// problems live on each `ExitProgressStatus`; this slot is for failures that can't
