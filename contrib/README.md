@@ -104,7 +104,7 @@ Check if there are structure log messages in server-logs that are not used.
 
 #### Description:
 Runs a `just` task for the given test with a watchdog and automatic data copy.
-- Moves `TEST_DIRECTORY` to `/test-ram` if the runner mounts a tmpfs there, unless `KEEP_ALL_TEST_DATA` is set.
+- Moves `TEST_DIRECTORY` to `/test-ram` if the runner mounts a tmpfs there, unless `KEEP_ALL_TEST_DATA` is `1` or `true`.
 - Executes `just <TEST>`.
 - Triggers `./contrib/ci-run-test-copy.sh` as a data copy step in all exit scenarios:
    - Normal completion
