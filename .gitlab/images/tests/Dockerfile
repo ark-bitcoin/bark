@@ -51,8 +51,8 @@ RUN sudo mkdir -p /etc/containers && \
 # unchecked. Holding the hash here makes a changed upstream file fail the build.
 # To bump: set NIX_VERSION, then
 #   curl -sL https://releases.nixos.org/nix/nix-$NIX_VERSION/install.sha256
-ARG NIX_VERSION=2.35.2
-ARG NIX_INSTALLER_SHA256=9adda97297d9e8ab360df95c729eabff4f4f93d6db091953c3a68f29e3fb130c
+ARG NIX_VERSION=2.35.6
+ARG NIX_INSTALLER_SHA256=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
 RUN curl -fsSL -o /tmp/nix-install "https://releases.nixos.org/nix/nix-${NIX_VERSION}/install" && \
 	echo "${NIX_INSTALLER_SHA256}  /tmp/nix-install" | sha256sum -c - && \
 	bash /tmp/nix-install --daemon && \
