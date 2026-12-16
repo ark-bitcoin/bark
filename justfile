@@ -558,6 +558,10 @@ release-new-version NEW_VERSION: (bump-workspace-versions NEW_VERSION) generate-
 
 # `build-msrv-lib` is invoked separately from the Dockerfile because it needs
 # the .#msrv-lib nix shell rather than .#default.
+#
+# check-use-bark-as-dependency must stay last: it adds a crate to the
+# workspace and runs `cargo update`, so anything building after it would use
+# freshly resolved dependencies instead of our Cargo.lock.
 [doc("pre-run every CI recipe so the CI base image ships with a warm build cache")]
 ci-warmup: check build check-fuzz check-release check-bark-as-libs check-ffi test-ffi test-doc test-bark-wasm-indexed-db test-wasm-unit build-bark-wasm build-wasm-tests check-lib-arithmetic build-unit-tests-ci build-integration-tests-ci build-ci check-use-bark-as-dependency
 
