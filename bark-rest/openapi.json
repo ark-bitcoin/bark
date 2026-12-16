@@ -7137,7 +7137,7 @@
               "string",
               "null"
             ],
-            "description": "An optional comment, only supported when paying to lightning addresses"
+            "description": "An optional comment, only supported when paying to lightning addresses and LNURL"
           },
           "destination": {
             "type": "string",
@@ -8791,7 +8791,7 @@
               "string",
               "null"
             ],
-            "description": "An optional comment, only supported when paying to lightning addresses"
+            "description": "An optional comment, only supported when paying to lightning addresses and LNURL"
           },
           "destination": {
             "type": "string",
