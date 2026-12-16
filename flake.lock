@@ -3,16 +3,16 @@
     "bark": {
       "flake": false,
       "locked": {
-        "lastModified": 1795053089,
-        "narHash": "sha256-o+FEOcCKVFS4dvHPPOro9i7Vg2g3ZLhJ3BRWXvLL3e0=",
+        "lastModified": 1796848846,
+        "narHash": "sha256-yzg4Lpp6RFHkrSgObLQuNYWnsO4Iy0rldLkpE36A/Mc=",
         "owner": "ark-bitcoin",
         "repo": "bark",
-        "rev": "c84367fecb63dc122125dcb685ab86475698124a",
+        "rev": "712053abb69190c6a6a622ec4a6655ac8be84333",
         "type": "gitlab"
       },
       "original": {
         "owner": "ark-bitcoin",
-        "ref": "bark-0.9.0",
+        "ref": "bark-0.9.1",
         "repo": "bark",
         "type": "gitlab"
       }
@@ -29,11 +29,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796846204,
-        "narHash": "sha256-UR/nqW/nIoTThVevrbIlfEITvC/IkpYPza5k6ca4T9k=",
+        "lastModified": 1797374375,
+        "narHash": "sha256-5qppjARSnzIPKddSXl95624qa3kYIEMe7bDUdptOkBg=",
         "owner": "ark-bitcoin",
         "repo": "bark-web",
-        "rev": "06b8f63d8b9729e0126c7793dd9a93ad17670e85",
+        "rev": "b7eb86b6a8e8c7ba318bc50e5018703fac94d8dc",
         "type": "gitlab"
       },
       "original": {
