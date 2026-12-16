@@ -850,11 +850,16 @@ impl rpc::server::ArkService for Server {
 			macros::badarg!("invalid request: no outputs");
 		}
 		let mut vtxo_requests = Vec::with_capacity(req.vtxo_requests.len());
-		for r in req.vtxo_requests.clone() {
-			// Make sure users provided right number of nonces.
-			if r.public_nonces.len() != self.config.nb_round_nonces {
-				macros::badarg!("need exactly {} public nonces", self.config.nb_round_nonces);
+		for mut r in req.vtxo_requests.clone() {
+			// Clients read nb_round_nonces once at startup. After we lower it,
+			// running clients send too many. Nonces are picked by tree level, so
+			// the first nb_round_nonces cover every level of our tree.
+			if r.public_nonces.len() < self.config.nb_round_nonces {
+				macros::badarg!("need at least {} public nonces, got {}",
+					self.config.nb_round_nonces, r.public_nonces.len(),
+				);
 			}
+			r.public_nonces.truncate(self.config.nb_round_nonces);
 			vtxo_requests.push(r.try_into().badarg("invalid signed vtxo request")?);
 		}
 
