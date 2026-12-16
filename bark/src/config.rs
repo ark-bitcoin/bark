@@ -367,8 +367,16 @@ pub struct Config {
 	/// How many times Bark tries again to claim a Lightning payment from
 	/// the server.
 	///
-	/// After the last failure, Bark exits the HTLC VTXO on-chain. See
-	/// `htlc_recv_claim_delta`.
+	/// Bark counts the failed claims after it reveals the preimage, also
+	/// across restarts. When the count reaches this value, a claim with
+	/// `wait` set (see
+	/// [Wallet::try_claim_lightning_receive](crate::Wallet::try_claim_lightning_receive))
+	/// stops and returns the error. Each wallet sync, for example
+	/// [Wallet::sync](crate::Wallet::sync), still tries the claim once.
+	///
+	/// Bark does not exit the HTLC VTXOs on-chain by itself. To do so, call
+	/// [Wallet::attempt_lightning_receive_exit](crate::Wallet::attempt_lightning_receive_exit).
+	/// See `htlc_recv_claim_delta`.
 	///
 	/// Default: 5
 	pub lightning_receive_claim_retries: u8,
