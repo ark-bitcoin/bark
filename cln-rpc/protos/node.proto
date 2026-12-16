@@ -140,6 +140,8 @@ service Node {
 	rpc GetRoutes(GetroutesRequest) returns (GetroutesResponse) {}
 	rpc AskReneDisableNode(AskrenedisablenodeRequest) returns (AskrenedisablenodeResponse) {}
 	rpc AskReneInformChannel(AskreneinformchannelRequest) returns (AskreneinformchannelResponse) {}
+	rpc AskReneChannelObservation(AskrenechannelobservationRequest) returns (AskrenechannelobservationResponse) {}
+	rpc AskReneConstrainChannel(AskreneconstrainchannelRequest) returns (AskreneconstrainchannelResponse) {}
 	rpc AskReneCreateChannel(AskrenecreatechannelRequest) returns (AskrenecreatechannelResponse) {}
 	rpc AskReneUpdateChannel(AskreneupdatechannelRequest) returns (AskreneupdatechannelResponse) {}
 	rpc AskReneBiasChannel(AskrenebiaschannelRequest) returns (AskrenebiaschannelResponse) {}
@@ -209,6 +211,8 @@ message GetinfoResponse {
 	repeated GetinfoBinding binding = 15;
 	optional string warning_bitcoind_sync = 16;
 	optional string warning_lightningd_sync = 17;
+	reserved 18;
+	reserved "msatoshi_fees_collected";
 }
 
 message GetinfoAddress {
@@ -219,6 +223,7 @@ message GetinfoAddress {
 		IPV6 = 2;
 		TORV2 = 3;
 		TORV3 = 4;
+		WEBSOCKET = 5 [deprecated = true];
 	}
 	GetinfoAddressType item_type = 1;
 	uint32 port = 2;
@@ -252,11 +257,12 @@ message GetinfoOurFeatures {
 message ListpeersRequest {
 	// ListPeers.level
 	enum ListpeersLevel {
-		IO = 0;
+		IO = 0 [deprecated = true];
 		DEBUG = 1;
 		INFO = 2;
 		UNUSUAL = 3;
 		TRACE = 4;
+		BROKEN = 5;
 	}
 	optional bytes id = 1;
 	optional ListpeersLevel level = 2;
@@ -274,12 +280,14 @@ message ListpeersPeers {
 	optional bytes features = 6;
 	optional string remote_addr = 7;
 	uint32 num_channels = 8;
+	reserved 4;
+	reserved "channels";
 }
 
 message ListpeersPeersLog {
 	// ListPeers.peers[].log[].type
 	enum ListpeersPeersLogType {
-		SKIPPED = 0;
+		SKIPPED = 0 [deprecated = true];
 		BROKEN = 1;
 		UNUSUAL = 2;
 		INFO = 3;
@@ -289,12 +297,13 @@ message ListpeersPeersLog {
 		TRACE = 7;
 	}
 	ListpeersPeersLogType item_type = 1;
-	optional uint32 num_skipped = 2;
 	optional string time = 3;
 	optional string source = 4;
 	optional string log = 5;
 	optional bytes node_id = 6;
 	optional bytes data = 7;
+	reserved 2;
+	reserved "num_skipped";
 }
 
 message ListfundsRequest {
@@ -336,6 +345,8 @@ message ListfundsOutputs {
 	optional uint32 blockheight = 8;
 	bool reserved = 9;
 	optional uint32 reserved_to_block = 10;
+	optional uint32 csv_lock = 11;
+	optional uint32 spendable_at = 12;
 }
 
 message SendpayRequest {
@@ -350,6 +361,8 @@ message SendpayRequest {
 	optional bytes localinvreqid = 11;
 	optional bytes payment_metadata = 12;
 	optional string description = 13;
+	reserved 4, 8;
+	reserved "localofferid", "msatoshi";
 }
 
 message SendpayResponse {
@@ -386,6 +399,8 @@ message SendpayRoute {
 	optional bytes node_id_out = 7;
 	optional Amount amount_out_msat = 8;
 	optional uint32 cltv_out = 9;
+	reserved 1;
+	reserved "msatoshi";
 }
 
 message ListchannelsRequest {
@@ -425,10 +440,11 @@ message AddgossipResponse {
 }
 
 message AddpsbtoutputRequest {
-	Amount satoshi = 1;
+	Amount satoshi = 1 [deprecated = true];
 	optional uint32 locktime = 2;
 	optional string initialpsbt = 3;
 	optional string destination = 4;
+	AmountSat satoshi_sat = 5;
 }
 
 message AddpsbtoutputResponse {
@@ -582,6 +598,8 @@ message CloseResponse {
 	CloseType item_type = 1;
 	repeated bytes txs = 4;
 	repeated bytes txids = 5;
+	reserved 2, 3;
+	reserved "tx", "txid";
 }
 
 message ConnectRequest {
@@ -610,11 +628,14 @@ message ConnectAddress {
 		IPV6 = 2;
 		TORV2 = 3;
 		TORV3 = 4;
+		WEBSOCKET = 5;
+		UNRESOLVED = 6;
 	}
 	ConnectAddressType item_type = 1;
 	optional string socket = 2;
 	optional string address = 3;
 	optional uint32 port = 4;
+	optional string name = 5;
 }
 
 message CreateinvoiceRequest {
@@ -636,7 +657,7 @@ message CreateinvoiceResponse {
 	bytes payment_hash = 4;
 	optional Amount amount_msat = 5;
 	CreateinvoiceStatus status = 6;
-	string description = 7;
+	optional string description = 7;
 	uint64 expires_at = 8;
 	optional uint64 pay_index = 9;
 	optional Amount amount_received_msat = 10;
@@ -646,6 +667,8 @@ message CreateinvoiceResponse {
 	optional string invreq_payer_note = 15;
 	uint64 created_index = 16;
 	optional CreateinvoicePaidOutpoint paid_outpoint = 17;
+	reserved 14;
+	reserved "payer_note";
 }
 
 message CreateinvoicePaidOutpoint {
@@ -667,6 +690,7 @@ message DatastoreRequest {
 	optional uint64 generation = 4;
 	repeated string key = 5;
 	optional string string = 6;
+	reserved 1;
 }
 
 message DatastoreResponse {
@@ -674,6 +698,7 @@ message DatastoreResponse {
 	optional bytes hex = 3;
 	optional string string = 4;
 	repeated string key = 5;
+	reserved 1;
 }
 
 message DatastoreusageRequest {
@@ -709,6 +734,7 @@ message CreateonionHops {
 message DeldatastoreRequest {
 	optional uint64 generation = 2;
 	repeated string key = 3;
+	reserved 1;
 }
 
 message DeldatastoreResponse {
@@ -716,6 +742,7 @@ message DeldatastoreResponse {
 	optional bytes hex = 3;
 	optional string string = 4;
 	repeated string key = 5;
+	reserved 1;
 }
 
 message DelinvoiceRequest {
@@ -753,6 +780,8 @@ message DelinvoiceResponse {
 	optional Amount amount_received_msat = 15;
 	optional uint64 paid_at = 16;
 	optional bytes payment_preimage = 17;
+	reserved 10;
+	reserved "payer_note";
 }
 
 message DevforgetchannelRequest {
@@ -825,6 +854,8 @@ message InvoiceRequest {
 	repeated string exposeprivatechannels = 8;
 	optional bool deschashonly = 9;
 	AmountOrAny amount_msat = 10;
+	reserved 1;
+	reserved "msatoshi";
 }
 
 message InvoiceResponse {
@@ -842,7 +873,7 @@ message InvoiceResponse {
 
 message InvoicerequestRequest {
 	Amount amount = 1;
-	string description = 2;
+	optional string description = 2;
 	optional string issuer = 3;
 	optional string label = 4;
 	optional uint64 absolute_expiry = 5;
@@ -891,6 +922,7 @@ message ListinvoicerequestsInvoicerequests {
 
 message ListdatastoreRequest {
 	repeated string key = 2;
+	reserved 1;
 }
 
 message ListdatastoreResponse {
@@ -947,6 +979,8 @@ message ListinvoicesInvoices {
 	uint64 created_index = 16;
 	optional uint64 updated_index = 17;
 	optional ListinvoicesInvoicesPaidOutpoint paid_outpoint = 18;
+	reserved 10;
+	reserved "payer_note";
 }
 
 message ListinvoicesInvoicesPaidOutpoint {
@@ -968,6 +1002,8 @@ message SendonionRequest {
 	optional bytes localinvreqid = 13;
 	optional string description = 14;
 	optional Amount total_amount_msat = 15;
+	reserved 8, 10;
+	reserved "localofferid", "msatoshi";
 }
 
 message SendonionResponse {
@@ -1066,18 +1102,24 @@ message ListtransactionsTransactions {
 	uint32 version = 8;
 	repeated ListtransactionsTransactionsInputs inputs = 9;
 	repeated ListtransactionsTransactionsOutputs outputs = 10;
+	reserved 5, 6;
+	reserved "channel", "item_type";
 }
 
 message ListtransactionsTransactionsInputs {
 	bytes txid = 1;
 	uint32 index = 2;
 	uint32 sequence = 3;
+	reserved 4, 5;
+	reserved "channel", "item_type";
 }
 
 message ListtransactionsTransactionsOutputs {
 	uint32 index = 1;
 	bytes scriptPubKey = 3;
 	Amount amount_msat = 6;
+	reserved 2, 4, 5;
+	reserved "channel", "item_type", "msat";
 }
 
 message MakesecretRequest {
@@ -1103,6 +1145,8 @@ message PayRequest {
 	optional Amount amount_msat = 13 [deprecated = true];
 	optional bytes localinvreqid = 14 [deprecated = true];
 	optional Amount partial_msat = 15 [deprecated = true];
+	reserved 2, 9;
+	reserved "localofferid", "msatoshi";
 }
 
 message PayResponse {
@@ -1149,6 +1193,7 @@ message ListnodesNodesAddresses {
 		IPV6 = 2;
 		TORV2 = 3;
 		TORV3 = 4;
+		WEBSOCKET = 5 [deprecated = true];
 	}
 	ListnodesNodesAddressesType item_type = 1;
 	uint32 port = 2;
@@ -1276,10 +1321,11 @@ message NewaddrResponse {
 
 message WithdrawRequest {
 	string destination = 1;
-	AmountOrAll satoshi = 2;
+	AmountOrAll satoshi = 2 [deprecated = true];
 	optional uint32 minconf = 3;
 	repeated Outpoint utxos = 4;
 	optional Feerate feerate = 5;
+	AmountSatOrAll satoshi_sat = 6;
 }
 
 message WithdrawResponse {
@@ -1299,6 +1345,8 @@ message KeysendRequest {
 	optional TlvStream extratlvs = 9 [deprecated = true];
 	Amount amount_msat = 10 [deprecated = true];
 	optional Amount maxfee = 11 [deprecated = true];
+	reserved 2;
+	reserved "msatoshi";
 }
 
 message KeysendResponse {
@@ -1318,7 +1366,7 @@ message KeysendResponse {
 }
 
 message FundpsbtRequest {
-	AmountOrAll satoshi = 1;
+	AmountOrAll satoshi = 1 [deprecated = true];
 	Feerate feerate = 2;
 	uint32 startweight = 3;
 	optional uint32 minconf = 4;
@@ -1328,6 +1376,7 @@ message FundpsbtRequest {
 	optional bool excess_as_change = 8;
 	optional bool nonwrapped = 9;
 	optional bool opening_anchor_channel = 10;
+	AmountSatOrAll satoshi_sat = 11;
 }
 
 message FundpsbtResponse {
@@ -1367,7 +1416,7 @@ message SignpsbtResponse {
 }
 
 message UtxopsbtRequest {
-	AmountOrAll satoshi = 1;
+	AmountOrAll satoshi = 1 [deprecated = true];
 	Feerate feerate = 2;
 	uint32 startweight = 3;
 	repeated Outpoint utxos = 4;
@@ -1377,6 +1426,7 @@ message UtxopsbtRequest {
 	optional bool reservedok = 8;
 	optional bool excess_as_change = 9;
 	optional bool opening_anchor_channel = 10;
+	AmountSatOrAll satoshi_sat = 11;
 }
 
 message UtxopsbtResponse {
@@ -1410,6 +1460,8 @@ message TxprepareRequest {
 	optional uint32 minconf = 3;
 	repeated Outpoint utxos = 4;
 	repeated OutputDesc outputs = 5;
+	reserved 1;
+	reserved "outptus";
 }
 
 message TxprepareResponse {
@@ -1453,7 +1505,6 @@ message ListpeerchannelsChannels {
 	optional string initial_feerate = 12;
 	optional string last_feerate = 13;
 	optional string next_feerate = 14;
-	optional uint32 next_fee_step = 15;
 	repeated ListpeerchannelsChannelsInflight inflight = 16;
 	optional bytes close_to = 17;
 	optional bool private = 18;
@@ -1500,6 +1551,8 @@ message ListpeerchannelsChannels {
 	optional Amount their_max_htlc_value_in_flight_msat = 61;
 	optional Amount our_max_htlc_value_in_flight_msat = 62;
 	repeated string features = 63;
+	reserved 15, 21, 30;
+	reserved "max_total_htlc_in_msat", "next_fee_step";
 }
 
 message ListpeerchannelsChannelsAlias {
@@ -1759,6 +1812,8 @@ message DecodeResponse {
 	optional string proof_note = 97;
 	optional string proof_signature = 98;
 	repeated DecodeUnknownPayerProofTlvs unknown_payer_proof_tlvs = 99;
+	reserved 17, 20, 68;
+	reserved "offer_node_id", "warning_missing_offer_node_id";
 }
 
 message DecodeExtra {
@@ -1778,6 +1833,8 @@ message DecodeFallbacks {
 	DecodeFallbacksType item_type = 2;
 	optional string addr = 3;
 	bytes hex = 4;
+	reserved 1;
+	reserved "warning_invoice_fallbacks_version_invalid";
 }
 
 message DecodeInvoiceFallbacks {
@@ -1820,6 +1877,8 @@ message DecodeInvreqPaths {
 	optional string first_scid = 4;
 	repeated DecodeInvreqPathsPath path = 5;
 	optional bytes first_path_key = 6;
+	reserved 2;
+	reserved "blinding";
 }
 
 message DecodeInvreqPathsPath {
@@ -1833,6 +1892,8 @@ message DecodeOfferPaths {
 	optional uint32 first_scid_dir = 4;
 	optional string first_scid = 5;
 	optional bytes first_path_key = 6;
+	reserved 2;
+	reserved "blinding";
 }
 
 message DecodeOfferPathsPath {
@@ -2016,6 +2077,8 @@ message FeeratesPerkb {
 	uint32 floor = 10;
 	optional uint32 unilateral_anchor_close = 11;
 	optional uint32 splice = 12;
+	reserved 6, 7;
+	reserved "delayed_to_us", "htlc_resolution";
 }
 
 message FeeratesPerkbEstimates {
@@ -2035,6 +2098,8 @@ message FeeratesPerkw {
 	uint32 floor = 10;
 	optional uint32 unilateral_anchor_close = 11;
 	optional uint32 splice = 12;
+	reserved 6, 7;
+	reserved "delayed_to_us", "htlc_resolution";
 }
 
 message FeeratesPerkwEstimates {
@@ -2128,19 +2193,23 @@ message FundchannelCompleteResponse {
 }
 
 message FundchannelRequest {
-	AmountOrAll amount = 1;
+	AmountOrAll amount = 1 [deprecated = true];
 	optional Feerate feerate = 2;
 	optional bool announce = 3;
 	optional Amount push_msat = 5;
 	optional string close_to = 6;
-	optional Amount request_amt = 7;
+	optional Amount request_amt = 7 [deprecated = true];
 	optional string compact_lease = 8;
 	bytes id = 9;
 	optional uint32 minconf = 10;
 	repeated Outpoint utxos = 11;
 	optional uint32 mindepth = 12;
-	optional Amount reserve = 13;
+	optional Amount reserve = 13 [deprecated = true];
 	repeated uint32 channel_type = 14;
+	AmountSatOrAll amount_sat = 15;
+	optional AmountSat request_amt_sat = 16;
+	optional AmountSat reserve_sat = 17;
+	reserved 4;
 }
 
 message FundchannelResponse {
@@ -2160,14 +2229,16 @@ message FundchannelChannelType {
 
 message FundchannelStartRequest {
 	bytes id = 1;
-	Amount amount = 2;
+	Amount amount = 2 [deprecated = true];
 	optional Feerate feerate = 3;
 	optional bool announce = 4;
 	optional string close_to = 5;
 	optional Amount push_msat = 6;
 	optional uint32 mindepth = 7;
-	optional Amount reserve = 8;
+	optional Amount reserve = 8 [deprecated = true];
 	repeated uint32 channel_type = 9;
+	AmountSat amount_sat = 10;
+	optional AmountSat reserve_sat = 11;
 }
 
 message FundchannelStartResponse {
@@ -2191,6 +2262,7 @@ message GetlogRequest {
 		UNUSUAL = 1;
 		INFO = 2;
 		DEBUG = 3;
+		IO = 4 [deprecated = true];
 		TRACE = 5;
 	}
 	optional GetlogLevel level = 1;
@@ -2206,7 +2278,7 @@ message GetlogResponse {
 message GetlogLog {
 	// GetLog.log[].type
 	enum GetlogLogType {
-		SKIPPED = 0;
+		SKIPPED = 0 [deprecated = true];
 		BROKEN = 1;
 		UNUSUAL = 2;
 		INFO = 3;
@@ -2216,12 +2288,13 @@ message GetlogLog {
 		TRACE = 7;
 	}
 	GetlogLogType item_type = 1;
-	optional uint32 num_skipped = 2;
 	optional string time = 3;
 	optional string source = 4;
 	optional string log = 5;
 	optional bytes node_id = 6;
 	optional bytes data = 7;
+	reserved 2;
+	reserved "num_skipped";
 }
 
 message FunderupdateRequest {
@@ -2284,6 +2357,8 @@ message GetrouteRequest {
 	repeated string exclude = 7 [deprecated = true];
 	optional uint32 maxhops = 8 [deprecated = true];
 	Amount amount_msat = 9 [deprecated = true];
+	reserved 2;
+	reserved "msatoshi";
 }
 
 message GetrouteResponse {
@@ -2301,6 +2376,8 @@ message GetrouteRoute {
 	Amount amount_msat = 4 [deprecated = true];
 	uint32 delay = 5 [deprecated = true];
 	GetrouteRouteStyle style = 6 [deprecated = true];
+	reserved 7;
+	reserved "msatoshi";
 }
 
 message ListaddressesRequest {
@@ -2345,6 +2422,25 @@ message ListforwardsResponse {
 }
 
 message ListforwardsForwards {
+	// ListForwards.forwards[].failure_reason
+	enum ListforwardsForwardsFailureReason {
+		INSUFFICIENT_OUTGOING_LIQUIDITY = 0;
+		TOO_MANY_HTLCS = 1;
+		DUST_LIMIT = 2;
+		HTLC_BELOW_MINIMUM = 3;
+		HTLC_ABOVE_MAXIMUM = 4;
+		FEE_INSUFFICIENT = 5;
+		CLTV_INCORRECT = 6;
+		CLTV_EXPIRY_TOO_SOON = 7;
+		CLTV_EXPIRY_TOO_FAR = 8;
+		UNKNOWN_NEXT_PEER = 9;
+		OUTGOING_PEER_OFFLINE = 10;
+		CHANNEL_FAILED_PERMANENT = 11;
+		INVALID_ONION = 12;
+		CHANNEL_SHUTTING_DOWN = 13;
+		MAX_HTLC_VALUE_IN_FLIGHT = 14;
+		PEER_CANNOT_AFFORD_FEE = 15;
+	}
 	// ListForwards.forwards[].status
 	enum ListforwardsForwardsStatus {
 		OFFERED = 0;
@@ -2372,6 +2468,9 @@ message ListforwardsForwards {
 	optional double resolved_time = 14;
 	optional uint32 failcode = 15;
 	optional string failreason = 16;
+	optional ListforwardsForwardsFailureReason failure_reason = 17;
+	reserved 6;
+	reserved "payment_hash";
 }
 
 message ListoffersRequest {
@@ -2494,14 +2593,17 @@ message MultifundchannelResponse {
 
 message MultifundchannelDestinations {
 	string id = 1;
-	AmountOrAll amount = 2;
+	AmountOrAll amount = 2 [deprecated = true];
 	optional bool announce = 3;
 	optional Amount push_msat = 4;
 	optional string close_to = 5;
-	optional Amount request_amt = 6;
+	optional Amount request_amt = 6 [deprecated = true];
 	optional string compact_lease = 7;
 	optional uint32 mindepth = 8;
-	optional Amount reserve = 9;
+	optional Amount reserve = 9 [deprecated = true];
+	AmountSatOrAll amount_sat = 10;
+	optional AmountSat request_amt_sat = 11;
+	optional AmountSat reserve_sat = 12;
 }
 
 message MultifundchannelChannelIds {
@@ -2562,6 +2664,8 @@ message OfferRequest {
 	optional bool proportional_amount = 13;
 	optional bool optional_recurrence = 14;
 	repeated bytes fronting_nodes = 15;
+	reserved 12;
+	reserved "recurrence_start_any_period";
 }
 
 message OfferResponse {
@@ -2589,7 +2693,8 @@ message OpenchannelBumpRequest {
 	bytes channel_id = 1;
 	string initialpsbt = 2;
 	optional Feerate funding_feerate = 3;
-	Amount amount = 4;
+	Amount amount = 4 [deprecated = true];
+	AmountSat amount_sat = 5;
 }
 
 message OpenchannelBumpResponse {
@@ -2613,10 +2718,12 @@ message OpenchannelInitRequest {
 	optional Feerate funding_feerate = 4;
 	optional bool announce = 5;
 	optional string close_to = 6;
-	optional Amount request_amt = 7;
+	optional Amount request_amt = 7 [deprecated = true];
 	optional bytes compact_lease = 8;
 	repeated uint32 channel_type = 9;
-	Amount amount = 10;
+	Amount amount = 10 [deprecated = true];
+	optional AmountSat request_amt_sat = 11;
+	AmountSat amount_sat = 12;
 }
 
 message OpenchannelInitResponse {
@@ -2685,6 +2792,8 @@ message PluginResponse {
 	PluginSubcommand command = 1;
 	repeated PluginPlugins plugins = 2;
 	optional string result = 3;
+	reserved 4;
+	reserved "subcommand";
 }
 
 message PluginPlugins {
@@ -2796,7 +2905,7 @@ message SendinvoiceResponse {
 		EXPIRED = 2;
 	}
 	string label = 1;
-	string description = 2;
+	optional string description = 2;
 	bytes payment_hash = 3;
 	SendinvoiceStatus status = 4;
 	uint64 expires_at = 5;
@@ -2901,7 +3010,7 @@ message SpliceInitResponse {
 }
 
 message SpliceSignedRequest {
-	bytes channel_id = 1;
+	optional bytes channel_id = 1;
 	string psbt = 2;
 	optional bool sign_first = 3;
 }
@@ -2931,8 +3040,9 @@ message SpliceinRequest {
 
 message SpliceinResponse {
 	optional string psbt = 1;
-	optional string tx = 2;
 	optional string txid = 3;
+	reserved 2;
+	reserved "tx";
 }
 
 message SpliceoutRequest {
@@ -2944,8 +3054,9 @@ message SpliceoutRequest {
 
 message SpliceoutResponse {
 	optional string psbt = 1;
-	optional string tx = 2;
 	optional string txid = 3;
+	reserved 2;
+	reserved "tx";
 }
 
 message DevspliceRequest {
@@ -3039,7 +3150,6 @@ message WaitResponse {
 	optional uint64 created = 2;
 	optional uint64 updated = 3;
 	optional uint64 deleted = 4;
-	optional WaitDetails details = 5 [deprecated = true];
 	optional WaitForwards forwards = 6;
 	optional WaitInvoices invoices = 7;
 	optional WaitSendpays sendpays = 8;
@@ -3047,6 +3157,8 @@ message WaitResponse {
 	optional WaitChainmoves chainmoves = 10;
 	optional WaitChannelmoves channelmoves = 11;
 	optional WaitNetworkevents networkevents = 12;
+	reserved 5;
+	reserved "details";
 }
 
 message WaitChainmoves {
@@ -3059,33 +3171,6 @@ message WaitChannelmoves {
 	string account = 1;
 	Amount credit_msat = 2;
 	Amount debit_msat = 3;
-}
-
-message WaitDetails {
-	// Wait.details.status
-	enum WaitDetailsStatus {
-		UNPAID = 0 [deprecated = true];
-		PAID = 1 [deprecated = true];
-		EXPIRED = 2 [deprecated = true];
-		PENDING = 3 [deprecated = true];
-		FAILED = 4 [deprecated = true];
-		COMPLETE = 5 [deprecated = true];
-		OFFERED = 6 [deprecated = true];
-		SETTLED = 7 [deprecated = true];
-		LOCAL_FAILED = 8 [deprecated = true];
-	}
-	optional WaitDetailsStatus status = 1 [deprecated = true];
-	optional string label = 2 [deprecated = true];
-	optional string description = 3 [deprecated = true];
-	optional string bolt11 = 4 [deprecated = true];
-	optional string bolt12 = 5 [deprecated = true];
-	optional uint64 partid = 6 [deprecated = true];
-	optional uint64 groupid = 7 [deprecated = true];
-	optional bytes payment_hash = 8 [deprecated = true];
-	optional string in_channel = 9 [deprecated = true];
-	optional uint64 in_htlc_id = 10 [deprecated = true];
-	optional Amount in_msat = 11 [deprecated = true];
-	optional string out_channel = 12 [deprecated = true];
 }
 
 message WaitForwards {
@@ -3164,6 +3249,8 @@ message ListconfigsRequest {
 
 message ListconfigsResponse {
 	optional ListconfigsConfigs configs = 1;
+	reserved 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72;
+	reserved "accept_htlc_tlv_types", "addr", "alias", "allow_deprecated_apis", "always_use_proxy", "announce_addr", "announce_addr_discovered", "announce_addr_discovered_port", "announce_addr_dns", "autoconnect_seeker_peers", "autolisten", "bind_addr", "bookkeeper_db", "bookkeeper_dir", "cltv_delta", "cltv_final", "commit_fee", "commit_feerate_offset", "commit_time", "conf", "daemon", "database_upgrade", "dev_allowdustreserve", "developer", "disable_dns", "disable_plugin", "encrypted_hsm", "experimental_dual_fund", "experimental_offers", "experimental_onion_messages", "experimental_peer_storage", "experimental_quiesce", "experimental_shutdown_wrong_funding", "experimental_splicing", "experimental_upgrade_protocol", "fee_base", "fee_per_satoshi", "fetchinvoice_noconnect", "force_feerates", "funding_confirms", "htlc_maximum_msat", "htlc_minimum_msat", "ignore_fee_limits", "important_plugins", "invoices_onchain_fallback", "large_channels", "lightning_dir", "log_file", "log_level", "log_prefix", "log_timestamps", "max_concurrent_htlcs", "max_dust_htlc_exposure_msat", "max_locktime_blocks", "min_capacity_sat", "min_emergency_msat", "network", "offline", "pid_file", "plugins", "proxy", "require_confirmed_inputs", "rescan", "rgb", "rpc_file", "rpc_file_mode", "subdaemon", "tor_service_password", "wallet", "watchtime_blocks";
 }
 
 message ListconfigsConfigs {
@@ -3190,14 +3277,15 @@ message ListconfigsConfigs {
 	optional ListconfigsConfigsExperimentaldualfund experimental_dual_fund = 21;
 	optional ListconfigsConfigsExperimentalsplicing experimental_splicing = 22 [deprecated = true];
 	optional ListconfigsConfigsExperimentalshutdownwrongfunding experimental_shutdown_wrong_funding = 25;
-	optional ListconfigsConfigsExperimentalpeerstorage experimental_peer_storage = 26;
-	optional ListconfigsConfigsExperimentalanchors experimental_anchors = 27;
+	optional ListconfigsConfigsExperimentalpeerstorage experimental_peer_storage = 26 [deprecated = true];
+	optional ListconfigsConfigsExperimentalanchors experimental_anchors = 27 [deprecated = true];
 	optional ListconfigsConfigsDatabaseupgrade database_upgrade = 28;
 	optional ListconfigsConfigsRgb rgb = 29;
 	optional ListconfigsConfigsAlias alias = 30;
 	optional ListconfigsConfigsPidfile pid_file = 31;
 	optional ListconfigsConfigsIgnorefeelimits ignore_fee_limits = 32;
 	optional ListconfigsConfigsWatchtimeblocks watchtime_blocks = 33;
+	optional ListconfigsConfigsMaxlocktimeblocks max_locktime_blocks = 34 [deprecated = true];
 	optional ListconfigsConfigsFundingconfirms funding_confirms = 35;
 	optional ListconfigsConfigsCltvdelta cltv_delta = 36;
 	optional ListconfigsConfigsCltvfinal cltv_final = 37;
@@ -3219,7 +3307,7 @@ message ListconfigsConfigs {
 	optional ListconfigsConfigsDisabledns disable_dns = 53;
 	optional ListconfigsConfigsAnnounceaddrdiscovered announce_addr_discovered = 54;
 	optional ListconfigsConfigsAnnounceaddrdiscoveredport announce_addr_discovered_port = 55;
-	optional ListconfigsConfigsEncryptedhsm encrypted_hsm = 56;
+	optional ListconfigsConfigsEncryptedhsm encrypted_hsm = 56 [deprecated = true];
 	optional ListconfigsConfigsRpcfilemode rpc_file_mode = 57;
 	optional ListconfigsConfigsLoglevel log_level = 58;
 	optional ListconfigsConfigsLogprefix log_prefix = 59;
@@ -3236,6 +3324,22 @@ message ListconfigsConfigs {
 	optional ListconfigsConfigsAutoconnectseekerpeers autoconnect_seeker_peers = 71;
 	optional ListconfigsConfigsCurrencyrateaddsource currencyrate_add_source = 74;
 	optional ListconfigsConfigsCurrencyratedisablesource currencyrate_disable_source = 75;
+	optional ListconfigsConfigsExperimentalsimpleclose experimental_simple_close = 76;
+	optional ListconfigsConfigsAccepthtlctlvtype accept_htlc_tlv_type = 77;
+	optional ListconfigsConfigsHsmpassphrase hsm_passphrase = 78;
+	optional ListconfigsConfigsIpromisetofixbrokenapiuser i_promise_to_fix_broken_api_user = 79;
+	optional ListconfigsConfigsInvoicesonchainfallback invoices_onchain_fallback = 80;
+	optional ListconfigsConfigsMessagepadding message_padding = 81;
+	optional ListconfigsConfigsMinemergencymsat min_emergency_msat = 82;
+	optional ListconfigsConfigsPaymentfrontingnode payment_fronting_node = 83;
+	optional ListconfigsConfigsRecover recover = 84;
+	reserved 23, 24, 65, 72, 73;
+	reserved "accept_htlc_tlv_types", "add_source", "disable_source", "experimental_offers", "experimental_onion_messages";
+}
+
+message ListconfigsConfigsAccepthtlctlvtype {
+	repeated string sources = 1;
+	repeated uint32 values_int = 2;
 }
 
 message ListconfigsConfigsAddr {
@@ -3382,13 +3486,13 @@ message ListconfigsConfigsDisableplugin {
 }
 
 message ListconfigsConfigsEncryptedhsm {
-	bool set = 1;
-	string source = 2;
+	bool set = 1 [deprecated = true];
+	string source = 2 [deprecated = true];
 }
 
 message ListconfigsConfigsExperimentalanchors {
-	bool set = 1;
-	string source = 2;
+	bool set = 1 [deprecated = true];
+	string source = 2 [deprecated = true];
 }
 
 message ListconfigsConfigsExperimentaldualfund {
@@ -3397,11 +3501,16 @@ message ListconfigsConfigsExperimentaldualfund {
 }
 
 message ListconfigsConfigsExperimentalpeerstorage {
+	bool set = 1 [deprecated = true];
+	string source = 2 [deprecated = true];
+}
+
+message ListconfigsConfigsExperimentalshutdownwrongfunding {
 	bool set = 1;
 	string source = 2;
 }
 
-message ListconfigsConfigsExperimentalshutdownwrongfunding {
+message ListconfigsConfigsExperimentalsimpleclose {
 	bool set = 1;
 	string source = 2;
 }
@@ -3437,6 +3546,11 @@ message ListconfigsConfigsFundingconfirms {
 	string source = 2;
 }
 
+message ListconfigsConfigsHsmpassphrase {
+	bool set = 1;
+	string source = 2;
+}
+
 message ListconfigsConfigsHtlcmaximummsat {
 	Amount value_msat = 1;
 	string source = 2;
@@ -3447,6 +3561,11 @@ message ListconfigsConfigsHtlcminimummsat {
 	string source = 2;
 }
 
+message ListconfigsConfigsIpromisetofixbrokenapiuser {
+	repeated string sources = 1;
+	repeated string values_str = 2;
+}
+
 message ListconfigsConfigsIgnorefeelimits {
 	bool value_bool = 1;
 	string source = 2;
@@ -3455,6 +3574,11 @@ message ListconfigsConfigsIgnorefeelimits {
 message ListconfigsConfigsImportantplugin {
 	repeated string values_str = 1;
 	repeated string sources = 2;
+}
+
+message ListconfigsConfigsInvoicesonchainfallback {
+	bool set = 1;
+	string source = 2;
 }
 
 message ListconfigsConfigsLargechannels {
@@ -3502,10 +3626,25 @@ message ListconfigsConfigsMaxdusthtlcexposuremsat {
 	string source = 2;
 }
 
+message ListconfigsConfigsMaxlocktimeblocks {
+	uint32 value_int = 1 [deprecated = true];
+	string source = 2 [deprecated = true];
+}
+
+message ListconfigsConfigsMessagepadding {
+	string source = 1;
+	bool value_bool = 2;
+}
+
 message ListconfigsConfigsMincapacitysat {
 	uint64 value_int = 1;
 	string source = 2;
 	optional bool dynamic = 3;
+}
+
+message ListconfigsConfigsMinemergencymsat {
+	string source = 1;
+	Amount value_msat = 2;
 }
 
 message ListconfigsConfigsNetwork {
@@ -3516,6 +3655,11 @@ message ListconfigsConfigsNetwork {
 message ListconfigsConfigsOffline {
 	bool set = 1;
 	string source = 2;
+}
+
+message ListconfigsConfigsPaymentfrontingnode {
+	repeated string sources = 1;
+	repeated string values_str = 2;
 }
 
 message ListconfigsConfigsPidfile {
@@ -3536,6 +3680,11 @@ message ListconfigsConfigsPlugindir {
 message ListconfigsConfigsProxy {
 	string value_str = 1;
 	string source = 2;
+}
+
+message ListconfigsConfigsRecover {
+	string source = 1;
+	string value_str = 2;
 }
 
 message ListconfigsConfigsRegtest {
@@ -3624,6 +3773,8 @@ message HelpResponse {
 
 message HelpHelp {
 	string command = 1;
+	reserved 2, 3, 4;
+	reserved "category", "description", "verbose";
 }
 
 message PreapprovekeysendRequest {
@@ -3834,7 +3985,7 @@ message BkpreditdescriptionbypaymentidUpdated {
 	Amount debit_msat = 5;
 	string currency = 6;
 	uint32 timestamp = 7;
-	string description = 8;
+	optional string description = 8;
 	optional string outpoint = 9;
 	optional uint32 blockheight = 10;
 	optional string origin = 11;
@@ -3970,6 +4121,8 @@ message AskreneunreservePath {
 	Amount amount_msat = 3;
 	string short_channel_id_dir = 4;
 	optional string layer = 5;
+	reserved 1, 2;
+	reserved "direction", "short_channel_id";
 }
 
 message AskrenelistlayersRequest {
@@ -3990,6 +4143,8 @@ message AskrenelistlayersLayers {
 	repeated AskrenelistlayersLayersChannelUpdates channel_updates = 7;
 	repeated AskrenelistlayersLayersBiases biases = 8;
 	repeated AskrenelistlayersLayersNodeBiases node_biases = 9;
+	repeated AskrenelistlayersLayersImpressions impressions = 10;
+	repeated AskrenelistlayersLayersObservations observations = 11;
 }
 
 message AskrenelistlayersLayersBiases {
@@ -4014,6 +4169,8 @@ message AskrenelistlayersLayersConstraints {
 	optional Amount minimum_msat = 4;
 	string short_channel_id_dir = 5;
 	optional uint64 timestamp = 6;
+	reserved 1, 2;
+	reserved "direction", "short_channel_id";
 }
 
 message AskrenelistlayersLayersCreatedChannels {
@@ -4021,6 +4178,14 @@ message AskrenelistlayersLayersCreatedChannels {
 	bytes destination = 2;
 	string short_channel_id = 3;
 	Amount capacity_msat = 4;
+	reserved 5, 6, 7, 8, 9;
+	reserved "delay", "fee_base_msat", "fee_proportional_millionths", "htlc_maximum_msat", "htlc_minimum_msat";
+}
+
+message AskrenelistlayersLayersImpressions {
+	Amount amount_msat = 1;
+	string short_channel_id_dir = 2;
+	uint64 timestamp = 3;
 }
 
 message AskrenelistlayersLayersNodeBiases {
@@ -4029,6 +4194,19 @@ message AskrenelistlayersLayersNodeBiases {
 	sint64 out_bias = 3;
 	optional string description = 4;
 	uint64 timestamp = 5;
+}
+
+message AskrenelistlayersLayersObservations {
+	// AskRene-ListLayers.layers[].observations[].result
+	enum AskrenelistlayersLayersObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	AskrenelistlayersLayersObservationsResult result = 2;
+	string short_channel_id_dir = 3;
+	uint64 timestamp = 4;
 }
 
 message AskrenecreatelayerRequest {
@@ -4050,6 +4228,8 @@ message AskrenecreatelayerLayers {
 	repeated AskrenecreatelayerLayersConstraints constraints = 7;
 	repeated AskrenecreatelayerLayersBiases biases = 8;
 	repeated AskrenecreatelayerLayersNodeBiases node_biases = 9;
+	repeated AskrenecreatelayerLayersImpressions impressions = 10;
+	repeated AskrenecreatelayerLayersObservations observations = 11;
 }
 
 message AskrenecreatelayerLayersBiases {
@@ -4081,12 +4261,31 @@ message AskrenecreatelayerLayersCreatedChannels {
 	Amount capacity_msat = 4;
 }
 
+message AskrenecreatelayerLayersImpressions {
+	Amount amount_msat = 1;
+	string short_channel_id_dir = 2;
+	uint64 timestamp = 3;
+}
+
 message AskrenecreatelayerLayersNodeBiases {
 	bytes node = 1;
 	sint64 in_bias = 2;
 	sint64 out_bias = 3;
 	optional string description = 4;
 	uint64 timestamp = 5;
+}
+
+message AskrenecreatelayerLayersObservations {
+	// AskRene-Create-Layer.layers[].observations[].result
+	enum AskrenecreatelayerLayersObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	AskrenecreatelayerLayersObservationsResult result = 2;
+	string short_channel_id_dir = 3;
+	uint64 timestamp = 4;
 }
 
 message AskreneremovelayerRequest {
@@ -4115,6 +4314,8 @@ message AskrenereservePath {
 	Amount amount_msat = 3;
 	string short_channel_id_dir = 4;
 	optional string layer = 5;
+	reserved 1, 2;
+	reserved "direction", "short_channel_id";
 }
 
 message AskreneageRequest {
@@ -4136,6 +4337,9 @@ message GetroutesRequest {
 	uint32 final_cltv = 7;
 	optional uint32 maxdelay = 8;
 	optional uint32 maxparts = 9;
+	optional uint32 maxhops = 10;
+	reserved 6;
+	reserved "finalcltv";
 }
 
 message GetroutesResponse {
@@ -4161,6 +4365,8 @@ message GetroutesRoutesPath {
 	optional bytes node_id_out = 10;
 	optional uint32 cltv_in = 11;
 	optional uint32 cltv_out = 12;
+	reserved 1, 2;
+	reserved "direction", "short_channel_id";
 }
 
 message AskrenedisablenodeRequest {
@@ -4174,26 +4380,88 @@ message AskrenedisablenodeResponse {
 message AskreneinformchannelRequest {
 	// AskRene-Inform-Channel.inform
 	enum AskreneinformchannelInform {
-		CONSTRAINED = 0;
-		UNCONSTRAINED = 1;
-		SUCCEEDED = 2;
+		CONSTRAINED = 0 [deprecated = true];
+		UNCONSTRAINED = 1 [deprecated = true];
+		SUCCEEDED = 2 [deprecated = true];
 	}
-	string layer = 1;
-	string short_channel_id_dir = 6;
-	Amount amount_msat = 7;
-	AskreneinformchannelInform inform = 8;
+	string layer = 1 [deprecated = true];
+	string short_channel_id_dir = 6 [deprecated = true];
+	Amount amount_msat = 7 [deprecated = true];
+	AskreneinformchannelInform inform = 8 [deprecated = true];
+	reserved 2, 3, 4, 5;
+	reserved "direction", "maximum_msat", "minimum_msat", "short_channel_id";
 }
 
 message AskreneinformchannelResponse {
-	repeated AskreneinformchannelConstraints constraints = 2;
+	repeated AskreneinformchannelConstraints constraints = 2 [deprecated = true];
+	repeated AskreneinformchannelImpressions impressions = 3 [deprecated = true];
+	reserved 1;
+	reserved "constraint";
 }
 
 message AskreneinformchannelConstraints {
-	string short_channel_id_dir = 1;
+	string short_channel_id_dir = 1 [deprecated = true];
+	string layer = 2 [deprecated = true];
+	uint64 timestamp = 3 [deprecated = true];
+	optional Amount maximum_msat = 4 [deprecated = true];
+	optional Amount minimum_msat = 5 [deprecated = true];
+}
+
+message AskreneinformchannelImpressions {
+	Amount amount_msat = 1 [deprecated = true];
+	string layer = 2 [deprecated = true];
+	string short_channel_id_dir = 3 [deprecated = true];
+	uint64 timestamp = 4 [deprecated = true];
+}
+
+message AskrenechannelobservationRequest {
+	// AskRene-Channel-Observation.result
+	enum AskrenechannelobservationResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
 	string layer = 2;
-	uint64 timestamp = 3;
-	optional Amount maximum_msat = 4;
-	optional Amount minimum_msat = 5;
+	AskrenechannelobservationResult result = 3;
+	string short_channel_id_dir = 4;
+}
+
+message AskrenechannelobservationResponse {
+	repeated AskrenechannelobservationObservations observations = 1;
+}
+
+message AskrenechannelobservationObservations {
+	// AskRene-Channel-Observation.observations[].result
+	enum AskrenechannelobservationObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	string layer = 2;
+	AskrenechannelobservationObservationsResult result = 3;
+	string short_channel_id_dir = 4;
+	uint64 timestamp = 5;
+}
+
+message AskreneconstrainchannelRequest {
+	Amount amount_msat = 1;
+	string layer = 2;
+	string short_channel_id_dir = 3;
+	optional bool upper = 4;
+}
+
+message AskreneconstrainchannelResponse {
+	repeated AskreneconstrainchannelConstraints constraints = 1;
+}
+
+message AskreneconstrainchannelConstraints {
+	string layer = 1;
+	optional Amount maximum_msat = 2;
+	optional Amount minimum_msat = 3;
+	string short_channel_id_dir = 4;
+	uint64 timestamp = 5;
 }
 
 message AskrenecreatechannelRequest {
@@ -4202,6 +4470,8 @@ message AskrenecreatechannelRequest {
 	bytes destination = 3;
 	string short_channel_id = 4;
 	Amount capacity_msat = 5;
+	reserved 6, 7, 8, 9, 10;
+	reserved "base_fee", "delay", "htlc_max", "htlc_min", "proportional_fee";
 }
 
 message AskrenecreatechannelResponse {
@@ -4318,6 +4588,7 @@ message XpayRequest {
 	optional string label = 9;
 	optional bytes localinvreqid = 10;
 	optional bool dev_use_shadow = 11;
+	optional uint32 maxparts = 12;
 }
 
 message XpayResponse {
@@ -4426,6 +4697,7 @@ message ListchainmovesChainmoves {
 	optional uint32 output_count = 14;
 	uint32 blockheight = 15;
 	repeated string extra_tags = 16;
+	reserved 7;
 }
 
 message ListnetworkeventsRequest {
@@ -4659,11 +4931,13 @@ message PeerConnectAddress {
 		TORV2 = 3;
 		TORV3 = 4;
 		WEBSOCKET = 5;
+		UNRESOLVED = 6;
 	}
 	PeerConnectAddressType item_type = 1;
 	optional string socket = 2;
 	optional string address = 3;
 	optional uint32 port = 4;
+	optional string name = 5;
 }
 
 message StreamCoinMovementRequest {
@@ -4710,7 +4984,6 @@ message CoinMovementNotification {
 	Amount credit_msat = 7;
 	Amount debit_msat = 8;
 	uint64 timestamp = 9;
-	repeated string tags = 10 [deprecated = true];
 	optional CoinMovementPrimaryTag primary_tag = 11;
 	repeated string extra_tags = 12;
 	optional bytes payment_hash = 13;
@@ -4720,13 +4993,12 @@ message CoinMovementNotification {
 	optional Outpoint utxo = 17;
 	optional bytes peer_id = 18;
 	optional string originating_account = 19;
-	optional bytes txid = 20 [deprecated = true];
 	optional bytes spending_txid = 21;
-	optional bytes utxo_txid = 22 [deprecated = true];
-	optional uint32 vout = 23 [deprecated = true];
 	optional Amount output_msat = 24;
 	optional uint32 output_count = 25;
 	optional uint32 blockheight = 26;
+	reserved 10, 20, 22, 23;
+	reserved "tags", "txid", "utxo_txid", "vout";
 }
 
 message StreamCustomMsgRequest {
@@ -4755,6 +5027,25 @@ message StreamForwardEventRequest {
 }
 
 message ForwardEventNotification {
+	// forward_event.failure_reason
+	enum ForwardEventFailureReason {
+		INSUFFICIENT_OUTGOING_LIQUIDITY = 0;
+		TOO_MANY_HTLCS = 1;
+		DUST_LIMIT = 2;
+		HTLC_BELOW_MINIMUM = 3;
+		HTLC_ABOVE_MAXIMUM = 4;
+		FEE_INSUFFICIENT = 5;
+		CLTV_INCORRECT = 6;
+		CLTV_EXPIRY_TOO_SOON = 7;
+		CLTV_EXPIRY_TOO_FAR = 8;
+		UNKNOWN_NEXT_PEER = 9;
+		OUTGOING_PEER_OFFLINE = 10;
+		CHANNEL_FAILED_PERMANENT = 11;
+		INVALID_ONION = 12;
+		CHANNEL_SHUTTING_DOWN = 13;
+		MAX_HTLC_VALUE_IN_FLIGHT = 14;
+		PEER_CANNOT_AFFORD_FEE = 15;
+	}
 	// forward_event.status
 	enum ForwardEventStatus {
 		OFFERED = 0;
@@ -4779,6 +5070,11 @@ message ForwardEventNotification {
 	optional ForwardEventStyle style = 10;
 	double received_time = 11;
 	optional double resolved_time = 12;
+	optional ForwardEventFailureReason failure_reason = 13;
+	optional uint64 created_index = 14;
+	optional uint64 in_htlc_id = 15;
+	optional bytes preimage = 16;
+	optional uint64 updated_index = 17;
 }
 
 message StreamInvoiceCreationRequest {
@@ -4788,6 +5084,7 @@ message InvoiceCreationNotification {
 	optional Amount msat = 1;
 	bytes preimage = 2;
 	string label = 3;
+	optional bytes offer_id = 4;
 }
 
 message StreamInvoicePaymentRequest {

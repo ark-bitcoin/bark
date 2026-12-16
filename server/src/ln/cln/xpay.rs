@@ -576,6 +576,7 @@ async fn call_xpay(
 		label,
 		localinvreqid: None,
 		dev_use_shadow: None,
+		maxparts: None,
 	}).await;
 
 	let result = match pay_result {

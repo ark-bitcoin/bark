@@ -1,4 +1,4 @@
-FROM docker.io/elementsproject/lightningd:v26.06.10
+FROM docker.io/elementsproject/lightningd:v26.12
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	build-essential \
@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV RUST_BACKTRACE=1 \
 	RUSTUP_TOOLCHAIN_VERSION=1.90 \
-	CLN_VERSION=26.06.10 \
+	CLN_VERSION=26.12 \
 	HOLD_PLUGIN_REVISION=efc7d5f50470ed9d87b2b3b9c99c049da72de91a \
 	PATH=/root/.cargo/bin:${PATH}
 

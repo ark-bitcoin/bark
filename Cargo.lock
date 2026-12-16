@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "bark-cln-rpc"
-version = "0.8.0+cln.26.06.10-hold.efc7d5f"
+version = "0.9.2+cln.26.12-hold.efc7d5f"
 dependencies = [
  "ark-lib",
  "bitcoin",

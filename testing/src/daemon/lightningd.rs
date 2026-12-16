@@ -170,10 +170,10 @@ pub struct GrpcDetails {
 	pub client_key_path: PathBuf
 }
 
-fn amount_or_all(amount: Amount) -> cln_rpc::AmountOrAll {
-	cln_rpc::AmountOrAll {
-		value : Some(cln_rpc::amount_or_all::Value::Amount(cln_rpc::Amount {
-			msat : amount.to_sat()*1000,
+fn amount_sat_or_all(amount: Amount) -> cln_rpc::AmountSatOrAll {
+	cln_rpc::AmountSatOrAll {
+		value: Some(cln_rpc::amount_sat_or_all::Value::AmountSat(cln_rpc::AmountSat {
+			sat: amount.to_sat(),
 		})),
 	}
 }
@@ -529,18 +529,8 @@ impl Lightningd {
 		let mut client = self.grpc_client().await;
 		let response = client.fund_channel(cln_rpc::FundchannelRequest {
 			id: other.id().await,
-			amount: Some(amount_or_all(amount)),
-			feerate: None,
-			announce: None,
-			push_msat: None,
-			close_to: None,
-			request_amt: None,
-			compact_lease: None,
-			minconf: None,
-			utxos: vec![],
-			mindepth: None,
-			reserve: None,
-			channel_type: vec![],
+			amount_sat: Some(amount_sat_or_all(amount)),
+			..Default::default()
 		}).await.unwrap().into_inner();
 
 		let tx = Transaction::consensus_decode::<&[u8]>(&mut response.tx.as_ref()).unwrap();
@@ -668,6 +658,7 @@ impl Lightningd {
 			label: None,
 			localinvreqid: None,
 			dev_use_shadow: None,
+			maxparts: None,
 		}).await?.into_inner();
 
 		// xpay signals success by returning a non-empty payment_preimage;

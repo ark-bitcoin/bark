@@ -2,7 +2,7 @@
 }:
 let
 	bitcoinVersion = "32.1";
-	lightningVersion = "26.06.10";
+	lightningVersion = "26.12";
 	holdPluginRevision = "efc7d5f50470ed9d87b2b3b9c99c049da72de91a";
 	esploraElectrsRevision = "ef4417921511610fe8c9663020ce7b835cb1f14a";
 	mempoolElectrsRevision = "v3.3.0";
@@ -98,7 +98,7 @@ let
 		version = lightningVersion;
 		src = pkgs.fetchurl {
 			url = "https://github.com/ElementsProject/lightning/releases/download/v${lightningVersion}/clightning-v${lightningVersion}.zip";
-			hash = "sha256-SRRWHm0QjazKAYPX5rOxwiTFgFl93Ls5cpnvWw/MMjA=";
+			hash = "sha256-gOJCzSY96AlXwfT3TCEHXbFaouo9xkBC+my2gvAgZKw=";
 		};
 		makeFlags = [ "VERSION=v${lightningVersion}" ];
 		postPatch = (old.postPatch or "") + ''
@@ -121,7 +121,7 @@ let
 			owner = "ElementsProject";
 			repo = "lightning";
 			rev = "v${lightningVersion}";
-			hash = "sha256-NMy7nr2xfP7JX2QY/zYvnxWQYtyhcb2uvqGljyTgYjM=";
+			hash = "sha256-Czv6lHmaUn8ODhbju7miqUFgZKPrr1xHP6LtUmoaCkc=";
 		};
 		buildAndTestSubdir = "plugins/grpc-plugin";
 		nativeBuildInputs = [ rustBuildToolchain pkgs.protobuf ];

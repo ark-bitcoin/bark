@@ -115,7 +115,7 @@ $ just test
 On macOS we use [Docker](https://www.docker.com/) for running Core Lightning. If Docker is not
 installed then the lightning tests will fail. If you are not using the Nix Flake then you must set
 environmental variable for the Docker image to pull:
-- `LIGHTNINGD_DOCKER_IMAGE`: e.g. `export LIGHTNINGD_DOCKER_IMAGE="docker.io/secondark/cln-hold:v26.06.10-efc7d5f"`
+- `LIGHTNINGD_DOCKER_IMAGE`: e.g. `export LIGHTNINGD_DOCKER_IMAGE="docker.io/secondark/cln-hold:v26.12-efc7d5f"`
 
 Please also make sure "Host networking" feature is enabled, so that Docker-based lightning node
 can connect to a bitcoind outside the container. To do so, please refer to
