@@ -104,6 +104,7 @@ Check if there are structure log messages in server-logs that are not used.
 
 #### Description:
 Runs a `just` task for the given test with a watchdog and automatic data copy.
+- Moves `TEST_DIRECTORY` to `/test-ram` if the runner mounts a tmpfs there, unless `KEEP_ALL_TEST_DATA` is set.
 - Executes `just <TEST>`.
 - Triggers `./contrib/ci-run-test-copy.sh` as a data copy step in all exit scenarios:
    - Normal completion
@@ -123,13 +124,13 @@ Runs a `just` task for the given test with a watchdog and automatic data copy.
 
 ## ci-run-test-copy.sh
 #### Environment Variables:
-1. `TEST_DIRECTORY` - Relative path to the test folder (e.g. `./test/btc29`)
+1. `TEST_DIRECTORY` - Path to the test folder, relative (e.g. `./test/btc29`) or absolute
 2. `CI_COMMIT_SHA` - Git commit SHA used to create a unique destination path
 
 #### Description:
 Copies test data from the current repository into a persistent location tied to the current commit SHA.
 
-- Converts the relative `TEST_DIRECTORY` to an absolute path using `pwd`
+- Converts a relative `TEST_DIRECTORY` to an absolute path using `pwd`
 - Copies the entire directory to:  
   `/host/data/test/<CI_COMMIT_SHA>/`
 - Ensures the destination directory exists before copying

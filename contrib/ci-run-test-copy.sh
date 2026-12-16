@@ -11,7 +11,10 @@ if [ -z "${RUN_DATETIME}" ]; then
 	echo "No run date time found (using fallback ${RUN_DATETIME})"
 fi
 
-SOURCE_FOLDER="$(pwd)/${TEST_DIRECTORY#./}"
+case "${TEST_DIRECTORY}" in
+	/*) SOURCE_FOLDER="${TEST_DIRECTORY}" ;;
+	*) SOURCE_FOLDER="$(pwd)/${TEST_DIRECTORY#./}" ;;
+esac
 
 # Original folder with just commit hash
 DEST_FOLDER_ORIGINAL="/host/data/test/${CI_COMMIT_SHA}/"
