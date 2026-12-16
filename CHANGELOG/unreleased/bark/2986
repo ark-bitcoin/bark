@@ -1,7 +1,0 @@
-- Resume an interrupted recovery from seed in the daemon
-  Before, only `Wallet::sync` resumed a recovery from seed that was not
-  done, so a wallet that relies on the daemon kept the missing VTXOs locked
-  until it restarted. A recovery that had yet to read the mailbox also held
-  up received arkoor payments. The daemon now resumes the recovery on every
-  sync, and retries the recovery backup of VTXOs whose backup failed.
-  [#2986](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2986)
