@@ -1,17 +1,26 @@
+use std::future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bitcoin::secp256k1::{Keypair, PublicKey, rand};
 
-use ark::SECP;
+use ark::{ProtocolEncoding, SECP};
+use ark::tree::signed::VtxoTreeSpec;
+use bark::round::RoundStatus;
 use server::config::Cosigners;
+use server::database::Db;
+use server_log::{RoundFinished, CosignerFailed, CosignerSigned};
+use server_rpc::protos;
+use snot_protocol::protocol::StateName;
 use snot_registry_client::models::CosignerPage;
 
-use ark_testing::TestContext;
+use ark_testing::{btc, sat, Captaind, TestContext};
 use ark_testing::daemon::cosignerd::Registryd;
 use ark_testing::http_proxy::{
-	HttpProxy, HttpProxyHandler, HttpRequest, HttpResponse, HttpUpstream,
+	HttpProxy, HttpProxyHandler, HttpRequest, HttpResponse, HttpUpstream, Method, StatusCode,
 };
+use ark_testing::util::{wait_timeout, FutureExt};
 
 fn cosigners_config(registry: &Registryd, cosigners: Vec<PublicKey>) -> Cosigners {
 	Cosigners {
@@ -22,6 +31,67 @@ fn cosigners_config(registry: &Registryd, cosigners: Vec<PublicKey>) -> Cosigner
 		min_retry_delay: Duration::ZERO,
 		max_retry_delay: Duration::ZERO,
 		allow_insecure: true,
+	}
+}
+
+async fn banned_vtxos(srv: &Captaind) -> i64 {
+	let db = Db::connect(&srv.config().postgres).await.unwrap();
+	db.read(async |t| {
+		let row = t.query_one(
+			"SELECT count(*) FROM vtxo WHERE banned_until_height IS NOT NULL", &[],
+		).await?;
+		Ok(row.get::<_, i64>(0))
+	}).await.unwrap()
+}
+
+async fn next_proposal_spec(
+	events: &mut tonic::Streaming<protos::RoundEvent>,
+) -> (usize, VtxoTreeSpec) {
+	loop {
+		let event = events.message().await.unwrap().expect("event stream closed");
+		if let Some(protos::round_event::Event::VtxoProposal(p)) = event.event {
+			break (p.attempt_seq as usize, VtxoTreeSpec::deserialize(&p.vtxos_spec).unwrap());
+		}
+	}
+}
+
+/// Submits a delegated refresh of all the wallet's VTXOs.
+async fn refresh_all_delegated(wallet: &bark::Wallet) {
+	let ids = wallet.spendable_vtxos().await.unwrap().into_iter()
+		.map(|v| v.id())
+		.collect::<Vec<_>>();
+	wallet.refresh_vtxos_delegated(ids).await
+		.expect("submit the delegated participation")
+		.expect("a participation was submitted");
+}
+
+/// What a cosigner behind a proxy does wrong.
+enum Fault {
+	/// Never answers a cosign request.
+	NoCosign,
+	/// Fails cosign requests while the flag is set.
+	FailCosign(Arc<AtomicBool>),
+}
+
+impl Fault {
+	fn fail_cosign() -> Fault {
+		Fault::FailCosign(Arc::new(AtomicBool::new(true)))
+	}
+}
+
+#[async_trait::async_trait]
+impl HttpProxyHandler for Fault {
+	async fn handle(&self, upstream: &HttpUpstream, req: HttpRequest) -> HttpResponse {
+		let cosigns = req.method == Method::POST && req.path.ends_with("/cosign");
+		match self {
+			Fault::NoCosign if cosigns => future::pending::<()>().await,
+			Fault::FailCosign(failing) if cosigns && failing.load(Ordering::SeqCst) => {
+				let error = serde_json::json!({ "message": "out of order" });
+				return HttpResponse::json(StatusCode::INTERNAL_SERVER_ERROR, &error);
+			},
+			_ => {},
+		}
+		upstream.send(req).await
 	}
 }
 
@@ -113,6 +183,171 @@ async fn restarted_captaind_reports_only_its_own_cosigner_checks() {
 	let checks = srv.wait_for_cosigner_checks(1).await;
 	assert!(checks.ready.is_empty(), "the first start's check: {:?}", checks.ready);
 	assert_eq!(checks.unavailable.len(), 1);
+}
+
+#[tokio::test]
+async fn round_signed_with_cosigner() {
+	let ctx = TestContext::new("server/round_signed_with_cosigner").await;
+	let registry = ctx.registryd("registry").await;
+	let cosignerd = ctx.cosignerd("cosigner").create().await;
+	registry.register(&cosignerd).await;
+	let cfg = cosigners_config(&registry, vec![cosignerd.pubkey()]);
+	let srv = ctx.captaind("server").funded(btc(10))
+		.cfg(move |c| c.cosigners = Some(cfg))
+		.create().await;
+
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+	let id = wallet.spendable_vtxos().await.unwrap()[0].id();
+
+	let mut rpc = srv.get_public_rpc().await;
+	let mut events = rpc.subscribe_rounds(protos::Empty {}).await.unwrap().into_inner();
+	let mut log_signed = srv.subscribe_log::<CosignerSigned>();
+	let (res, _) = tokio::join!(
+		wallet.refresh_vtxos(vec![id]),
+		async {
+			tokio::time::sleep(Duration::from_secs(2)).await;
+			srv.trigger_round().await;
+		},
+	);
+	let status = res.expect("the interactive refresh succeeds");
+	assert!(matches!(status, Some(RoundStatus::Unconfirmed { .. })), "{:?}", status);
+
+	let signed = log_signed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(signed.cosigner, cosignerd.pubkey());
+	let spec = loop {
+		let event = events.message().await.unwrap().expect("event stream closed");
+		if let Some(protos::round_event::Event::VtxoProposal(p)) = event.event {
+			break VtxoTreeSpec::deserialize(&p.vtxos_spec).unwrap();
+		}
+	};
+	assert_eq!(spec.global_cosign_pubkeys.len(), 2, "the server's key and the cosigner's");
+	let session = cosignerd.session_status(spec.global_cosign_pubkeys[1]).await;
+	assert_eq!(session.state, StateName::Signed, "the cosigner's key is its signed session");
+}
+
+/// A cosigner that fails to sign is left out of the next attempt.
+#[tokio::test]
+async fn round_drops_failing_cosigner() {
+	let ctx = TestContext::new("server/round_drops_failing_cosigner").await;
+	let registry = ctx.registryd("registry").await;
+	let good = ctx.cosignerd("good").create().await;
+	registry.register(&good).await;
+	let bad = ctx.cosignerd("bad").proxy(Fault::fail_cosign()).create().await;
+	registry.register(&bad).await;
+	let cfg = cosigners_config(&registry, vec![good.pubkey(), bad.pubkey()]);
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |c| {
+		c.cosigners = Some(cfg);
+		c.round_interval = Duration::from_secs(3600);
+	}).create().await;
+
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+	let ids = wallet.spendable_vtxos().await.unwrap().into_iter()
+		.map(|v| v.id())
+		.collect::<Vec<_>>();
+	wallet.refresh_vtxos_delegated(ids).await
+		.expect("submit the delegated participation")
+		.expect("a participation was submitted");
+
+	let mut log_failed = srv.subscribe_log::<CosignerFailed>();
+	let mut log_signed = srv.subscribe_log::<CosignerSigned>();
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+
+	let failed = log_failed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(failed.cosigner, bad.pubkey());
+	assert!(failed.error.contains("500"), "{}", failed.error);
+	let finished = log_finished.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(finished.attempt_seq, failed.attempt_seq + 1);
+	let signed = log_signed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(signed.cosigner, good.pubkey());
+	assert!(log_failed.try_recv().is_err(), "the failed cosigner is not asked again");
+}
+
+/// The session of a cosigner that failed to sign is ended when the attempt
+/// restarts, so its key doesn't wait out the session ttl. A session that
+/// signed stays signed.
+#[tokio::test]
+async fn restart_ends_unsigned_cosigner_session() {
+	let ctx = TestContext::new("server/cosigner_abort").await;
+	let registry = ctx.registryd("reg").await;
+	let good = ctx.cosignerd("good").create().await;
+	registry.register(&good).await;
+	let bad = ctx.cosignerd("bad").proxy(Fault::fail_cosign()).create().await;
+	registry.register(&bad).await;
+	let cfg = cosigners_config(&registry, vec![good.pubkey(), bad.pubkey()]);
+	let srv = ctx.captaind("srv").funded(btc(10)).cfg(move |c| {
+		c.cosigners = Some(cfg);
+		c.round_interval = Duration::from_secs(3600);
+	}).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+	refresh_all_delegated(&wallet).await;
+
+	let mut rpc = srv.get_public_rpc().await;
+	let mut events = rpc.subscribe_rounds(protos::Empty {}).await.unwrap().into_inner();
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+
+	let (attempt_seq, spec) = next_proposal_spec(&mut events).await;
+	let finished = log_finished.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(finished.attempt_seq, attempt_seq + 1, "the attempt restarted");
+	// the server's key, then the sessions in the order of the configured cosigners
+	let [_, good_session, bad_session] = spec.global_cosign_pubkeys[..] else {
+		panic!("expected the server's key and both cosigners'");
+	};
+	async {
+		while bad.has_session(bad_session).await {
+			tokio::time::sleep(Duration::from_millis(100)).await;
+		}
+	}.wait(wait_timeout()).await;
+	assert_eq!(good.session_status(good_session).await.state, StateName::Signed);
+}
+
+/// A cosigner that doesn't answer in the signing time costs an attempt, but
+/// not the place of a participant that signed in time.
+#[tokio::test]
+async fn silent_cosigner_costs_no_participant() {
+	let ctx = TestContext::new("server/silent_cosigner_costs_no_participant").await;
+	let registry = ctx.registryd("registry").await;
+	let silent = ctx.cosignerd("silent").proxy(Fault::NoCosign).create().await;
+	registry.register(&silent).await;
+	let cfg = cosigners_config(&registry, vec![silent.pubkey()]);
+	let srv = ctx.captaind("server").funded(btc(10))
+		.cfg(move |c| c.cosigners = Some(cfg))
+		.create().await;
+	let wallet = ctx.bark_sdk("bark", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+	let id = wallet.spendable_vtxos().await.unwrap()[0].id();
+
+	let mut log_failed = srv.subscribe_log::<CosignerFailed>();
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let (res, _) = tokio::join!(
+		wallet.refresh_vtxos(vec![id]),
+		async {
+			tokio::time::sleep(Duration::from_secs(2)).await;
+			srv.trigger_round().await;
+		},
+	);
+	let status = res.expect("the interactive refresh succeeds");
+	assert!(matches!(status, Some(RoundStatus::Unconfirmed { .. })), "{:?}", status);
+
+	let failed = log_failed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(failed.cosigner, silent.pubkey());
+	assert!(failed.error.contains("no answer within the signing time"), "{}", failed.error);
+	let finished = log_finished.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(finished.attempt_seq, failed.attempt_seq + 1);
+	assert_eq!(finished.nb_input_vtxos, 1);
+	assert_eq!(banned_vtxos(&srv).await, 0);
 }
 
 /// The registry only says where to look for a cosigner. Whatever it says, a

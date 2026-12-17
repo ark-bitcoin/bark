@@ -17,15 +17,18 @@ use http::Extensions;
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientWithMiddleware, Middleware, Next};
 
-use ark::musig;
+use ark::musig::{self, AggregatedNonce};
 use ark::tree::Tree;
+use ark::tree::signed::UnsignedVtxoTree;
 use snot_cosignerd_client::apis::{self as cosignerd, identity_api, session_api};
 use snot_cosignerd_client::coordinator::CoordinatorAuth;
 use snot_protocol::challenge::{Challenge, ChallengeRequest};
 use snot_protocol::protocol::{
-	CosignRequest, CosignResponse, CreateSession, ErrorResponse, SessionCreated,
+	CosignRequest, CosignResponse, CreateSession, ErrorResponse, SessionCreated, SigSpec,
+	SighashType, Tweak,
 };
 use snot_protocol::secp;
+use snot_protocol::sighash::Spend;
 use snot_registry_client::apis::{self as registry, default_api};
 
 use crate::config;
@@ -400,6 +403,29 @@ impl Cosigners {
 			}
 		}
 	}
+}
+
+/// A request to sign every internal node of the tree as a global cosigner.
+///
+/// The aggregate nonces are expected for all internal nodes, ordered from
+/// leaves to root.
+pub fn cosign_request(tree: &UnsignedVtxoTree, agg_nonces: &[AggregatedNonce]) -> CosignRequest {
+	let mut transactions = Vec::with_capacity(tree.nb_internal_nodes());
+	let mut sigs = Vec::with_capacity(tree.nb_internal_nodes());
+	for (idx, (node, agg_nonce)) in tree.internal_node_cosign_data().zip(agg_nonces).enumerate() {
+		transactions.push(node.tx.clone());
+		sigs.push(SigSpec {
+			tx_index: idx,
+			input_index: 0,
+			prevouts: vec![node.prevout],
+			sighash_type: SighashType::Default,
+			spend: Spend::Key,
+			tweak: Tweak::Bip341 { merkle_root: node.merkle_root },
+			pubkeys: node.pubkeys.into_iter().map(musig::pubkey_to).collect(),
+			agg_nonce: *agg_nonce,
+		});
+	}
+	CosignRequest { transactions, sigs }
 }
 
 /// The domain goes into the URL of every request to the cosigner, so it
