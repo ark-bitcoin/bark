@@ -78,7 +78,7 @@
 //!   dataset.
 
 mod key;
-mod internal_memory;
+pub(crate) mod internal_memory;
 pub mod memory;
 #[cfg(target_arch = "wasm32")]
 pub mod web_locks;
