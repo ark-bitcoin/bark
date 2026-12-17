@@ -3,6 +3,7 @@ use std::{env, fmt};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -134,13 +135,19 @@ pub async fn test_data_directory() -> PathBuf {
 
 /// The root of the current cargo workspace
 pub fn get_cargo_workspace() -> PathBuf {
-	let output = std::process::Command::new("cargo")
-		.args(["locate-project", "--workspace", "--message-format=plain"])
-		.output()
-		.unwrap();
-
+	static WORKSPACE: OnceLock<PathBuf> = OnceLock::new();
+	WORKSPACE.get_or_init(|| {
+		// cargo and nextest set this for the test binary, so no cargo process is needed
+		if let Some(dir) = env::var_os("CARGO_MANIFEST_DIR") {
+			return Path::new(&dir).parent().expect("ark-testing is inside the workspace").to_path_buf();
+		}
+		let output = std::process::Command::new("cargo")
+			.args(["locate-project", "--workspace", "--message-format=plain"])
+			.output()
+			.unwrap();
 		let cargo_path = String::from_utf8(output.stdout).unwrap();
 		Path::new(&cargo_path.trim()).parent().unwrap().to_path_buf()
+	}).clone()
 }
 
 pub fn is_running(child: &mut Child) -> bool {
