@@ -276,7 +276,7 @@ check-release:
   needs:
     - prechecks
   script:
-    - bash contrib/ci-env/ci.sh bash -c "just check-release"
+    - bash contrib/ci-env/ci.sh bash -c "just check-release check-rustls-provider"
 
 check-lib-arithmetic:
   interruptible: true

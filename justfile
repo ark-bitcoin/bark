@@ -54,6 +54,19 @@ check-no-nwc:
 	cargo check -p bark-cli --no-default-features \
 		--features tls-native-roots,barkd-swagger-ui --tests
 
+# The released bark binaries are built with ring as their only rustls crypto
+# provider (see nix/package-bark.nix for the features). A dependency update can
+# enable aws-lc-rs next to it, and rustls then cannot choose between the two.
+# The integration tests do not notice, because a workspace build of barkd
+# differs from the release build in its features.
+check-rustls-provider:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	tree=$(cargo tree --locked -p bark-cli --no-default-features \
+		--features tls-webpki-roots,sqlite-bundled,barkd-swagger-ui,barkd-web-ui,barkd-nwc \
+		-e features -i rustls)
+	! grep 'rustls feature "aws-lc-rs"' <<< "$tree"
+
 # bark-ffi builds no binding layer by default, so the workspace build only
 # compiles its shared core. Each layer is checked here, with and without NWC.
 check-ffi:
@@ -97,7 +110,7 @@ check-use-bark-as-dependency:
 	cargo init barktest
 	cd barktest && cargo add bark-wallet && cargo update && cargo build
 
-checks: prechecks check-lib-arithmetic check-wasm-tests check-wasm-nwc check-no-nwc check-ffi check
+checks: prechecks check-lib-arithmetic check-wasm-tests check-wasm-nwc check-no-nwc check-ffi check-rustls-provider check
 
 check-commits:
 	bash contrib/check-commits.sh
