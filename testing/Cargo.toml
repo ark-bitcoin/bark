@@ -67,8 +67,6 @@ reqwest = { version = "^0.13", default-features = false, features = ["json"] }
 snot-protocol.workspace = true
 snot-cosignerd-client.workspace = true
 snot-registry-client.workspace = true
-snot-cosignerd.workspace = true
-snot-registry.workspace = true
 
 bitcoincore-rpc = "0.19.0"
 bitcoind-async-client.workspace = true

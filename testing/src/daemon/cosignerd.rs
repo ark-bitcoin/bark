@@ -8,6 +8,7 @@ use anyhow::Context;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use log::trace;
+use serde::Serialize;
 use tokio::fs;
 use tokio::process::Command;
 
@@ -49,6 +50,24 @@ pub fn database_url(cfg: &server::config::Postgres) -> String {
 	ret
 }
 
+/// The cosignerd config keys the tests set. The daemon defaults the others.
+#[derive(Debug, Clone, Serialize)]
+pub struct CosignerdConfig {
+	pub data_dir: PathBuf,
+	pub listen: SocketAddr,
+	pub domain: String,
+	pub max_nonces: usize,
+	pub coordinators: Vec<secp::PublicKey>,
+}
+
+/// The registryd config keys the tests set. The daemon defaults the others.
+#[derive(Debug, Clone, Serialize)]
+pub struct RegistrydConfig {
+	pub listen: SocketAddr,
+	pub database_url: String,
+	pub allow_insecure: bool,
+}
+
 pub type Cosignerd = Daemon<CosignerdHelper>;
 
 pub struct CosignerdHelper {
@@ -56,7 +75,7 @@ pub struct CosignerdHelper {
 	identity_key: [u8; 32],
 	/// The domain the cosigner signs for, if not its own address.
 	domain: Option<String>,
-	cfg: parking_lot::Mutex<snot_cosignerd::config::Config>,
+	cfg: parking_lot::Mutex<CosignerdConfig>,
 }
 
 impl Cosignerd {
@@ -66,7 +85,7 @@ impl Cosignerd {
 		name: impl AsRef<str>,
 		identity_key: [u8; 32],
 		domain: Option<String>,
-		cfg: snot_cosignerd::config::Config,
+		cfg: CosignerdConfig,
 	) -> Self {
 		Daemon::wrap(CosignerdHelper {
 			name: name.as_ref().to_owned(),
@@ -149,7 +168,7 @@ impl DaemonHelper for CosignerdHelper {
 
 	async fn prepare(&self) -> anyhow::Result<()> {
 		fs::create_dir_all(self.datadir()).await?;
-		let (key_file, _) = self.cfg.lock().identity_key_path();
+		let key_file = self.datadir().join("identity.key");
 		fs::write(&key_file, self.identity_key.as_hex().to_string()).await
 			.context("failed to write the identity key")?;
 		// cosignerd refuses a key file others can read.
@@ -188,7 +207,7 @@ pub type Registryd = Daemon<RegistrydHelper>;
 pub struct RegistrydHelper {
 	name: String,
 	datadir: PathBuf,
-	cfg: parking_lot::Mutex<snot_registry::config::Config>,
+	cfg: parking_lot::Mutex<RegistrydConfig>,
 }
 
 impl Registryd {
@@ -196,7 +215,7 @@ impl Registryd {
 	pub fn new(
 		name: impl AsRef<str>,
 		datadir: PathBuf,
-		cfg: snot_registry::config::Config,
+		cfg: RegistrydConfig,
 	) -> Self {
 		Daemon::wrap(RegistrydHelper {
 			name: name.as_ref().to_owned(),
