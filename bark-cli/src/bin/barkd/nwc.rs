@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use log::{debug, info, warn};
+use log::{info, warn};
 use parking_lot::Mutex;
 
 use bark::Wallet;
@@ -68,33 +68,11 @@ fn load_connections(datadir: &PathBuf) -> anyhow::Result<ConnectionStore> {
 }
 
 
-/// Pick the rustls crypto provider for this process.
-///
-/// Connecting to a relay over `wss://` goes through rustls' process-level
-/// default provider. rustls only infers one when exactly one provider feature
-/// is enabled, and a workspace build enables both: bark-cli's own graph uses
-/// ring, while bark-rest-client and the server pull in aws-lc-rs through
-/// reqwest. Feature unification then leaves rustls unable to choose, and it
-/// panics on the first handshake rather than at startup.
-///
-/// Installing ring explicitly makes the choice the same however barkd was
-/// built. Nothing else in the process relies on the default, so this only
-/// affects code paths that would otherwise panic.
-fn install_crypto_provider() {
-	// An error means something already installed a provider, which is just as
-	// good as installing one here.
-	if rustls::crypto::ring::default_provider().install_default().is_err() {
-		debug!("A rustls crypto provider was already installed");
-	}
-}
-
 /// Register NWC on the wallet.
 ///
 /// Relays are stored with the connections. With none, nothing is served until
 /// one is added. Serving starts when the daemon does.
 pub fn register(wallet: &Wallet, datadir: &PathBuf) -> anyhow::Result<Arc<NwcManager>> {
-	install_crypto_provider();
-
 	let connections = load_connections(datadir)?;
 	let persister = Arc::new(FileConnectionPersister::new(datadir));
 

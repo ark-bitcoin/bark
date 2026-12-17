@@ -902,6 +902,12 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() {
+	// rustls cannot choose a crypto provider when a build enables more than
+	// one, and panics on the first handshake. Picking ring here keeps the
+	// choice the same however bark was built.
+	#[cfg(any(feature = "tls-native-roots", feature = "tls-webpki-roots", feature = "barkd-nwc"))]
+	let _ = rustls::crypto::ring::default_provider().install_default();
+
 	let cli = Cli::parse();
 	let verbose = cli.verbose;
 
