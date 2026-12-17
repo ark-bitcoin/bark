@@ -1,0 +1,5 @@
+- Add `UnsignedVtxoTree::internal_node_cosign_data`
+  For each internal node, what a global cosigner signs: its transaction, the
+  prevout, the keys in aggregation order and the taproot merkle root. A
+  cosigner that doesn't know Ark, like cosignerd, signs from these alone.
+  [#2944](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2944)
