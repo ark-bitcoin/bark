@@ -6,6 +6,23 @@ https://docs.second.tech/changelog/changelog/
 
 Below is a more detailed summary for each version.
 
+# v0.9.3
+
+0.9.3 is a hotpatch. The bark and barkd binaries of 0.9.2 are broken. Do not
+use them.
+
+- `bark`
+  - Fix a panic on the first TLS connection of bark and barkd
+    The 0.9.2 binaries panic when they connect to the Ark server, Esplora or
+    an NWC relay. The build enabled two rustls crypto providers and rustls
+    cannot pick one. bark and barkd now install the ring provider at startup.
+    [#3006](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/3006)
+
+- `server`
+  - Add `watchmand rpc wallet`
+    Shows the address, balance and UTXOs of the wallet that pays for fee bumps.
+    [#3001](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/3001)
+
 # v0.9.2
 
 - `ark-lib`
