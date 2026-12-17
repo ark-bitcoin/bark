@@ -17,6 +17,11 @@ Below is a more detailed summary for each version.
     - **BREAKING:** `VtxoPolicy` and `VtxoPolicyKind` have a new `Htlc` variant.
     - **BREAKING:** `ArkoorCosignAttestation::verify` takes the pubkey that
       cosigns the input spend and returns `secp256k1::Error`.
+    - **BREAKING:** `VtxoClause` has new `TimelockSign_v2`,
+      `DelayedTimelockSign_v2` and `HashDelaySign_v2` variants.
+    - **BREAKING:** `ArkoorCosignRequest` has a new `input_spend` field.
+    - **BREAKING:** `scripts::verify_partial_sig` takes the tweak as an
+      `Option<TapTweakHash>`.
   - Accept a `VtxoStatusAttestation` from either party of an HTLC VTXO
     The claim party and the refund party can both ask the server whether
     their HTLC VTXO is spent.
@@ -35,6 +40,24 @@ Below is a more detailed summary for each version.
     The wallet registers the HTLC VTXOs for emergency exit when the server
     does not co-sign a claim or a refund in time.
     [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
+    - **BREAKING:** `BarkPersister` has two new required methods,
+      `store_htlc_preimage` and `get_htlc_preimage`.
+    - **BREAKING:** `WalletActionCheckpoint` has new `HtlcSend` and
+      `HtlcReceive` variants.
+  - Cache the answers of the chain source in the new `CachedChainSource`
+    Concurrent callers share one request to the chain source, so a sync sends
+    fewer requests to Esplora or bitcoind. A running tip watcher keeps the
+    cached tip up to date. Esplora requests now time out after 60 seconds.
+    [#2846](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2846)
+    - **BREAKING:** `Wallet::chain` returns `&Arc<CachedChainSource>` instead
+      of `&Arc<ChainSource>`.
+    - **BREAKING:** `ChainSource::new` no longer takes `fallback_fee`. Pass it
+      to `CachedChainSource::new`.
+    - **BREAKING:** `OnchainWalletTrait::sync` and `OnchainWallet::sync`,
+      `send`, `send_many` and `drain` take a `&CachedChainSource`.
+    - **BREAKING:** `fee_rates`, `update_fee_rates`, `tip_watcher`,
+      `last_observed_tip` and `invalidate_caches` moved from `ChainSource` to
+      `CachedChainSource`.
   - Fix rounds that the wallet failed but the Ark server finished
     A wallet that missed the end of a round released input VTXOs that the Ark
     server had spent, and did not get its new VTXOs. The wallet now asks the
@@ -76,6 +99,8 @@ Below is a more detailed summary for each version.
     defaults made the wallet fail to open, with an error about fields that
     apps could not set.
     [#2962](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2962)
+    - **BREAKING:** the three new fields of the uniffi `Config` record have no
+      default, so Kotlin and Swift code that builds a `Config` must pass them
   - Fix `board_psbt` refusing the PSBT for an address from `board_funding_address`
     The funding script commits to the server's board cosign session, but
     `BoardFundingInfo` dropped it. `board_psbt` then expected the legacy
@@ -95,9 +120,10 @@ Below is a more detailed summary for each version.
 
 - `bark-rest`
   - Add HTLC endpoints to barkd
-    `/api/v1/htlcs` creates and claims HTLCs between two users, returns the
-    preimage that a claim revealed and lists the HTLC VTXOs. barkd takes the
-    refund of an HTLC that nobody claimed after its expiry.
+    `/api/v1/htlcs` creates and claims HTLCs between two users, generates a
+    new public key for the claimer, returns the preimage that a claim revealed
+    and lists the HTLC VTXOs. barkd takes the refund of an HTLC that nobody
+    claimed after its expiry.
     `bark-cli htlc` has the same commands.
     [#2394](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2394)
   - Return the payment hash and expiry time when you create an invoice
