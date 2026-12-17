@@ -1,3 +1,0 @@
-- Add `watchmand rpc wallet`
-  Shows the address, balance and UTXOs of the wallet that pays for fee bumps.
-  [#3001](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/3001)
