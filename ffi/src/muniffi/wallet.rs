@@ -25,7 +25,8 @@ pub struct WalletOpenArgs {
 	/// regularly: it keeps a refresh scheduled with the Ark server for each
 	/// VTXO, which runs before the VTXO expires. Call `maintenance` to refresh
 	/// VTXOs that are close to expiry, and call `progress_exits` while an
-	/// emergency exit is in progress.
+	/// emergency exit is in progress. Call `OnchainWallet::sync` before
+	/// `progress_exits`.
 	///
 	/// Default: true
 	#[uniffi(default = true)]
@@ -948,6 +949,9 @@ impl Wallet {
 		run_async(async move { core.sync_exits().await }).await
 	}
 
+	/// Progress the emergency exits. Pays the CPFP fees from the onchain wallet.
+	///
+	/// When `run_daemon` is false, call `OnchainWallet::sync` first.
 	pub async fn progress_exits(
 		&self,
 		fee_rate_sat_per_vb: Option<u64>,
