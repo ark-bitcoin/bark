@@ -40,6 +40,7 @@ use bark_rest_client::models::{
 use futures::{Stream, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use crate::{Bitcoind, Daemon, DaemonHelper};
+use crate::bark::BoardWait;
 use crate::constants::env::{BARKD_EXEC, BARK_TOKIO_WORKER_THREADS};
 use crate::ports::pick_port;
 use crate::util::{poll_interval, resolve_path};
@@ -74,6 +75,8 @@ pub struct BarkdHelper {
 	chain_source: BarkdChainSource,
 	/// Optional dedicated bitcoind kept alive for the duration of the test.
 	_bitcoind: Option<Bitcoind>,
+	/// Where a board's funding tx must show up before the board call returns.
+	board_wait: parking_lot::Mutex<BoardWait>,
 	port: parking_lot::Mutex<u16>,
 	auth_token: AuthToken,
 	/// Extra environment variables passed to the spawned barkd process.
@@ -111,6 +114,7 @@ impl Barkd {
 			ark_server_url,
 			chain_source,
 			_bitcoind: bitcoind,
+			board_wait: parking_lot::Mutex::new(BoardWait::default()),
 			port: parking_lot::Mutex::new(0),
 			auth_token: AuthToken::new(secret),
 			env: parking_lot::Mutex::new(HashMap::new()),
@@ -123,6 +127,15 @@ impl Barkd {
 	/// Must be called before [`Daemon::start`].
 	pub fn set_env(&self, key: impl Into<String>, value: impl Into<String>) {
 		self.inner.env.lock().insert(key.into(), value.into());
+	}
+
+	pub fn set_board_wait(&self, wait: BoardWait) {
+		*self.inner.board_wait.lock() = wait;
+	}
+
+	async fn await_board_tx(&self, txid: bitcoin::Txid) {
+		let wait = self.inner.board_wait.lock().clone();
+		wait.await_tx(txid).await;
 	}
 
 	pub fn datadir(&self) -> PathBuf {
@@ -499,8 +512,10 @@ impl Barkd {
 	pub async fn board_all(&self) -> PendingBoardInfo {
 		info!("{}: Boarding all on-chain funds via REST", self.name);
 		let config = self.client_config();
-		boards_api::board_all(&config).await
-			.expect("barkd board_all failed")
+		let board = boards_api::board_all(&config).await
+			.expect("barkd board_all failed");
+		self.await_board_tx(board.funding_tx.txid).await;
+		board
 	}
 
 	/// Board the specified amount into Ark.
@@ -512,8 +527,10 @@ impl Barkd {
 	pub async fn try_board_amount(&self, amount: Amount) -> anyhow::Result<PendingBoardInfo> {
 		info!("{}: Boarding {} via REST", self.name, amount);
 		let config = self.client_config();
-		boards_api::board_amount(&config, BoardRequest { amount_sat: amount.to_sat() }).await
-			.map_err(|e| anyhow::anyhow!("barkd board_amount failed: {}", rest_error(e)))
+		let board = boards_api::board_amount(&config, BoardRequest { amount_sat: amount.to_sat() }).await
+			.map_err(|e| anyhow::anyhow!("barkd board_amount failed: {}", rest_error(e)))?;
+		self.await_board_tx(board.funding_tx.txid).await;
+		Ok(board)
 	}
 
 	/// Return all pending boards (funding transactions not yet confirmed).

@@ -173,6 +173,10 @@ impl Captaind {
 		&self.inner.bitcoind
 	}
 
+	pub fn bitcoind_arc(&self) -> Arc<Bitcoind> {
+		Arc::clone(&self.inner.bitcoind)
+	}
+
 	pub fn config(&self) -> parking_lot::MutexGuard<'_, Config> {
 		self.inner.cfg.lock()
 	}

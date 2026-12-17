@@ -30,6 +30,7 @@ use tonic::transport::Uri;
 
 use bitcoind_async_client::traits::Reader;
 
+use crate::bark::BoardWait;
 use crate::daemon::bitcoind::BitcoindRpcHandle;
 use crate::daemon::bitcoind::snapshot;
 use crate::daemon::captaind::proxy::ArkRpcProxyServer;
@@ -88,9 +89,13 @@ impl LightningPaymentSetup {
 
 pub trait ToArkUrl {
 	fn ark_url(&self) -> String;
+
+	/// The bitcoind this server runs on, if known.
+	fn server_bitcoind(&self) -> Option<Arc<Bitcoind>> { None }
 }
 impl ToArkUrl for Captaind {
 	fn ark_url(&self) -> String { self.ark_url() }
+	fn server_bitcoind(&self) -> Option<Arc<Bitcoind>> { Some(self.bitcoind_arc()) }
 }
 impl ToArkUrl for String {
 	fn ark_url(&self) -> String { self.clone() }
@@ -103,6 +108,7 @@ impl ToArkUrl for ArkRpcProxyServer {
 }
 impl<T: ToArkUrl> ToArkUrl for Arc<T> {
 	fn ark_url(&self) -> String { <T as ToArkUrl>::ark_url(self.as_ref()) }
+	fn server_bitcoind(&self) -> Option<Arc<Bitcoind>> { self.as_ref().server_bitcoind() }
 }
 
 pub struct TestContext {
@@ -834,6 +840,13 @@ impl TestContext {
 
 		// then join all futures
 		join!(bitcoinds, electrs, captainds);
+	}
+
+	pub fn board_wait(&self, srv: &dyn ToArkUrl) -> BoardWait {
+		BoardWait {
+			server_bitcoind: srv.server_bitcoind(),
+			esplora_url: self.electrs.as_ref().map(|e| e.rest_url()),
+		}
 	}
 
 	/// Waits for the given transaction ID to be available in both the central bitcoind and electrs

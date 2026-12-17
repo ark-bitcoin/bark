@@ -332,6 +332,7 @@ impl<'a> BarkdBuilder<'a> {
 		for arg in self.args {
 			daemon.add_arg(arg);
 		}
+		daemon.set_board_wait(self.ctx.board_wait(self.srv));
 		daemon.start().await.expect("failed to start barkd");
 
 		let (mnemonic, birthday_height) = match (self.mnemonic, self.birthday_height) {
@@ -493,7 +494,7 @@ impl<'a> BarkBuilder<'a> {
 		let birthday = mnemonic.as_ref().map(|_| BlockHeight::new(0));
 		let bark = Bark::try_new_with_create_opts(
 			&self.name, datadir, BarkNetwork::Regtest, cfg, bitcoind, mnemonic, birthday, false, self.exec,
-		).await?;
+		).await?.with_board_wait(self.ctx.board_wait(self.srv));
 
 		let fund_amount = self.fund_amount.or_else(|| {
 			if self.board_amounts.is_empty() {

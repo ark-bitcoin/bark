@@ -16,6 +16,21 @@ use crate::daemon::{Daemon, DaemonHelper};
 use crate::ports::pick_port;
 use crate::util::{get_tx_propagation_timeout_millis, poll_interval, resolve_path};
 
+/// Waits until the esplora REST API at `url` serves the tx.
+pub async fn await_esplora_transaction(url: &str, txid: Txid) -> Transaction {
+	let client = Builder::new(url).build_async().unwrap();
+	let start = Instant::now();
+	let timeout = get_tx_propagation_timeout_millis();
+	while Instant::now().duration_since(start).as_millis() < timeout as u128 {
+		if let Ok(Some(result)) = client.get_tx(&txid).await {
+			return result;
+		} else {
+			tokio::time::sleep(poll_interval()).await;
+		}
+	}
+	panic!("Failed to get raw transaction: {}", txid);
+}
+
 #[derive(Clone, Copy)]
 pub enum ElectrsType {
 	Esplora,
@@ -97,17 +112,7 @@ impl Electrs {
 	}
 
 	pub async fn await_transaction(&self, txid: Txid) -> Transaction {
-		let client = self.async_client();
-		let start = Instant::now();
-		let timeout = get_tx_propagation_timeout_millis();
-		while Instant::now().duration_since(start).as_millis() < timeout as u128 {
-			if let Ok(Some(result)) = client.get_tx(&txid).await {
-				return result;
-			} else {
-				tokio::time::sleep(poll_interval()).await;
-			}
-		}
-		panic!("Failed to get raw transaction: {}", txid);
+		await_esplora_transaction(&self.rest_url(), txid).await
 	}
 
 	pub async fn get_block_count(&self) -> u32 {
