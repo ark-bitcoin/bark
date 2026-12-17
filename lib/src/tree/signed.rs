@@ -524,6 +524,20 @@ impl VtxoTreeSpec {
 	}
 }
 
+/// What a global cosigner signs for one internal node, for signers that
+/// don't know the tree.
+#[derive(Debug, Clone)]
+pub struct InternalNodeCosignData<'a> {
+	/// The node's transaction, which has a single input.
+	pub tx: &'a Transaction,
+	/// The output that input spends.
+	pub prevout: TxOut,
+	/// The cosign pubkeys in the order [musig::key_agg] aggregates them.
+	pub pubkeys: Vec<PublicKey>,
+	/// The taproot merkle root that tweaks the aggregate pubkey.
+	pub merkle_root: Option<taproot::TapNodeHash>,
+}
+
 /// A VTXO tree ready to be signed.
 ///
 /// This type contains various cached values required to sign the tree.
@@ -547,6 +561,23 @@ pub struct UnsignedVtxoTree {
 	tree: Tree,
 }
 
+/// The output spent by the internal node: the funding output for the root,
+/// the parent's output otherwise.
+fn internal_prevout<'a>(
+	tree: &Tree,
+	txs: &'a [Transaction],
+	root_txout: &'a TxOut,
+	node: &tree::Node,
+) -> &'a TxOut {
+	if let Some((parent, sibling_idx)) = tree.parent_idx_of_with_sibling_idx(node.idx()) {
+		assert!(!node.is_root());
+		&txs[parent].output[sibling_idx]
+	} else {
+		assert!(node.is_root());
+		root_txout
+	}
+}
+
 impl UnsignedVtxoTree {
 	pub fn new(
 		spec: VtxoTreeSpec,
@@ -559,16 +590,7 @@ impl UnsignedVtxoTree {
 
 		let root_txout = spec.funding_tx_txout();
 		let internal_sighashes = tree.iter_internal().map(|node| {
-			let prev = if let Some((parent, sibling_idx))
-				= tree.parent_idx_of_with_sibling_idx(node.idx())
-			{
-				assert!(!node.is_root());
-				&txs[parent].output[sibling_idx]
-			} else {
-				assert!(node.is_root());
-				&root_txout
-			};
-
+			let prev = internal_prevout(&tree, &txs, &root_txout, node);
 			let mut shc = SighashCache::new(&txs[node.idx()]);
 			shc.taproot_key_spend_signature_hash(
 				0, // input idx is always 0
@@ -607,6 +629,28 @@ impl UnsignedVtxoTree {
 
 	pub fn nb_internal_nodes(&self) -> usize {
 		self.tree.nb_internal_nodes()
+	}
+
+	/// What a global cosigner signs, for all internal nodes ordered from
+	/// leaves to root.
+	pub fn internal_node_cosign_data(
+		&self,
+	) -> impl Iterator<Item = InternalNodeCosignData<'_>> + '_ {
+		let root_txout = self.spec.funding_tx_txout();
+		self.tree.iter_internal().map(move |node| {
+			let mut pubkeys = node.leaves()
+				.filter_map(|i| self.spec.vtxos[i].cosign_pubkey)
+				.chain(self.spec.global_cosign_pubkeys.iter().copied())
+				.collect::<Vec<_>>();
+			pubkeys.sort_by_key(|pk| pk.serialize());
+			let agg_pk = self.cosign_agg_pks[node.idx()].x_only_public_key().0;
+			InternalNodeCosignData {
+				tx: &self.txs[node.idx()],
+				prevout: internal_prevout(&self.tree, &self.txs, &root_txout, node).clone(),
+				pubkeys,
+				merkle_root: self.spec.internal_taproot(agg_pk).merkle_root(),
+			}
+		})
 	}
 
 	/// Generate partial musig signatures for the nodes in the tree branch of the given
@@ -1945,6 +1989,53 @@ mod test {
 		// check the root
 		let root = tree.txs.last().unwrap();
 		assert_eq!(root_value, root.output_value());
+	}
+
+	/// A signer that knows only the node's transaction, prevout, key order and
+	/// merkle root gets the tree's sighash and output key.
+	#[test]
+	fn internal_node_cosign_data_matches_tree() {
+		let mut rand = rand::rngs::StdRng::seed_from_u64(7);
+		let mut new_pk = || Keypair::new(&SECP, &mut rand).public_key();
+		let server_pubkey = new_pk();
+		let global_cosign_pubkeys = vec![new_pk(), new_pk()];
+		let vtxos = (0..10).map(|i| VtxoLeafSpec {
+			vtxo: VtxoRequest {
+				amount: Amount::from_sat(10_000),
+				policy: VtxoPolicy::new_pubkey(new_pk()),
+			},
+			cosign_pubkey: (i % 2 == 0).then(|| new_pk()),
+			unlock_hash: sha256::Hash::hash(&[i]),
+		}).collect();
+		let spec = VtxoTreeSpec::new(
+			vtxos, server_pubkey, BlockHeight::new(101_000), BlockDelta::new(2016),
+			global_cosign_pubkeys,
+		).unwrap();
+		let point = "0000000000000000000000000000000000000000000000000000000000000001:1"
+			.parse().unwrap();
+		let tree = spec.into_unsigned_tree(point);
+
+		let data = tree.internal_node_cosign_data().collect::<Vec<_>>();
+		assert_eq!(data.len(), tree.nb_internal_nodes());
+		for (node, expected_sighash) in data.iter().zip(&tree.internal_sighashes) {
+			let keys = node.pubkeys.iter().map(|pk| musig::pubkey_to(*pk)).collect::<Vec<_>>();
+			let keys = keys.iter().collect::<Vec<_>>();
+			let mut key_agg = musig::secpm::musig::KeyAggCache::new(&keys);
+			let internal_key = XOnlyPublicKey::from_slice(&key_agg.agg_pk().to_byte_array())
+				.unwrap();
+			let tweak = taproot::TapTweakHash::from_key_and_tweak(internal_key, node.merkle_root);
+			let tweak = musig::secpm::Scalar::from_be_bytes(tweak.to_byte_array()).unwrap();
+			let output_key = key_agg.pubkey_xonly_tweak_add(&tweak).unwrap();
+			assert_eq!(
+				&output_key.x_only_public_key().0.to_byte_array()[..],
+				&node.prevout.script_pubkey.as_bytes()[2..],
+			);
+
+			let sighash = SighashCache::new(node.tx).taproot_key_spend_signature_hash(
+				0, &sighash::Prevouts::All(&[&node.prevout]), TapSighashType::Default,
+			).unwrap();
+			assert_eq!(sighash, *expected_sighash);
+		}
 	}
 
 	#[test]
