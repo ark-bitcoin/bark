@@ -798,8 +798,9 @@ impl<'a> CosignerdBuilder<'a> {
 		let mut cfg = CosignerdConfig {
 			data_dir: self.ctx.datadir.join(&self.name),
 			coordinators: self.coordinators.into_iter().map(musig::pubkey_to).collect(),
-			// a full round of a test server, which a server asks of its cosigners
+			// a server asks its cosigners for a full round, 4^8 outputs for a test server
 			max_nonces: 21845,
+			max_cosign_body_bytes: 128 * 1024 * 1024,
 			// set when it starts
 			listen: SocketAddr::from(([127, 0, 0, 1], 0)),
 			domain: String::new(),

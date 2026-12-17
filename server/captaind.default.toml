@@ -459,7 +459,8 @@ url = "http://127.0.0.1:18443"
 #registry_url = "https://registry.example.com"
 # The cosigners this server works with, by identity public key. A cosigner is
 # used only if its limits let one session sign a full round, see
-# nb_round_nonces: 21845 nonces for the default of 8
+# nb_round_nonces: 21845 nonces and a cosign request of over 60 MB for the
+# default of 8
 #pubkeys = [ "02..." ]
 # The longest one request to the registry or a cosigner may take
 #request_timeout = "30s"

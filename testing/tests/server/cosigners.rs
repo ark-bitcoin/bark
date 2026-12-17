@@ -135,17 +135,21 @@ async fn captaind_checks_cosigners_at_startup() {
 	registry.register(&open).await;
 	let small = ctx.cosignerd("small").cfg(|c| c.max_nonces = 21844).create().await;
 	registry.register(&small).await;
+	let narrow = ctx.cosignerd("narrow")
+		.cfg(|c| c.max_cosign_body_bytes = 16 * 1024 * 1024)
+		.create().await;
+	registry.register(&narrow).await;
 	let stranger = Keypair::new(&SECP, &mut rand::thread_rng()).public_key();
 	let closed = ctx.cosignerd("closed").coordinator(stranger).create().await;
 	registry.register(&closed).await;
 	let unregistered = ctx.cosignerd("unregistered").create().await;
 
-	let cfg = cosigners_config(&registry,
-		vec![open.pubkey(), small.pubkey(), closed.pubkey(), unregistered.pubkey()],
-	);
+	let cfg = cosigners_config(&registry, vec![
+		open.pubkey(), small.pubkey(), narrow.pubkey(), closed.pubkey(), unregistered.pubkey(),
+	]);
 	let srv = ctx.captaind("server").cfg(move |c| c.cosigners = Some(cfg)).create().await;
 
-	let checks = srv.wait_for_cosigner_checks(4).await;
+	let checks = srv.wait_for_cosigner_checks(5).await;
 
 	assert_eq!(checks.ready.len(), 1);
 	assert_eq!(checks.ready[0].pubkey, open.pubkey());
@@ -157,6 +161,10 @@ async fn captaind_checks_cosigners_at_startup() {
 	let reason_small = reason(small.pubkey());
 	assert!(reason_small.contains("allows 21844 nonces per session, a full round needs 21845"),
 		"{}", reason_small,
+	);
+	let reason_narrow = reason(narrow.pubkey());
+	assert!(reason_narrow.contains("allows cosign requests of 16777216 bytes, a full round needs"),
+		"{}", reason_narrow,
 	);
 	assert!(reason(closed.pubkey()).contains("not allowed by this cosigner"),
 		"{}", reason(closed.pubkey()),

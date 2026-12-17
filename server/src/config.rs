@@ -210,7 +210,8 @@ pub struct Cosigners {
 	///
 	/// A cosigner is used only if one session with it can sign a full
 	/// round, a tree of `4 ^ nb_round_nonces` outputs: its `max_nonces`
-	/// must allow a nonce for every transaction above the tree's leaves.
+	/// must allow a nonce for every transaction above the tree's leaves,
+	/// and its `max_cosign_body_bytes` the request to sign them.
 	#[serde(default)]
 	pub pubkeys: Vec<PublicKey>,
 	/// The longest one request to the registry or a cosigner may take.

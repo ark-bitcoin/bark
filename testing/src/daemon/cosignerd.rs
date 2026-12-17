@@ -57,6 +57,7 @@ pub struct CosignerdConfig {
 	pub listen: SocketAddr,
 	pub domain: String,
 	pub max_nonces: usize,
+	pub max_cosign_body_bytes: usize,
 	pub coordinators: Vec<secp::PublicKey>,
 }
 
