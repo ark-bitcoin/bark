@@ -44,7 +44,6 @@ pub struct Daemon {
 	rtmgr: RuntimeManager,
 	#[allow(unused)]
 	sync_manager: SyncManager,
-	#[allow(unused)]
 	watchman_wallet: InstrumentedLock<PersistedWallet>,
 	watchman_handle: WatchmanHandle,
 	bitcoin_address_blocklist: Option<BitcoinAddressBlocklist>,
@@ -250,6 +249,10 @@ impl Daemon {
 			rtmgr, sync_manager, watchman_wallet, watchman_handle,
 			bitcoin_address_blocklist,
 		})
+	}
+
+	pub fn watchman_wallet(&self) -> &InstrumentedLock<PersistedWallet> {
+		&self.watchman_wallet
 	}
 
 	pub fn watchman_handle(&self) -> &WatchmanHandle {
