@@ -266,12 +266,14 @@ impl DaemonHelper for WatchmandHelper {
 		Ok(())
 	}
 
+	fn init_log_handler(&self) -> Option<Box<dyn LogHandler>> {
+		Some(self.init_slog_handler())
+	}
+
 	async fn post_start(
 		&self,
-		log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
+		_log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
 	) -> anyhow::Result<()> {
-		log_handler_tx.send(self.init_slog_handler()).await.unwrap();
-
 		// create human-readable log file if we have our `slf` tool
 		spawn_slf_pipe(self.datadir()).await;
 
