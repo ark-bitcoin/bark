@@ -71,6 +71,8 @@ enum Fault {
 	NoCosign,
 	/// Fails cosign requests while the flag is set.
 	FailCosign(Arc<AtomicBool>),
+	/// Doesn't answer cosign requests while the flag is set.
+	SilentCosign(Arc<AtomicBool>),
 }
 
 impl Fault {
@@ -85,6 +87,9 @@ impl HttpProxyHandler for Fault {
 		let cosigns = req.method == Method::POST && req.path.ends_with("/cosign");
 		match self {
 			Fault::NoCosign if cosigns => future::pending::<()>().await,
+			Fault::SilentCosign(silent) if cosigns && silent.load(Ordering::SeqCst) => {
+				future::pending::<()>().await
+			},
 			Fault::FailCosign(failing) if cosigns && failing.load(Ordering::SeqCst) => {
 				let error = serde_json::json!({ "message": "out of order" });
 				return HttpResponse::json(StatusCode::INTERNAL_SERVER_ERROR, &error);
@@ -275,6 +280,78 @@ async fn round_drops_failing_cosigner() {
 	let signed = log_signed.recv().wait(wait_timeout()).await.unwrap();
 	assert_eq!(signed.cosigner, good.pubkey());
 	assert!(log_failed.try_recv().is_err(), "the failed cosigner is not asked again");
+}
+
+/// The cosigners of a round are fixed as it starts. A cosigner whose retry
+/// delay passes during the round doesn't join a later attempt.
+#[tokio::test]
+async fn cosigner_out_at_round_start_stays_out_of_the_round() {
+	let ctx = TestContext::new("server/cosigner_out_at_round_start_stays_out_of_the_round").await;
+	let registry = ctx.registryd("registry").await;
+	let a_failing = Arc::new(AtomicBool::new(true));
+	let a = ctx.cosignerd("a").proxy(Fault::FailCosign(a_failing.clone())).create().await;
+	registry.register(&a).await;
+	let b_silent = Arc::new(AtomicBool::new(false));
+	let b = ctx.cosignerd("b").proxy(Fault::SilentCosign(b_silent.clone())).create().await;
+	registry.register(&b).await;
+	// Round 2 must start within a's retry delay after round 1, even on a
+	// slow machine, so the delay is long and the test is slow.
+	let retry_delay = Duration::from_secs(60);
+	// longer than a's retry delay, so it passes while b keeps an attempt waiting
+	let sign_time = retry_delay + Duration::from_secs(10);
+	let mut cfg = cosigners_config(&registry, vec![a.pubkey(), b.pubkey()]);
+	cfg.min_retry_delay = retry_delay;
+	cfg.max_retry_delay = retry_delay;
+	// b's cosign request must not give up before the signing time is out
+	cfg.request_timeout = sign_time + Duration::from_secs(10);
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |c| {
+		c.cosigners = Some(cfg);
+		c.round_interval = Duration::from_secs(3600);
+		c.round_sign_time = sign_time;
+	}).create().await;
+	let wallet1 = ctx.bark_sdk("bark1", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+	let wallet2 = ctx.bark_sdk("bark2", &srv)
+		.cfg(|c| c.daemon.manual_sync = true)
+		.boarded(sat(800_000))
+		.create().await;
+
+	// a fails the first round, which leaves it out for its retry delay
+	refresh_all_delegated(&wallet1).await;
+	let mut log_failed = srv.subscribe_log::<CosignerFailed>();
+	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let failed = log_failed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(failed.cosigner, a.pubkey());
+	log_finished.recv().wait(wait_timeout()).await.unwrap();
+	a_failing.store(false, Ordering::SeqCst);
+
+	// b doesn't answer, so the second round's first attempt waits out the
+	// signing time, and a's retry delay passes
+	b_silent.store(true, Ordering::SeqCst);
+	refresh_all_delegated(&wallet2).await;
+	let mut rpc = srv.get_public_rpc().await;
+	let mut events = rpc.subscribe_rounds(protos::Empty {}).await.unwrap().into_inner();
+	let mut log_signed = srv.subscribe_log::<CosignerSigned>();
+	srv.trigger_round().await;
+
+	let (attempt_seq, spec) = next_proposal_spec(&mut events).wait(wait_timeout()).await;
+	assert_eq!(attempt_seq, 0);
+	// a's retry delay may pass before the first sessions open, but not
+	// before the round started
+	assert_eq!(spec.global_cosign_pubkeys.len(), 2, "the server's key and b's: a is left out");
+	let (attempt_seq, spec) = next_proposal_spec(&mut events)
+		.wait(sign_time + wait_timeout()).await;
+	assert_eq!(attempt_seq, 1);
+	assert_eq!(spec.global_cosign_pubkeys.len(), 1, "only the server's key: a doesn't join");
+
+	let failed = log_failed.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(failed.cosigner, b.pubkey());
+	let finished = log_finished.recv().wait(wait_timeout()).await.unwrap();
+	assert_eq!(finished.attempt_seq, 1);
+	assert!(log_signed.try_recv().is_err(), "no cosigner signed the second round");
 }
 
 /// The session of a cosigner that failed to sign is ended when the attempt

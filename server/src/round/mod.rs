@@ -347,8 +347,9 @@ pub struct CollectingPayments {
 	common_round_tx_input: Option<WalletUtxoGuard>,
 	/// This attempt's sessions, opened once the interactive participations are in.
 	cosigner_sessions: Vec<CosignerSession>,
-	/// Cosigners that failed earlier in this round.
-	failed_cosigners: Vec<PublicKey>,
+	/// The cosigners that take part in this round: those in use as it
+	/// started, less those that failed since. None joins later.
+	participating_cosigners: Vec<PublicKey>,
 
 	round_step: TimedRoundStep,
 
@@ -366,7 +367,7 @@ impl CollectingPayments {
 		allowed_interactive_inputs: Option<HashSet<VtxoId>>,
 		had_delegated_participations: bool,
 		common_round_tx_input: Option<WalletUtxoGuard>,
-		failed_cosigners: Vec<PublicKey>,
+		participating_cosigners: Vec<PublicKey>,
 	) -> CollectingPayments {
 		CollectingPayments {
 			round_data,
@@ -386,7 +387,7 @@ impl CollectingPayments {
 
 			common_round_tx_input,
 			cosigner_sessions: Vec::new(),
-			failed_cosigners,
+			participating_cosigners,
 			round_step: RoundStep::AttemptInitiation.with_instant(round_seq, attempt_seq),
 			proceed: false,
 			turned_away: false,
@@ -909,7 +910,7 @@ impl CollectingPayments {
 			.chain([self.cosign_key.public_key(), self.round_data.server_pubkey])
 			.collect::<HashSet<_>>();
 		self.cosigner_sessions = cosigners::open_sessions(
-			srv, &mut self.failed_cosigners, &pubkeys_in_use, nb_nonces, self.round_step,
+			srv, &mut self.participating_cosigners, &pubkeys_in_use, nb_nonces, self.round_step,
 		).await;
 	}
 
@@ -1172,7 +1173,7 @@ impl CollectingPayments {
 			inputs_per_cosigner: self.inputs_per_cosigner,
 			output_mailbox_ids,
 			cosigner_sessions,
-			failed_cosigners: self.failed_cosigners,
+			participating_cosigners: self.participating_cosigners,
 			round_step,
 			proceed,
 		})
@@ -1233,7 +1234,7 @@ pub struct SigningVtxoTree {
 	/// In the order of their keys in the global cosign pubkeys, after the
 	/// server's own key.
 	cosigner_sessions: Vec<CosignerSession>,
-	failed_cosigners: Vec<PublicKey>,
+	participating_cosigners: Vec<PublicKey>,
 
 	round_step: TimedRoundStep,
 
@@ -1348,7 +1349,7 @@ impl SigningVtxoTree {
 
 		// The sessions that didn't sign are ended at their cosigners as they
 		// are dropped.
-		let mut failed_cosigners = self.failed_cosigners;
+		let mut participating_cosigners = self.participating_cosigners;
 		for session in &self.cosigner_sessions {
 			let cosigner = session.cosigner.pubkey;
 			match session.part_sigs {
@@ -1360,7 +1361,7 @@ impl SigningVtxoTree {
 					);
 				},
 			}
-			failed_cosigners.push(cosigner);
+			participating_cosigners.retain(|pk| *pk != cosigner);
 		}
 
 		let next = CollectingPayments::new(
@@ -1371,7 +1372,7 @@ impl SigningVtxoTree {
 			Some(allowed_interactive_inputs),
 			!self.delegated_participants.is_empty(),
 			Some(self.funding_tx.into_pinned_input()),
-			failed_cosigners,
+			participating_cosigners,
 		);
 		(next, withheld)
 	}
@@ -1827,9 +1828,13 @@ async fn perform_round(
 		server_pubkey: srv.server_pubkey,
 	};
 
+	// Fixed as the round starts, so that no cosigner joins it later.
+	let participating_cosigners = srv.cosigners.as_ref()
+		.map(|c| c.usable())
+		.unwrap_or_default();
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
 		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, false, None,
-		Vec::new(),
+		participating_cosigners,
 	));
 	telemetry::set_round_state(round_state.kind());
 

@@ -62,14 +62,14 @@ pub enum CosignerPartSigs {
 	Failed,
 }
 
-/// Opens a session at every cosigner in use that isn't banned yet. A
-/// cosigner that fails is banned for the rest of the round.
+/// Opens a session at every cosigner that takes part in the round. A
+/// cosigner that fails leaves `participating` for the rest of the round.
 ///
 /// `pubkeys_in_use` are the tree's cosign pubkeys so far; a session key may
 /// not repeat one of them.
 pub async fn open_sessions(
 	srv: &Server,
-	banned: &mut Vec<PublicKey>,
+	participating: &mut Vec<PublicKey>,
 	pubkeys_in_use: &HashSet<PublicKey>,
 	nb_nonces: usize,
 	round_step: TimedRoundStep,
@@ -78,9 +78,10 @@ pub async fn open_sessions(
 		return Vec::new();
 	};
 
-	let pubkeys = cosigners.usable().into_iter()
-		.filter(|pk| !banned.contains(pk))
-		.collect::<Vec<_>>();
+	// A cosigner whose retry delay passed since the round started doesn't
+	// join it: the cosigners a participation finds in one attempt are
+	// all it may find in the next.
+	let pubkeys = participating.clone();
 	let opened = join_all(pubkeys.iter().map(async |pubkey| {
 		let (cosigner, session) = cosigners.open_session(*pubkey, nb_nonces).await?;
 		Ok::<_, anyhow::Error>(CosignerSession {
@@ -115,7 +116,7 @@ pub async fn open_sessions(
 					cosigner, error: format!("failed to open a session: {:#}", e),
 				);
 				cosigners.failed(cosigner);
-				banned.push(cosigner);
+				participating.retain(|pk| *pk != cosigner);
 			},
 		}
 	}
