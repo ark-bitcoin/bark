@@ -32,7 +32,7 @@ use bitcoind_async_client::traits::Reader;
 use crate::daemon::bitcoind::BitcoindRpcHandle;
 use crate::daemon::bitcoind::snapshot;
 use crate::daemon::captaind::proxy::ArkRpcProxyServer;
-use crate::daemon::cosignerd::{self, Registryd};
+use crate::daemon::cosignerd::{self, Registryd, RegistrydConfig};
 use crate::ports::pick_port;
 use crate::postgres::{self, PostgresDatabaseManager};
 use crate::util::{
@@ -385,11 +385,12 @@ impl TestContext {
 	pub async fn registryd(&self, name: impl AsRef<str>) -> Registryd {
 		let name = name.as_ref();
 		let db = self.new_postgres(&format!("{}/{}", self.test_name, name)).await;
-		let cfg = snot_registry::config::Config {
+		let cfg = RegistrydConfig {
 			database_url: cosignerd::database_url(&db),
 			// cosigners listen on plain http at 127.0.0.1
 			allow_insecure: true,
-			..Default::default()
+			// set when it starts
+			listen: SocketAddr::from(([127, 0, 0, 1], 0)),
 		};
 		let ret = Registryd::new(name, self.datadir.join(name), cfg);
 		ret.start().await.expect("registryd failed to start");

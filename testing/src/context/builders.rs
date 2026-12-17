@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use tokio::fs;
 
 use crate::constants::BOARD_CONFIRMATIONS;
 use crate::daemon::barkd::{Barkd, BarkdChainSource};
-use crate::daemon::cosignerd::Cosignerd;
+use crate::daemon::cosignerd::{Cosignerd, CosignerdConfig};
 use crate::http_proxy::{HttpProxy, HttpProxyHandler};
 use crate::daemon::watchmand::Watchmand;
 use crate::{Bark, Bitcoind, Captaind, Lightningd, LightningdConfig};
@@ -751,7 +752,7 @@ pub struct CosignerdBuilder<'a> {
 	ctx: &'a TestContext,
 	name: String,
 	coordinators: Vec<bitcoin::secp256k1::PublicKey>,
-	mod_cfg: Option<Box<dyn FnOnce(&mut snot_cosignerd::config::Config)>>,
+	mod_cfg: Option<Box<dyn FnOnce(&mut CosignerdConfig)>>,
 	proxy: Option<Arc<dyn HttpProxyHandler>>,
 }
 
@@ -774,7 +775,7 @@ impl<'a> CosignerdBuilder<'a> {
 
 	/// Changes the cosigner's config. Its `listen` and `domain` are set when
 	/// it starts.
-	pub fn cfg(mut self, f: impl FnOnce(&mut snot_cosignerd::config::Config) + 'static) -> Self {
+	pub fn cfg(mut self, f: impl FnOnce(&mut CosignerdConfig) + 'static) -> Self {
 		self.mod_cfg = Some(Box::new(f));
 		self
 	}
@@ -794,12 +795,14 @@ impl<'a> CosignerdBuilder<'a> {
 		};
 		let mut rng = bitcoin::secp256k1::rand::thread_rng();
 		let identity_key = bitcoin::secp256k1::SecretKey::new(&mut rng).secret_bytes();
-		let mut cfg = snot_cosignerd::config::Config {
+		let mut cfg = CosignerdConfig {
 			data_dir: self.ctx.datadir.join(&self.name),
 			coordinators: self.coordinators.into_iter().map(musig::pubkey_to).collect(),
 			// a full round of a test server, which a server asks of its cosigners
 			max_nonces: 21845,
-			..Default::default()
+			// set when it starts
+			listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+			domain: String::new(),
 		};
 		if let Some(mod_cfg) = self.mod_cfg {
 			mod_cfg(&mut cfg);
