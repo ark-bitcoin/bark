@@ -505,10 +505,7 @@ impl Barkd {
 
 	/// Board the specified amount into Ark.
 	pub async fn board_amount(&self, amount: Amount) -> PendingBoardInfo {
-		tokio::time::sleep(Duration::from_millis(500)).await;
-		let ret = self.try_board_amount(amount).await.expect("barkd board_amount failed");
-		tokio::time::sleep(Duration::from_millis(500)).await;
-		ret
+		self.try_board_amount(amount).await.expect("barkd board_amount failed")
 	}
 
 	/// Board the specified amount, surfacing the REST error if it fails.
