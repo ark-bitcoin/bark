@@ -449,6 +449,13 @@ async fn exit_tx_confirms_before_its_child_barkd() {
 		"the exit tx should have a CPFP child, got {:?}", processing.transactions[0].status,
 	);
 
+	// The package the wallet just broadcast costs nothing more.
+	let estimate = exits_api::emergency_exit_fee(
+		&bark.client_config(), Some(&vtxos[0].id.to_string()), None, None, None,
+	).await.expect("exit fee estimate failed");
+	assert_eq!(estimate.txs_to_broadcast, 0, "{:?}", estimate);
+	assert_eq!(estimate.exit_broadcast_fee, Amount::ZERO, "{:?}", estimate);
+
 	// A block that holds only the exit transaction leaves the child in the mempool.
 	ctx.mine(&exit_chain).await;
 	ctx.await_block_count_sync().await;
