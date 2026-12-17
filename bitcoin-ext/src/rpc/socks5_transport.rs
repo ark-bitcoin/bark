@@ -12,11 +12,13 @@
 //! transport is used from within an async context (as bark does).
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ureq::{Agent, Proxy};
+use ureq::tls::{TlsConfig, TlsProvider};
 
 use crate::rpc::jsonrpc::{self, Request, Response};
 
@@ -50,8 +52,19 @@ impl Socks5Transport {
 		let proxy = Proxy::new(proxy_url)
 			.map_err(|e| Error::Proxy(e.to_string()))?;
 
+		// ureq is built without a crypto provider of its own, so an `https`
+		// URL needs one passed in. Passing ring here keeps the transport
+		// independent of the process-level rustls default.
+		let tls_config = TlsConfig::builder()
+			.provider(TlsProvider::Rustls)
+			.unversioned_rustls_crypto_provider(
+				Arc::new(rustls::crypto::ring::default_provider()),
+			)
+			.build();
+
 		let agent = Agent::config_builder()
 			.proxy(Some(proxy))
+			.tls_config(tls_config)
 			.timeout_global(Some(Duration::from_secs(60)))
 			.build()
 			.new_agent();
