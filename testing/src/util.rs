@@ -11,6 +11,7 @@ use log::error;
 use semver::Version;
 use tokio::fs;
 use tokio::process::Child;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::constants::{DEFAULT_POLL_INTERVAL, DEFAULT_WAIT_TIMEOUT};
@@ -158,6 +159,21 @@ pub fn is_running(child: &mut Child) -> bool {
 			error!("Failed to get status of Child={:?}: {:?}", child, err);
 			false
 		},
+	}
+}
+
+/// Runs `check` each time `changed` is notified, and at least once every
+/// [poll_interval], until it returns a value.
+pub async fn wait_for_change<T>(changed: &Notify, mut check: impl FnMut() -> Option<T>) -> T {
+	loop {
+		// Register before the check, so a change in between still wakes us.
+		let notified = changed.notified();
+		tokio::pin!(notified);
+		notified.as_mut().enable();
+		if let Some(ret) = check() {
+			return ret;
+		}
+		let _ = tokio::time::timeout(poll_interval(), notified).await;
 	}
 }
 
