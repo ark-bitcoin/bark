@@ -19,6 +19,8 @@ use server::{bitcoind as bcd, filters, Config, Server, CAPTAIND_CLI_API_KEY};
 use server::utils::block_duration;
 use server_rpc::{self as rpc, protos};
 
+use crate::common::WalletStatus;
+
 /// Defaults to our default port on localhost.
 const DEFAULT_ADMIN_RPC_ADDR: &str = "127.0.0.1:3536";
 
@@ -713,20 +715,4 @@ async fn run_rpc(addr: &str, cmd: RpcCommand) -> anyhow::Result<()> {
 		}
 	}
 	Ok(())
-}
-
-struct WalletStatus(rpc::WalletStatus);
-
-impl serde::Serialize for WalletStatus {
-	fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-		use serde::ser::SerializeStruct;
-		let mut s = ser.serialize_struct("", 6)?;
-		s.serialize_field("address", &self.0.address)?;
-		s.serialize_field("total_balance", &self.0.total_balance.to_sat())?;
-		s.serialize_field("trusted_balance", &self.0.trusted_balance.to_sat())?;
-		s.serialize_field("untrusted_balance", &self.0.untrusted_balance.to_sat())?;
-		s.serialize_field("confirmed_utxos", &self.0.confirmed_utxos)?;
-		s.serialize_field("unconfirmed_utxos", &self.0.unconfirmed_utxos)?;
-		s.end()
-	}
 }

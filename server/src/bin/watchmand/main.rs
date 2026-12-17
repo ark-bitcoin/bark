@@ -14,6 +14,8 @@ use server::config::watchmand::Config;
 use server::watchman::Daemon;
 use server_rpc::{self as rpc, protos};
 
+use crate::common::WalletStatus;
+
 /// Defaults to our default port on localhost.
 const DEFAULT_ADMIN_RPC_ADDR: &str = "127.0.0.1:3538";
 
@@ -56,6 +58,10 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum RpcCommand {
+	/// Report the status of the watchman wallet, which pays for fee bumps
+	#[command()]
+	Wallet,
+
 	/// Run the reaction and sweep loops right now
 	#[command()]
 	TriggerSweep,
@@ -133,15 +139,30 @@ async fn run_rpc(addr: &str, cmd: RpcCommand) -> anyhow::Result<()> {
 
 	debug!("Query admin rpc-endpoint at {}", endpoint);
 
-	let mut rpc = rpc::admin::WatchmanAdminServiceClient::connect(endpoint)
-		.await.context("failed to connect to rpc")?;
-
 	match cmd {
+		RpcCommand::Wallet => {
+			let mut rpc = rpc::admin::WalletAdminServiceClient::connect(endpoint)
+				.await.context("failed to connect to rpc")?;
+
+			let res = rpc.wallet_status(protos::Empty {}).await?.into_inner();
+			let watchman = res.watchman.context("no watchman wallet in the response")?;
+			let ret = serde_json::json!({
+				"watchman": WalletStatus(watchman.try_into().expect("invalid response")),
+			});
+			serde_json::to_writer_pretty(std::io::stdout(), &ret).unwrap();
+			println!("");
+		},
 		RpcCommand::TriggerSweep => {
+			let mut rpc = rpc::admin::WatchmanAdminServiceClient::connect(endpoint)
+				.await.context("failed to connect to rpc")?;
+
 			rpc.trigger_sweep(protos::Empty {}).await?.into_inner();
 			println!("Sweep triggered");
 		},
 		RpcCommand::ReindexFrontier => {
+			let mut rpc = rpc::admin::WatchmanAdminServiceClient::connect(endpoint)
+				.await.context("failed to connect to rpc")?;
+
 			let res = rpc.reindex_frontier(protos::Empty {}).await?.into_inner();
 			let ret = serde_json::json!({
 				"entries_checked": res.entries_checked,
