@@ -223,8 +223,9 @@ impl PersistedWallet {
 
 	pub fn status(&mut self) -> server_rpc::WalletStatus {
 		// NB we decide not to persist the address reveal to make this call
-		// infallible even without database.
-		let address = self.reveal_next_address(KEYCHAIN).address;
+		// infallible even without database. Returning the same address until
+		// it is used keeps it in the range we scan after a restart.
+		let address = self.next_unused_address(KEYCHAIN).address;
 		let (confirmed, unconfirmed) = self.list_unspent()
 			.partition::<Vec<_>, _>(|u| u.chain_position.is_confirmed());
 		let balance = self.balance();

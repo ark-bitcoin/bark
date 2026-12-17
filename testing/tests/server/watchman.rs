@@ -686,6 +686,37 @@ async fn watchmand_rpc_wallet_shows_watchman_wallet() {
 	);
 }
 
+/// Nothing is persisted between these calls, and after a restart the wallet only
+/// scans 25 addresses past the last persisted one.
+#[tokio::test]
+async fn watchmand_wallet_status_address_survives_restart() {
+	let ctx = TestContext::new("server/watchmand_wallet_status_address_survives_restart").await;
+	let srv = ctx.captaind("server").watchmand().create().await;
+	let wm = srv.watchmand();
+
+	// Every block persists the wallet, so start from a synced one.
+	let height = ctx.generate_blocks(1).await;
+	wm.wait_for_sync_height(height).await;
+
+	let mut wallet = watchmand_rpc_wallet(wm).await;
+	for _ in 0..30 {
+		wallet = watchmand_rpc_wallet(wm).await;
+	}
+	let before = wallet["watchman"]["total_balance"].as_u64().unwrap();
+	let address = wallet["watchman"]["address"].as_str().unwrap()
+		.parse::<Address<_>>().unwrap().assume_checked();
+
+	wm.stop().await.unwrap();
+	wm.start().await.unwrap();
+
+	ctx.bitcoind().fund_addr(&address, sat(123_456)).await;
+	let height = ctx.generate_blocks(1).await;
+	wm.wait_for_sync_height(height).await;
+
+	let wallet = watchmand_rpc_wallet(wm).await;
+	assert_eq!(Some(before + 123_456), wallet["watchman"]["total_balance"].as_u64());
+}
+
 /// The output of `watchmand rpc wallet`.
 async fn watchmand_rpc_wallet(wm: &Watchmand) -> serde_json::Value {
 	let output = wm.get_custom_command(&["rpc", "wallet"]).await.unwrap()
