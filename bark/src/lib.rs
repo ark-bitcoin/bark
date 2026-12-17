@@ -18,7 +18,7 @@
 //!
 //! [![Release](https://img.shields.io/gitlab/v/release/ark-bitcoin/bark?gitlab_url=https://gitlab.com&sort=semver&label=release)
 //! [![Project Status](https://img.shields.io/badge/status-active-brightgreen.svg)](https://gitlab.com/ark-bitcoin/bark)
-//! [![License](https://img.shields.io/badge/license-CC0--1.0-blue.svg)](https://gitlab.com/ark-bitcoin/bark/-/blob/master/LICENSE)
+//! [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://gitlab.com/ark-bitcoin/bark/-/blob/master/LICENSE)
 //! [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?logo=git)](https://gitlab.com/ark-bitcoin/bark/-/blob/master/CONTRIBUTING.md)
 //! [![Community](https://img.shields.io/badge/community-forum-blue?logo=discourse)](https://community.second.tech)
 //!
@@ -191,8 +191,8 @@
 //!
 //! ## Receiving coins
 //!
-//! For the time being we haven't implemented an Ark address type (yet). You
-//! can send funds directly to a public key.
+//! Bark receives Ark payments on an [ark::Address]. Call
+//! [Wallet::new_address] to generate one.
 //!
 //! If you are on signet and your Ark server is [https://ark.signet.2nd.dev](https://ark.signet.2nd.dev),
 //! you can request some sats from our [faucet](https://signet.2nd.dev).
