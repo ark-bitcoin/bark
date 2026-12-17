@@ -824,8 +824,9 @@ async fn delegated_refresh_keeps_forfeited_round_when_server_withholds_preimage(
 
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
 	srv.trigger_round().await;
-	log_round_finished.recv().wait(Duration::from_secs(60)).await
+	let finished = log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
+	ctx.await_transaction(finished.txid).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	wallet.chain().invalidate_caches().await;
 

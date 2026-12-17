@@ -246,6 +246,7 @@ async fn arkoor_receive_whose_input_exit_is_claimed_fails() {
 			break;
 		}
 		ctx.generate_blocks(1).await;
+		sender.chain().invalidate_caches().await;
 	}
 	let claim = sender.exit_mgr()
 		.drain_exits(&claimable, &sender, ctx.bitcoind().get_new_address(), None).await
