@@ -239,6 +239,16 @@ bark-wasm-indexed-db-tests:
   script:
     - bash contrib/ci-env/ci.sh bash -c "just test-bark-wasm-indexed-db"
 
+signet:
+  interruptible: true
+  allow_failure: true
+  stage: test
+  extends: .test-rules-no-tags
+  needs:
+    - prechecks
+  script:
+    - bash contrib/ci-env/ci.sh bash -c "just int-signet && just test-wasm-signet"
+
 lib-msrv:
   interruptible: true
   stage: test

@@ -204,7 +204,7 @@ test-unit-codecov TEST="":
 test-integration TEST="": ensure-build-bins docker-pull
 	# `upgrade` is excluded like `tor`: it needs a release fetched up front.
 	cargo nextest run --no-fail-fast --profile {{NEXTEST_PROFILE}} --package ark-testing \
-		-E 'not binary(tor) and not binary(server-migrations) and not binary(upgrade)' {{TEST}}
+		-E 'not binary(tor) and not binary(server-migrations) and not binary(upgrade) and not binary(signet)' {{TEST}}
 alias int := test-integration
 
 # Run the server upgrade/migration tests. Requires OLD_CAPTAIND_EXEC to
@@ -267,6 +267,11 @@ test-integration-tor: ensure-build-bins docker-pull
 		--test tor
 alias int-tor := test-integration-tor
 
+test-integration-signet TEST="": ensure-build-bins
+	cargo nextest run --no-fail-fast --profile {{NEXTEST_PROFILE}} --package ark-testing \
+		--test signet {{TEST}}
+alias int-signet := test-integration-signet
+
 # run integration tests for core and server test files only
 test-integration-core: ensure-build-bins docker-pull
 	cargo nextest run --no-fail-fast --profile {{NEXTEST_PROFILE}} --package ark-testing \
@@ -310,7 +315,7 @@ test-integration-codecov TEST="": docker-pull
 	#!/usr/bin/env bash
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
-	cargo nextest run --profile {{NEXTEST_PROFILE}} --package ark-testing {{TEST}}
+	cargo nextest run --profile {{NEXTEST_PROFILE}} --package ark-testing -E 'not binary(signet)' {{TEST}}
 alias int-cov := test-integration-codecov
 
 test-integration-esplora TEST="": ensure-build-bins docker-pull
@@ -322,7 +327,7 @@ test-integration-esplora-codecov TEST="": docker-pull
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
 	CHAIN_SOURCE=esplora cargo nextest run --profile {{NEXTEST_PROFILE}} \
-		--package ark-testing {{TEST}}
+		--package ark-testing -E 'not binary(signet)' {{TEST}}
 
 test-integration-mempool TEST="": ensure-build-bins docker-pull
 	CHAIN_SOURCE=mempool just int "{{TEST}}"
@@ -333,7 +338,7 @@ test-integration-mempool-codecov TEST="": docker-pull
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
 	CHAIN_SOURCE=mempool cargo nextest run --profile {{NEXTEST_PROFILE}} \
-		--package ark-testing {{TEST}}
+		--package ark-testing -E 'not binary(signet)' {{TEST}}
 
 test-integration-all-codecov: docker-pull
 	just test-integration-codecov
@@ -348,6 +353,12 @@ test: test-unit test-integration test-integration-esplora test-integration-mempo
 test-wasm TEST="": ensure-build-bins docker-pull
 	CHAIN_SOURCE=esplora cargo run -p wasm-testing --bin wasm-test-suite --features=bin -- "{{TEST}}"
 alias wasm := test-wasm
+
+test-wasm-signet:
+	ARK_CONTROL_URL="" ARK_ESPLORA_URL="" ARK_SERVER_URL="" \
+		wasm-pack test --headless --firefox bark --package wasm-testing \
+		--no-default-features --features=wasm --test signet
+alias wasm-signet := test-wasm-signet
 
 # Compiles what test-wasm runs, without running it. wasm-testing reads the
 # URLs at compile time, so they have to be set.
