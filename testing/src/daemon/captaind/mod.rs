@@ -19,7 +19,7 @@ use tokio::process::Command;
 
 use server_log::{
 	parse_record, FinishedPoolIssuance, ParsedRecord, LogMsg, CosignerReady,
-	CosignerUnavailable, SyncedToHeight,
+	CosignerUnavailable, SyncedToHeight, RoundFinished,
 };
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
@@ -444,6 +444,22 @@ impl Captaind {
 				return tx.send(m).is_err();
 			}
 			false
+		});
+		rx
+	}
+
+	/// Like `subscribe_log::<RoundFinished>`, but yields only once the round funding tx is in the mempool.
+	pub fn subscribe_round_broadcast(&self) -> mpsc::UnboundedReceiver<RoundFinished> {
+		let mut finished = self.subscribe_log::<RoundFinished>();
+		let bitcoind = self.inner.bitcoind.clone();
+		let (tx, rx) = sync::mpsc::unbounded_channel();
+		tokio::spawn(async move {
+			while let Some(m) = finished.recv().await {
+				bitcoind.await_transaction(m.txid).await;
+				if tx.send(m).is_err() {
+					break;
+				}
+			}
 		});
 		rx
 	}
