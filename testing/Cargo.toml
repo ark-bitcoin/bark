@@ -44,6 +44,10 @@ path = "tests/server-migrations/mod.rs"
 name = "upgrade"
 path = "tests/upgrade/mod.rs"
 
+[[test]]
+name = "signet"
+path = "tests/signet/mod.rs"
+
 [features]
 slow_test = []
 

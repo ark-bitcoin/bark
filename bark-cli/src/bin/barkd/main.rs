@@ -431,8 +431,29 @@ fn wallet_create_request_to_create_opts(req: CreateWalletRequest) -> anyhow::Res
 	})
 }
 
+/// Pick the rustls crypto provider for this process.
+///
+/// Every TLS connection barkd makes, to the Ark server, to esplora and to NWC
+/// relays, goes through rustls' process-level default provider. rustls only
+/// infers one when exactly one provider feature is enabled, and feature
+/// unification can enable both: bark's own graph uses ring, while a dependency
+/// can pull in aws-lc-rs. rustls then panics on the first handshake rather
+/// than at startup.
+///
+/// Installing ring before anything connects makes the choice the same however
+/// barkd was built.
+#[cfg(any(feature = "tls-native-roots", feature = "tls-webpki-roots", feature = "barkd-nwc"))]
+fn install_crypto_provider() {
+	// An error means something already installed a provider, which is just as
+	// good as installing one here.
+	let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()>{
+	#[cfg(any(feature = "tls-native-roots", feature = "tls-webpki-roots", feature = "barkd-nwc"))]
+	install_crypto_provider();
+
 	let cli = Cli::parse();
 
 	let (datadir_str, datadir_source) = resolve_datadir(

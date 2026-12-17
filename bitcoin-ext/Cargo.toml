@@ -16,7 +16,7 @@ default = ["bdk", "rpc", "all-related-utxos"]
 bdk = ["bdk_wallet", "log", "rand_core"]
 rpc = ["bdk_bitcoind_rpc"]
 rpc-async = ["rpc", "bitcoind-async-client", "async-trait"]
-rpc-socks5-proxy = ["rpc", "jsonrpc", "ureq", "base64"]
+rpc-socks5-proxy = ["rpc", "jsonrpc", "ureq", "rustls", "base64"]
 # temporary feature to gate the TransactionExt::all_related_utxos function that
 # requires a Rust version newer than the rust-bitcoin MSRV.
 all-related-utxos = []
@@ -37,7 +37,11 @@ thiserror = { workspace = true }
 bdk_bitcoind_rpc = { workspace = true, optional = true }
 bitcoind-async-client = { workspace = true, optional = true }
 jsonrpc = { version = "0.20.1", features = ["simple_http"], optional = true }
-ureq = { version = "3", features = ["socks-proxy"], optional = true }
+# Without default features: ureq's defaults bring aws-lc-rs next to bark's
+# ring, and rustls cannot choose a provider when both are enabled. The SOCKS5
+# transport hands ureq the ring provider itself.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 base64 = { version = "0.22", optional = true }
 async-trait = { version = "0.1.88", optional = true }
 

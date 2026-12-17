@@ -17,8 +17,12 @@ server = []
 intman = []
 
 # TLS implementations
-tls-native-roots = ["tonic/tls-native-roots"]
-tls-webpki-roots = ["tonic/tls-webpki-roots"]
+#
+# Both come with `tonic/tls-ring`, which makes tonic use ring when the process
+# has no rustls crypto provider installed. Without it tonic leaves the choice
+# to rustls, which panics when a build enables more than one provider.
+tls-native-roots = ["tonic/tls-native-roots", "tonic/tls-ring"]
+tls-webpki-roots = ["tonic/tls-webpki-roots", "tonic/tls-ring"]
 
 # Native target features
 tonic-native = ["tonic/transport"]
