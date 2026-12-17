@@ -500,6 +500,7 @@ async fn restart_exit_after_cancel_barkd() {
 			break;
 		}
 		ctx.generate_blocks(1).await;
+		bark.sync().await;
 	}
 	assert!(claimable, "restarted exit should reach a claimable state");
 
@@ -507,6 +508,7 @@ async fn restart_exit_after_cancel_barkd() {
 	let addr = bark.onchain_address().await;
 	bark.exit_claim_all(&addr.to_string()).await;
 	ctx.generate_blocks(1).await;
+	bark.sync().await;
 	bark.exit_progress().await;
 
 	// Claimed exits are finished, so they leave the live list.

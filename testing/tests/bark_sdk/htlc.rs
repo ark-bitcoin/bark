@@ -624,6 +624,7 @@ async fn watchman_progresses_cosigned_htlc_claim() {
 				break;
 			}
 			ctx.generate_blocks(1).await;
+			alice.chain().invalidate_caches().await;
 		}
 		assert!(on_chain, "the exit of the HTLC VTXO never confirmed");
 
@@ -1042,6 +1043,7 @@ async fn htlc_claim_exits_when_server_does_not_cosign_in_time() {
 				break;
 			}
 			ctx.generate_blocks(1).await;
+			bob.chain().invalidate_caches().await;
 		}
 		assert!(!claimable.is_empty(), "the exit of the HTLC VTXO never became claimable");
 		let claim = bob.exit_mgr()

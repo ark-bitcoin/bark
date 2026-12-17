@@ -149,6 +149,7 @@ async fn watchman_sweeps_funding_tx_during_exit() {
 		state = wallet.exit_mgr().get_exit_vtxo(vtxo).await.map(|e| e.state().clone());
 		claimable |= matches!(state, Some(ExitState::Claimable(_)));
 		ctx.generate_blocks(1).await;
+		wallet.chain().invalidate_caches().await;
 	}
 
 	assert!(matches!(state, Some(ExitState::VtxoSwept(_))),
