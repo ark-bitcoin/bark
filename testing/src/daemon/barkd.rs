@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bitcoin::{Amount, Network};
@@ -74,7 +75,7 @@ pub struct BarkdHelper {
 	ark_server_url: String,
 	chain_source: BarkdChainSource,
 	/// Optional dedicated bitcoind kept alive for the duration of the test.
-	_bitcoind: Option<Bitcoind>,
+	_bitcoind: Option<Arc<Bitcoind>>,
 	/// Where a board's funding tx must show up before the board call returns.
 	board_wait: parking_lot::Mutex<BoardWait>,
 	port: parking_lot::Mutex<u16>,
@@ -103,7 +104,7 @@ impl Barkd {
 		datadir: PathBuf,
 		ark_server_url: String,
 		chain_source: BarkdChainSource,
-		bitcoind: Option<Bitcoind>,
+		bitcoind: Option<Arc<Bitcoind>>,
 	) -> Self {
 		let mut secret = [0u8; 32];
 		rand::thread_rng().fill_bytes(&mut secret);

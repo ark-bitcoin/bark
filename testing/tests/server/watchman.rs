@@ -342,7 +342,7 @@ async fn watchman_reindexes_frontier() {
 	}).no_watchmand().create().await;
 	let failures = WatchmanFailureCollector::default();
 	// A watchmand on its own bitcoind, so the test can reorg it alone.
-	srv.attach_watchmand(ctx.watchmand("watchman").cfg(|cfg| {
+	srv.attach_watchmand(ctx.watchmand("watchman").own_bitcoind().cfg(|cfg| {
 		cfg.watchman.reaction_interval = Duration::from_secs(15 * 60);
 		cfg.watchman.sweep_interval = Duration::from_secs(15 * 60);
 	}).create(&srv).await);

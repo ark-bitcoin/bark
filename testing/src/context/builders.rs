@@ -32,6 +32,7 @@ pub struct CaptaindBuilder<'a> {
 	ctx: &'a TestContext,
 	name: String,
 	bitcoind: Option<Arc<Bitcoind>>,
+	own_bitcoind: bool,
 	fund_amount: Option<Amount>,
 	lightningd: Option<&'a Lightningd>,
 	mod_cfg: Option<Box<dyn FnOnce(&mut server::Config)>>,
@@ -47,6 +48,7 @@ impl<'a> CaptaindBuilder<'a> {
 			ctx,
 			name: name.as_ref().to_string(),
 			bitcoind: None,
+			own_bitcoind: false,
 			fund_amount: None,
 			lightningd: None,
 			mod_cfg: None,
@@ -75,6 +77,18 @@ impl<'a> CaptaindBuilder<'a> {
 
 	pub fn bitcoind(mut self, bitcoind: Arc<Bitcoind>) -> Self {
 		self.bitcoind = Some(bitcoind);
+		self
+	}
+
+	/// Run this server and its watchmand on their own bitcoind instead of the
+	/// test's bitcoind.
+	///
+	/// By default the server shares the test's bitcoind, so a reorg or a
+	/// `prioritisetransaction` on `ctx.bitcoind()` also hits the server. Use this
+	/// when a test needs the server's chain to differ from the test's, like the
+	/// nursery tests.
+	pub fn own_bitcoind(mut self) -> Self {
+		self.own_bitcoind = true;
 		self
 	}
 
@@ -121,7 +135,10 @@ impl<'a> CaptaindBuilder<'a> {
 	pub async fn create_unregistered(self) -> Captaind {
 		let bitcoind = match self.bitcoind {
 			Some(bitcoind) => bitcoind,
-			None => Arc::new(self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await),
+			None if self.own_bitcoind => {
+				Arc::new(self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await)
+			},
+			None => self.ctx.bitcoind_arc(),
 		};
 
 		let mut cfg = self.ctx.captaind_default_cfg(
@@ -169,6 +186,7 @@ pub struct WatchmandBuilder<'a> {
 	ctx: &'a TestContext,
 	name: String,
 	bitcoind: Option<Arc<Bitcoind>>,
+	own_bitcoind: bool,
 	mod_cfg: Option<Box<dyn FnOnce(&mut server::config::watchmand::Config)>>,
 }
 
@@ -178,12 +196,22 @@ impl<'a> WatchmandBuilder<'a> {
 			ctx,
 			name: name.as_ref().to_string(),
 			bitcoind: None,
+			own_bitcoind: false,
 			mod_cfg: None,
 		}
 	}
 
 	pub fn bitcoind(mut self, bitcoind: Arc<Bitcoind>) -> Self {
 		self.bitcoind = Some(bitcoind);
+		self
+	}
+
+	/// Run this watchmand on its own bitcoind instead of the test's bitcoind.
+	///
+	/// By default it shares the test's bitcoind. Use this when a test reorgs or
+	/// partitions the watchmand's node alone, like `watchman_reindexes_frontier`.
+	pub fn own_bitcoind(mut self) -> Self {
+		self.own_bitcoind = true;
 		self
 	}
 
@@ -195,7 +223,10 @@ impl<'a> WatchmandBuilder<'a> {
 	pub async fn create(self, srv: &Captaind) -> Watchmand {
 		let bitcoind = match self.bitcoind {
 			Some(bitcoind) => bitcoind,
-			None => Arc::new(self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await),
+			None if self.own_bitcoind => {
+				Arc::new(self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await)
+			},
+			None => self.ctx.bitcoind_arc(),
 		};
 
 		let mut cfg = self.ctx.watchmand_default_cfg(
@@ -225,6 +256,7 @@ pub struct BarkdBuilder<'a> {
 	ctx: &'a TestContext,
 	name: String,
 	srv: &'a Captaind,
+	own_bitcoind: bool,
 	mnemonic: Option<String>,
 	birthday_height: Option<u32>,
 	mod_cfg: Option<Box<dyn FnOnce(&mut bark::Config)>>,
@@ -244,6 +276,7 @@ impl<'a> BarkdBuilder<'a> {
 			ctx,
 			name: name.as_ref().to_string(),
 			srv,
+			own_bitcoind: false,
 			mnemonic: None,
 			birthday_height: None,
 			mod_cfg: None,
@@ -263,6 +296,15 @@ impl<'a> BarkdBuilder<'a> {
 	/// Add an extra command-line argument to the spawned barkd process.
 	pub fn arg(mut self, arg: impl Into<String>) -> Self {
 		self.args.push(arg.into());
+		self
+	}
+
+	/// Use a bitcoind of its own as chain source instead of the test's bitcoind.
+	///
+	/// By default barkd shares the test's bitcoind. Use this when a test needs
+	/// barkd to see a different chain than the server.
+	pub fn own_bitcoind(mut self) -> Self {
+		self.own_bitcoind = true;
 		self
 	}
 
@@ -306,7 +348,11 @@ impl<'a> BarkdBuilder<'a> {
 		let (chain_source, bitcoind) = if let Some(electrs) = &self.ctx.electrs {
 			(BarkdChainSource::Esplora(electrs.rest_url()), None)
 		} else {
-			let bd = self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await;
+			let bd = if self.own_bitcoind {
+				Arc::new(self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await)
+			} else {
+				self.ctx.bitcoind_arc()
+			};
 			let chain_source = BarkdChainSource::Bitcoind {
 				url: bd.rpc_url(),
 				cookie: bd.rpc_cookie(),
@@ -316,7 +362,7 @@ impl<'a> BarkdBuilder<'a> {
 
 		let datadir = self.ctx.datadir.join(&self.name);
 
-		let mut cfg = self.ctx.bark_default_cfg(self.srv, bitcoind.as_ref().map(|b| b as &Bitcoind));
+		let mut cfg = self.ctx.bark_default_cfg(self.srv, bitcoind.as_deref());
 		if let Some(mod_cfg) = self.mod_cfg {
 			mod_cfg(&mut cfg);
 		}

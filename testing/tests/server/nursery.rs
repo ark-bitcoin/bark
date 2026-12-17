@@ -61,7 +61,7 @@ async fn nursery_confirms_round_funding_tx() {
 #[tokio::test]
 async fn nursery_warns_until_tx_is_abandoned() {
 	let ctx = TestContext::new("server/nursery_warns_until_tx_is_abandoned").await;
-	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+	let srv = ctx.captaind("server").funded(btc(10)).own_bitcoind().cfg(|cfg| {
 		cfg.round_interval = Duration::from_secs(3600);
 		// warn quickly after the round tx fails to confirm
 		cfg.nursery_confirm_target_blocks = BlockDelta::new(2);
@@ -315,7 +315,7 @@ async fn assert_has_wallet_change(srv: &Captaind, txid: Txid) {
 #[tokio::test]
 async fn wallet_tx_pays_for_unconfirmed_ancestors() {
 	let ctx = TestContext::new("server/wallet_tx_pays_for_unconfirmed_ancestors").await;
-	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+	let srv = ctx.captaind("server").funded(btc(10)).own_bitcoind().cfg(|cfg| {
 		cfg.round_interval = Duration::from_secs(3600);
 		// The pool issuance pays a low rate and spends the wallet's only
 		// coin, so the round that follows must build on its change.
