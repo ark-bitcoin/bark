@@ -259,7 +259,8 @@ pub struct OpenWalletArgs {
 	/// regularly: it keeps a refresh scheduled with the Ark server for each
 	/// VTXO, which runs before the VTXO expires. Call `maintenance` to refresh
 	/// VTXOs that are close to expiry, and call `progressExits` while an
-	/// emergency exit is in progress.
+	/// emergency exit is in progress. Call `OnchainWallet.sync` before
+	/// `progressExits`.
 	///
 	/// Default: true
 	#[tsify(optional)]
@@ -1115,6 +1116,9 @@ impl Wallet {
 		Ok(self.core.sync_exits().await?)
 	}
 
+	/// Progress the emergency exits. Pays the CPFP fees from the onchain wallet.
+	///
+	/// When `runDaemon` is false, call `OnchainWallet.sync` first.
 	#[wasm_bindgen(js_name = progressExits)]
 	pub async fn progress_exits(
 		&self,
