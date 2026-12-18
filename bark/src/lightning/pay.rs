@@ -137,7 +137,9 @@ impl Wallet {
 	{
 		// A send started by bark 0.7 or earlier keeps its movement in the
 		// checkpoint, unlinked from the action.
-		if let Some(id) = self.lightning_send_checkpoint(hash).await?.and_then(|s| s.movement_id) {
+		if let Some(id) = self.lightning_send_checkpoint(hash).await?
+			.and_then(|s| s.recorded_movement_id())
+		{
 			return Ok(Some(id));
 		}
 
@@ -496,6 +498,7 @@ mod test {
 			change_pieces: None,
 			htlc_key: key,
 			htlc_expiry: BlockHeight::new(1_000),
+			#[allow(deprecated)]
 			movement_id: None,
 			revocation_key: key,
 			retry_for: None,

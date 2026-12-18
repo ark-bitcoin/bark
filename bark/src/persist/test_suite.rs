@@ -206,6 +206,7 @@ fn send_at_start() -> LightningSend {
 		change_pieces: Some(vec![Amount::from_sat(500), Amount::from_sat(500)]),
 		htlc_key: test_pubkey(),
 		htlc_expiry: BlockHeight::new(100),
+		#[allow(deprecated)]
 		movement_id: None,
 		revocation_key: test_pubkey(),
 		retry_for: None,
@@ -842,6 +843,7 @@ fn legacy_checkpoint_missing_change_pieces_defaults_to_none() {
 /// A send those versions left at `Start` must keep it, or the `Start` step
 /// creates a second movement.
 #[test]
+#[allow(deprecated)]
 fn legacy_checkpoint_keeps_movement_id() {
 	let checkpoint = WalletActionCheckpoint::from(send_at_start());
 	let mut json = serde_json::to_value(&checkpoint).expect("serialize checkpoint");

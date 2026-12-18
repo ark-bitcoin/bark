@@ -82,6 +82,7 @@ pub struct LightningSend {
 	/// Movement that bark 0.7 and earlier created in `start_lightning_send`,
 	/// before the movement was linked to the action. Only set on checkpoints
 	/// those versions left at `Start`.
+	#[deprecated(note = "use LightningSend::recorded_movement_id")]
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub movement_id: Option<MovementId>,
 
@@ -127,6 +128,7 @@ impl LightningSend {
 	/// The movement that records this send. `None` while the send is at
 	/// [`Progress::Start`], before the first step creates the movement,
 	/// unless bark 0.7 or earlier created it.
+	#[allow(deprecated)]
 	pub fn recorded_movement_id(&self) -> Option<MovementId> {
 		match &self.progress {
 			Progress::Start => self.movement_id,
@@ -448,6 +450,7 @@ pub(crate) async fn start_lightning_send(
 		)),
 		htlc_key: change_keypair.public_key(),
 		htlc_expiry,
+		#[allow(deprecated)]
 		movement_id: None,
 		revocation_key: revocation_keypair.public_key(),
 		retry_for,
@@ -478,6 +481,7 @@ pub(crate) async fn store_new_lightning_send(
 /// earlier attempt created instead of adding another. A checkpoint from
 /// bark 0.7 or earlier carries a movement that isn't linked to the action,
 /// so use that one.
+#[allow(deprecated)]
 async fn get_or_create_movement(
 	wallet: &Wallet,
 	send: &LightningSend,
@@ -944,6 +948,7 @@ mod test {
 			change_pieces: None,
 			htlc_key: key,
 			htlc_expiry: BlockHeight::new(1_000),
+			#[allow(deprecated)]
 			movement_id: None,
 			revocation_key: key,
 			retry_for: None,
@@ -1027,6 +1032,7 @@ mod test {
 	/// A new send records its movement in its progress, not in the legacy
 	/// `movement_id` field, so the recorded movement must come from there.
 	#[tokio::test]
+	#[allow(deprecated)]
 	async fn recorded_movement_id_follows_the_progress() {
 		let (wallet, _conn) = Wallet::offline_for_test().await;
 		let invoice = invoice_for(Preimage::random());

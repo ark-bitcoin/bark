@@ -1,0 +1,5 @@
+- Deprecate `LightningSend::movement_id`
+  Only bark 0.7 and earlier set it. Use
+  `LightningSend::recorded_movement_id`, which also gives the movement of
+  a send started by a newer bark.
+  [#3017](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/3017)
