@@ -449,7 +449,7 @@ pub struct SendRequest {
 	/// `destination`, the wallet must contain this amount plus any fees configured by the server in
 	/// [FeeSchedule](crate::cli::fees::FeeSchedule).
 	pub amount_sat: Option<u64>,
-	/// An optional comment, only supported when paying to lightning addresses
+	/// An optional comment, only supported when paying to lightning addresses and LNURL
 	pub comment: Option<String>,
 	/// For lightning destinations, how many seconds the Ark server should keep
 	/// trying to pay, capped to the server's maximum. The server picks its
@@ -756,7 +756,7 @@ pub struct LightningPayRequest {
 	/// [LightningSendFees](crate::cli::fees::LightningSendFees). The wallet must also contain enough
 	/// funds to cover the amount plus any fees.
 	pub amount_sat: Option<u64>,
-	/// An optional comment, only supported when paying to lightning addresses
+	/// An optional comment, only supported when paying to lightning addresses and LNURL
 	pub comment: Option<String>,
 	/// How many seconds the Ark server should keep trying to pay, capped to
 	/// the server's maximum. The server picks its default when empty.
