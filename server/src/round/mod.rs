@@ -1,8 +1,9 @@
 pub mod forfeit;
 pub mod funding;
+mod cosigners;
 
 
-use std::mem;
+use std::{cmp, iter, mem};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -36,6 +37,7 @@ use ark::tree::signed::{
 };
 use server_log::{LogMsg, RoundVtxoCreated};
 use server_rpc::MAX_NB_ROUND_PARTICIPATION_INPUTS;
+use snot_protocol::protocol::CosignResponse;
 
 use crate::database::rounds::{StoredRoundOutput, StoredRoundParticipation};
 use crate::database::tree::VtxoTreeUpdate;
@@ -50,6 +52,7 @@ use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, PersistedWallet, WalletUtxoGuard};
 
 use self::funding::{UnsignedFundingTx, FundingTxSpec};
+use self::cosigners::{CosignerPartSigs, CosignerSession};
 
 #[macro_export]
 macro_rules! server_rslog {
@@ -342,6 +345,11 @@ pub struct CollectingPayments {
 	delegated_participants: HashMap<UnlockHash, DelegatedParticipation>,
 
 	common_round_tx_input: Option<WalletUtxoGuard>,
+	/// This attempt's sessions, opened once the interactive participations are in.
+	cosigner_sessions: Vec<CosignerSession>,
+	/// The cosigners that take part in this round: those in use as it
+	/// started, less those that failed since. None joins later.
+	participating_cosigners: Vec<PublicKey>,
 
 	round_step: TimedRoundStep,
 
@@ -359,6 +367,7 @@ impl CollectingPayments {
 		allowed_interactive_inputs: Option<HashSet<VtxoId>>,
 		had_delegated_participations: bool,
 		common_round_tx_input: Option<WalletUtxoGuard>,
+		participating_cosigners: Vec<PublicKey>,
 	) -> CollectingPayments {
 		CollectingPayments {
 			round_data,
@@ -377,6 +386,8 @@ impl CollectingPayments {
 			delegated_participants: HashMap::new(),
 
 			common_round_tx_input,
+			cosigner_sessions: Vec::new(),
+			participating_cosigners,
 			round_step: RoundStep::AttemptInitiation.with_instant(round_seq, attempt_seq),
 			proceed: false,
 			turned_away: false,
@@ -881,6 +892,28 @@ impl CollectingPayments {
 		Ok(())
 	}
 
+	/// Opens this attempt's cosigner sessions, with enough nonces for a tree of
+	/// the interactive outputs and all `nb_delegated_outputs`.
+	async fn open_cosigner_sessions(&mut self, srv: &Server, nb_delegated_outputs: usize) {
+		let nb_outputs = cmp::min(
+			self.all_outputs.len() + nb_delegated_outputs, self.round_data.max_output_vtxos,
+		);
+		if nb_outputs == 0 {
+			return;
+		}
+		// see the padding in progress
+		let nb_leaves = cmp::max(nb_outputs, 2);
+		let nb_nonces = Tree::nb_nodes_for_leaves(nb_leaves) - nb_leaves;
+		// delegated outputs have no cosign pubkey
+		let pubkeys_in_use = self.all_outputs.iter()
+			.filter_map(|p| p.req.cosign_pubkey)
+			.chain([self.cosign_key.public_key(), self.round_data.server_pubkey])
+			.collect::<HashSet<_>>();
+		self.cosigner_sessions = cosigners::open_sessions(
+			srv, &mut self.participating_cosigners, &pubkeys_in_use, nb_nonces, self.round_step,
+		).await;
+	}
+
 	#[tracing::instrument(
 		skip(self, srv),
 		fields(
@@ -898,9 +931,12 @@ impl CollectingPayments {
 			Ok(p) => p,
 			Err(e) => {
 				error!("Error loading pending hArk participations: {}", e);
+				// the interactive outputs still get their cosigners
+				self.open_cosigner_sessions(srv, 0).await;
 				return;
 			},
 		};
+		self.open_cosigner_sessions(srv, parts.iter().map(|p| p.outputs.len()).sum()).await;
 		let banned = match srv.db.read(async |t| t.list_banned_vtxos(tip).await).await {
 			Ok(b) => b.into_iter().map(|b| b.vtxo_id).collect::<HashSet<_>>(),
 			Err(e) => {
@@ -1040,6 +1076,13 @@ impl CollectingPayments {
 			vtxos_spec.hashlock_version = HashlockVersion::V0;
 		}
 
+		let mut cosigner_sessions = mem::take(&mut self.cosigner_sessions);
+		for session in &mut cosigner_sessions {
+			// opened for the largest tree this attempt could build
+			session.pub_nonces.truncate(vtxos_spec.nb_internal_nodes());
+		}
+		vtxos_spec.global_cosign_pubkeys.extend(cosigner_sessions.iter().map(|s| s.session_pubkey));
+
 		let funding_tx = FundingTxSpec {
 			tree_output: TxOut {
 				script_pubkey: vtxos_spec.funding_tx_script_pubkey(),
@@ -1067,8 +1110,12 @@ impl CollectingPayments {
 					.map(|pk| (pk, r.nonces.clone().expect("can't have cosign pk but no nonces")))
 			})
 			.collect::<HashMap<_, _>>();
+		// in the order of the global cosign pubkeys
+		let global_signer_cosign_nonces = iter::once(&cosign_pub_nonces)
+			.chain(cosigner_sessions.iter().map(|s| &s.pub_nonces))
+			.collect::<Vec<_>>();
 		let res = vtxos_spec.calculate_cosign_agg_nonces(
-			&user_cosign_nonces, &[&cosign_pub_nonces],
+			&user_cosign_nonces, &global_signer_cosign_nonces,
 		);
 		let cosign_agg_nonces = match res {
 			Ok(n) => n,
@@ -1095,8 +1142,8 @@ impl CollectingPayments {
 		}));
 
 		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(funding_tx.tree_outpoint());
-		// proceed if no leaves need cosigning
-		let proceed = unsigned_vtxo_tree.nb_cosigned_leaves() == 0;
+		// proceed if nobody else needs to cosign
+		let proceed = unsigned_vtxo_tree.nb_cosigned_leaves() == 0 && cosigner_sessions.is_empty();
 
 		server_rslog!(SendVtxoProposal, round_step);
 		telemetry::set_round_step_duration(round_step);
@@ -1125,6 +1172,8 @@ impl CollectingPayments {
 			user_cosign_nonces,
 			inputs_per_cosigner: self.inputs_per_cosigner,
 			output_mailbox_ids,
+			cosigner_sessions,
+			participating_cosigners: self.participating_cosigners,
 			round_step,
 			proceed,
 		})
@@ -1182,6 +1231,11 @@ pub struct SigningVtxoTree {
 	/// None for server-generated padding VTXOs which don't need mailbox delivery.
 	output_mailbox_ids: Vec<Option<ark::mailbox::MailboxIdentifier>>,
 
+	/// In the order of their keys in the global cosign pubkeys, after the
+	/// server's own key.
+	cosigner_sessions: Vec<CosignerSession>,
+	participating_cosigners: Vec<PublicKey>,
+
 	round_step: TimedRoundStep,
 
 	proceed: bool,
@@ -1230,12 +1284,46 @@ impl SigningVtxoTree {
 		}
 
 		self.cosign_part_sigs.insert(pubkey, signatures);
-
-		// Stop the loop once we have all.
-		if self.cosign_part_sigs.len() == self.unsigned_vtxo_tree.nb_cosigned_leaves() {
-			self.proceed = true;
-		}
+		self.update_proceed();
 		Ok(())
+	}
+
+	fn register_cosigner_response(&mut self, idx: usize, res: anyhow::Result<CosignResponse>) {
+		let session = &self.cosigner_sessions[idx];
+		let res = res.and_then(|resp| {
+			self.unsigned_vtxo_tree.verify_global_cosign_partial_sigs(
+				session.session_pubkey, &self.cosign_agg_nonces, &session.pub_nonces,
+				&resp.partial_sigs,
+			).map_err(|e| anyhow!("invalid partial signatures: {}", e))?;
+			Ok(resp.partial_sigs)
+		});
+		let cosigner = session.cosigner.pubkey;
+		self.cosigner_sessions[idx].part_sigs = match res {
+			Ok(sigs) => {
+				server_rslog!(CosignerSigned, self.round_step, cosigner);
+				CosignerPartSigs::Signed(sigs)
+			},
+			Err(e) => {
+				server_rslog!(CosignerFailed, self.round_step,
+					cosigner, error: format!("{:#}", e),
+				);
+				CosignerPartSigs::Failed
+			},
+		};
+		self.update_proceed();
+	}
+
+	/// Proceed once every user signed and every cosigner answered, so
+	/// that a failed cosigner doesn't cost users who sign in time their place.
+	fn update_proceed(&mut self) {
+		let users = self.cosign_part_sigs.len() == self.unsigned_vtxo_tree.nb_cosigned_leaves();
+		let cosigners = self.cosigner_sessions.iter()
+			.all(|s| !matches!(s.part_sigs, CosignerPartSigs::Pending));
+		self.proceed = users && cosigners;
+	}
+
+	fn cosigner_failed(&self) -> bool {
+		self.cosigner_sessions.iter().any(|s| matches!(s.part_sigs, CosignerPartSigs::Failed))
 	}
 
 	/// Also returns the inputs of the cosigners that didn't sign.
@@ -1258,6 +1346,24 @@ impl SigningVtxoTree {
 				withheld.extend(vtxos.iter().copied());
 			}
 		}
+
+		// The sessions that didn't sign are ended at their cosigners as they
+		// are dropped.
+		let mut participating_cosigners = self.participating_cosigners;
+		for session in &self.cosigner_sessions {
+			let cosigner = session.cosigner.pubkey;
+			match session.part_sigs {
+				CosignerPartSigs::Signed(_) => continue,
+				CosignerPartSigs::Failed => {},
+				CosignerPartSigs::Pending => {
+					server_rslog!(CosignerFailed, self.round_step,
+						cosigner, error: "no answer within the signing time".into(),
+					);
+				},
+			}
+			participating_cosigners.retain(|pk| *pk != cosigner);
+		}
+
 		let next = CollectingPayments::new(
 			self.round_step.round_seq(),
 			self.round_step.attempt_seq() + 1,
@@ -1266,6 +1372,7 @@ impl SigningVtxoTree {
 			Some(allowed_interactive_inputs),
 			!self.delegated_participants.is_empty(),
 			Some(self.funding_tx.into_pinned_input()),
+			participating_cosigners,
 		);
 		(next, withheld)
 	}
@@ -1293,11 +1400,32 @@ impl SigningVtxoTree {
 			&self.cosign_pub_nonces,
 			&srv_cosign_sigs,
 		), Ok(()));
+		// in the order of the global cosign pubkeys
+		let mut global_signer_part_sigs = vec![&srv_cosign_sigs];
+		for session in &self.cosigner_sessions {
+			match session.part_sigs {
+				CosignerPartSigs::Signed(ref sigs) => global_signer_part_sigs.push(sigs),
+				_ => return Err(RoundError::Fatal(anyhow!(
+					"finishing without partial signatures from cosigner {}",
+					session.cosigner.pubkey,
+				))),
+			}
+		}
 		let cosign_sigs = self.unsigned_vtxo_tree.combine_partial_signatures(
 			&self.cosign_agg_nonces,
 			&self.cosign_part_sigs,
-			&[&srv_cosign_sigs],
+			&global_signer_part_sigs,
 		).expect("failed to combine partial vtxo cosign signatures: should have checked partials");
+		// Every partial signature was verified, so this fails only on a bug.
+		// With signers the server doesn't run, a tree that can't be spent
+		// must not be stored or funded.
+		if !self.cosigner_sessions.is_empty() {
+			if let Err(key) = self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs) {
+				return Err(RoundError::Recoverable(anyhow!(
+					"invalid VTXO tree signature for output key {}", key,
+				)));
+			}
+		}
 		debug_assert_eq!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
 
 		// Construct the final signed vtxo tree.
@@ -1700,8 +1828,13 @@ async fn perform_round(
 		server_pubkey: srv.server_pubkey,
 	};
 
+	// Fixed as the round starts, so that no cosigner joins it later.
+	let participating_cosigners = srv.cosigners.as_ref()
+		.map(|c| c.usable())
+		.unwrap_or_default();
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
 		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, false, None,
+		participating_cosigners,
 	));
 	telemetry::set_round_state(round_state.kind());
 
@@ -1843,6 +1976,13 @@ async fn receive_vtxo_signatures(
 ) -> ReceiveSignaturesResult {
 	let round_step = round_state.signing_vtxo_tree().next_step(RoundStep::ReceiveVtxoSignatures);
 
+	let mut cosigner_tasks = {
+		let state = round_state.signing_vtxo_tree();
+		cosigners::start_cosigning(
+			&state.cosigner_sessions, &state.unsigned_vtxo_tree, &state.cosign_agg_nonces,
+		)
+	};
+
 	tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_sign_time); }
 	'receive: loop {
 		if round_state.proceed() {
@@ -1852,25 +1992,14 @@ async fn receive_vtxo_signatures(
 			_ = &mut timeout => {
 				warn!("Timed out receiving vtxo partial signatures.");
 				server_rslog!(RestartMissingVtxoSigs, round_step);
-				let old_state = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
-				let (new, withheld) = old_state.into_signing_vtxo_tree().restart();
-				ban_withheld_inputs(srv, &withheld).await;
-				let need_new_round = new.need_new_round();
-				*round_state = RoundState::CollectingPayments(new);
-
-				if need_new_round {
-					server_rslog!(NeedNewRound, round_step,
-						max_round_sign_time: srv.config.round_sign_time,
-					);
-
-					let old_state = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
-					let finished = old_state.into_finished(RoundResult::Abandoned);
-					telemetry::set_round_state(finished.kind());
-
-					return ReceiveSignaturesResult::Abandoned(finished.result().unwrap());
+				return restart_signing(srv, round_state, round_step).await;
+			},
+			Some(joined) = cosigner_tasks.join_next() => {
+				// A task that doesn't join leaves its session pending, so the
+				// attempt restarts without the cosigner.
+				if let Ok((idx, res)) = joined {
+					round_state.signing_vtxo_tree().register_cosigner_response(idx, res);
 				}
-
-				return ReceiveSignaturesResult::Retry(std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty)));
 			},
 			input = round_input_rx.recv() => {
 				let state = round_state.signing_vtxo_tree();
@@ -1904,12 +2033,47 @@ async fn receive_vtxo_signatures(
 		}
 	}
 
+	if round_state.signing_vtxo_tree().cosigner_failed() {
+		return restart_signing(srv, round_state, round_step).await;
+	}
+	cosigners::report_sessions(srv, &round_state.signing_vtxo_tree().cosigner_sessions);
+
 	server_rslog!(ReceivedRoundVtxoSignatures, round_step,
 		max_round_sign_time: srv.config.round_sign_time,
 	);
 	telemetry::set_round_step_duration(round_step);
 
 	ReceiveSignaturesResult::Proceed
+}
+
+/// Starts a new attempt without the users and cosigners that didn't sign.
+async fn restart_signing(
+	srv: &Server,
+	round_state: &mut RoundState,
+	round_step: TimedRoundStep,
+) -> ReceiveSignaturesResult {
+	let old_state = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
+	let old_state = old_state.into_signing_vtxo_tree();
+	cosigners::report_sessions(srv, &old_state.cosigner_sessions);
+	let (new, withheld) = old_state.restart();
+	ban_withheld_inputs(srv, &withheld).await;
+	let need_new_round = new.need_new_round();
+	*round_state = RoundState::CollectingPayments(new);
+
+	if need_new_round {
+		server_rslog!(NeedNewRound, round_step,
+			max_round_sign_time: srv.config.round_sign_time,
+		);
+
+		let old_state = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
+		let finished = old_state.into_finished(RoundResult::Abandoned);
+		telemetry::set_round_state(finished.kind());
+
+		return ReceiveSignaturesResult::Abandoned(finished.result().unwrap());
+	}
+
+	let next = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
+	ReceiveSignaturesResult::Retry(next)
 }
 
 #[tracing::instrument(
@@ -2307,7 +2471,7 @@ mod tests {
 			server_pubkey: Keypair::new(&SECP, &mut rand::thread_rng()).public_key(),
 		};
 		CollectingPayments::new(
-			0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, false, None,
+			0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, false, None, Vec::new(),
 		)
 	}
 
@@ -2649,7 +2813,7 @@ mod tests {
 			let round_data = create_collecting_payments(2).round_data;
 			CollectingPayments::new(
 				0.into(), attempt_seq, round_data, OwnedVtxoFluxGuard::dummy(),
-				allowed.map(|a| a.into_iter().collect()), had_delegated, None,
+				allowed.map(|a| a.into_iter().collect()), had_delegated, None, Vec::new(),
 			)
 		};
 		let input = VTXO_VECTORS.round1_vtxo.id();

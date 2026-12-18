@@ -1,0 +1,13 @@
+- Sign rounds with cosigners
+  Every round attempt opens a session at each configured cosigner and
+  adds its session key to the tree's global cosign pubkeys, so the tree can't
+  be finished without that cosigner. A cosigner that fails or doesn't answer
+  in time is left out of the round and, for `cosigners.min_retry_delay`
+  doubled with every failure in a row, of later rounds. Users who signed in
+  time keep their place in the next attempt.
+  Cosigners have to run cosignerd 0.2.0 or later.
+  [#2944](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2944)
+- Use a cosigner only if it takes the cosign request of a full round
+  A cosigner whose `max_cosign_body_bytes` is below that request would fail
+  every round that large.
+  [#2944](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2944)

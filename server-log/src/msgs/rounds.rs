@@ -301,6 +301,29 @@ pub struct RestartMissingVtxoSigs {
 }
 impl_slog!(RestartMissingVtxoSigs, DEBUG, "Restarting round because of missing VTXO tree signatures");
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerSigned {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub cosigner: PublicKey,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub server_duration: Duration,
+}
+impl_slog!(CosignerSigned, DEBUG, "A cosigner signed the VTXO tree");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerFailed {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub cosigner: PublicKey,
+	pub error: String,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub server_duration: Duration,
+}
+impl_slog!(CosignerFailed, WARN,
+	"A cosigner failed and is left out for the rest of the round"
+);
+
 // ****************************************************************************
 // * Round end
 // ****************************************************************************

@@ -17,15 +17,18 @@ use http::Extensions;
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientWithMiddleware, Middleware, Next};
 
-use ark::musig;
+use ark::musig::{self, AggregatedNonce};
 use ark::tree::Tree;
+use ark::tree::signed::UnsignedVtxoTree;
 use snot_cosignerd_client::apis::{self as cosignerd, identity_api, session_api};
 use snot_cosignerd_client::coordinator::CoordinatorAuth;
 use snot_protocol::challenge::{Challenge, ChallengeRequest};
 use snot_protocol::protocol::{
-	CosignRequest, CosignResponse, CreateSession, ErrorResponse, SessionCreated,
+	CosignRequest, CosignResponse, CreateSession, ErrorResponse, SessionCreated, SigSpec,
+	SighashType, Tweak,
 };
 use snot_protocol::secp;
+use snot_protocol::sighash::Spend;
 use snot_registry_client::apis::{self as registry, default_api};
 
 use crate::config;
@@ -50,6 +53,13 @@ const COSIGNER_RESPONSE_BASE_BYTES: usize = 64 * 1024;
 /// More than a cosigner's answer takes per signature it is asked for: a
 /// nonce or a partial signature, as hex in JSON.
 const COSIGNER_RESPONSE_BYTES_PER_SIG: usize = 512;
+
+/// More than a cosign request takes per signature without the cosign
+/// pubkeys: the transaction, its prevout, the tweak and the aggregate nonce.
+const COSIGN_REQUEST_BYTES_PER_SIG: usize = 1024;
+
+/// A cosign pubkey in a cosign request: hex in quotes, and a comma.
+const COSIGN_REQUEST_BYTES_PER_PUBKEY: usize = 69;
 
 /// The registry, which lists the domain of each cosigner.
 struct Registry {
@@ -170,6 +180,7 @@ pub struct Cosigners {
 	pubkeys: Vec<PublicKey>,
 	/// What signing the largest round tree takes.
 	full_round_nonces: usize,
+	full_round_request_bytes: usize,
 	session_open_timeout: Duration,
 	min_retry_delay: Duration,
 	max_retry_delay: Duration,
@@ -188,6 +199,8 @@ impl Cosigners {
 	) -> anyhow::Result<Cosigners> {
 		let max_outputs = Tree::max_leaves_for_depth(nb_round_nonces);
 		let full_round_nonces = Tree::nb_nodes_for_leaves(max_outputs) - max_outputs;
+		let full_round_request_bytes =
+			full_round_request_bytes(nb_round_nonces, cfg.pubkeys.len());
 		let max_response_bytes = full_round_nonces.saturating_add(1)
 			.saturating_mul(COSIGNER_RESPONSE_BYTES_PER_SIG)
 			.saturating_add(COSIGNER_RESPONSE_BASE_BYTES);
@@ -233,6 +246,7 @@ impl Cosigners {
 			scheme: if cfg.allow_insecure { "http" } else { "https" },
 			pubkeys: cfg.pubkeys.clone(),
 			full_round_nonces,
+			full_round_request_bytes,
 			session_open_timeout: cfg.session_open_timeout,
 			min_retry_delay: cfg.min_retry_delay,
 			max_retry_delay: cfg.max_retry_delay,
@@ -327,6 +341,11 @@ impl Cosigners {
 				domain, limits.max_nonces, self.full_round_nonces,
 			);
 		}
+		if limits.max_cosign_body_bytes < self.full_round_request_bytes {
+			bail!("cosigner at {} allows cosign requests of {} bytes, a full round needs {}",
+				domain, limits.max_cosign_body_bytes, self.full_round_request_bytes,
+			);
+		}
 		self.domains.lock().insert(pubkey, domain.to_owned());
 		Ok(Cosigner { pubkey, domain: domain.to_owned(), api })
 	}
@@ -402,6 +421,45 @@ impl Cosigners {
 	}
 }
 
+/// A request to sign every internal node of the tree as a global cosigner.
+///
+/// The aggregate nonces are expected for all internal nodes, ordered from
+/// leaves to root.
+pub fn cosign_request(tree: &UnsignedVtxoTree, agg_nonces: &[AggregatedNonce]) -> CosignRequest {
+	let mut transactions = Vec::with_capacity(tree.nb_internal_nodes());
+	let mut sigs = Vec::with_capacity(tree.nb_internal_nodes());
+	for (idx, (node, agg_nonce)) in tree.internal_node_cosign_data().zip(agg_nonces).enumerate() {
+		transactions.push(node.tx.clone());
+		sigs.push(SigSpec {
+			tx_index: idx,
+			input_index: 0,
+			prevouts: vec![node.prevout],
+			sighash_type: SighashType::Default,
+			spend: Spend::Key,
+			tweak: Tweak::Bip341 { merkle_root: node.merkle_root },
+			pubkeys: node.pubkeys.into_iter().map(musig::pubkey_to).collect(),
+			agg_nonce: *agg_nonce,
+		});
+	}
+	CosignRequest { transactions, sigs }
+}
+
+/// No request to sign a round of this server is longer than this.
+///
+/// A signature names the cosign pubkeys of all leaves below its node, so
+/// every level of the tree names each leaf once. It also names the global
+/// cosign pubkeys: the server's and one per cosigner.
+fn full_round_request_bytes(nb_round_nonces: usize, nb_cosigners: usize) -> usize {
+	let max_outputs = Tree::max_leaves_for_depth(nb_round_nonces);
+	let nb_sigs = Tree::nb_nodes_for_leaves(max_outputs) - max_outputs;
+	let nb_global_pubkeys = nb_cosigners.saturating_add(1);
+	let per_sig = COSIGN_REQUEST_BYTES_PER_PUBKEY.saturating_mul(nb_global_pubkeys)
+		.saturating_add(COSIGN_REQUEST_BYTES_PER_SIG);
+	let leaf_pubkeys = COSIGN_REQUEST_BYTES_PER_PUBKEY.saturating_mul(nb_round_nonces)
+		.saturating_mul(max_outputs);
+	nb_sigs.saturating_mul(per_sig).saturating_add(leaf_pubkeys)
+}
+
 /// The domain goes into the URL of every request to the cosigner, so it
 /// must be a host name with an optional port, in the one spelling that the
 /// cosigner signs.
@@ -463,7 +521,12 @@ mod test {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 	use tokio::net::TcpListener;
 
-	use ark::SECP;
+	use bitcoin::{Amount, OutPoint};
+	use bitcoin::hashes::{sha256, Hash};
+	use bitcoin_ext::{BlockDelta, BlockHeight};
+
+	use ark::{VtxoPolicy, VtxoRequest, SECP};
+	use ark::tree::signed::{VtxoLeafSpec, VtxoTreeSpec};
 	use snot_protocol::challenge::ChallengeResponse;
 	use snot_protocol::protocol::SessionLimits;
 
@@ -779,6 +842,39 @@ mod test {
 		let err = tokio::time::timeout(Duration::from_secs(10), request).await
 			.expect("the cosigner's answer is cut off").unwrap_err();
 		assert!(format!("{:#}", err).contains("is longer than"), "{:#}", err);
+	}
+
+	#[test]
+	fn full_round_request_is_within_its_size_bound() {
+		let nb_cosigners = 2;
+		for nb_round_nonces in 1..=3 {
+			// every output is an interactive one, of a round that moves all bitcoin
+			let nb_outputs = Tree::max_leaves_for_depth(nb_round_nonces);
+			let vtxos = (0..nb_outputs).map(|i| VtxoLeafSpec {
+				vtxo: VtxoRequest {
+					amount: Amount::MAX_MONEY / nb_outputs as u64,
+					policy: VtxoPolicy::new_pubkey(new_key().public_key()),
+				},
+				cosign_pubkey: Some(new_key().public_key()),
+				unlock_hash: sha256::Hash::hash(&i.to_be_bytes()),
+			}).collect();
+			let global_cosign_pubkeys = (0..=nb_cosigners)
+				.map(|_| new_key().public_key())
+				.collect();
+			let spec = VtxoTreeSpec::new(
+				vtxos, new_key().public_key(), BlockHeight::new(101_000), BlockDelta::new(2016),
+				global_cosign_pubkeys,
+			).unwrap();
+			let tree = spec.into_unsigned_tree(OutPoint::null());
+			let agg_nonce = musig::nonce_agg(&[&musig::nonce_pair(&new_key()).1]);
+			let agg_nonces = vec![agg_nonce; tree.nb_internal_nodes()];
+
+			let request = serde_json::to_vec(&cosign_request(&tree, &agg_nonces)).unwrap();
+			let bound = full_round_request_bytes(nb_round_nonces, nb_cosigners);
+			assert!(request.len() <= bound, "{} > {}", request.len(), bound);
+			// a bound far above it would refuse cosigners for nothing
+			assert!(request.len() > bound / 10 * 9, "{} is far below {}", request.len(), bound);
+		}
 	}
 
 	#[test]
