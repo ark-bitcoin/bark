@@ -9,8 +9,9 @@ pub mod tor;
 pub mod watchmand;
 
 use std::fs;
-use std::io::SeekFrom;
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -18,13 +19,11 @@ use log::{error, info, trace, warn};
 use nix::sys::signal;
 use nix::unistd::Pid;
 
-use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader};
-use tokio::process::{Command, Child};
+use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::constants::env::DAEMON_INIT_TIMEOUT_MILLIS;
-use crate::util::{FutureExt, poll_interval, wait_for_completion, wait_timeout};
+use crate::util::{FutureExt, wait_for_completion, wait_timeout};
 
 /// The file inside the datadir where stderr output is logged.
 pub const STDERR_LOGFILE: &str = "stderr.log";
@@ -98,7 +97,7 @@ pub struct Daemon<T>
 	daemon_state: Mutex<DaemonState>,
 	child: Mutex<Option<Child>>,
 	log_handler_tx: parking_lot::Mutex<Option<mpsc::Sender<Box<dyn LogHandler>>>>,
-	log_reader: parking_lot::Mutex<Option<JoinHandle<()>>>,
+	stdout_worker: parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl<T> Daemon<T>
@@ -111,7 +110,7 @@ impl<T> Daemon<T>
 			daemon_state: Mutex::new(DaemonState::Init),
 			child: Mutex::new(None),
 			log_handler_tx: parking_lot::Mutex::new(None),
-			log_reader: parking_lot::Mutex::new(None),
+			stdout_worker: parking_lot::Mutex::new(None),
 		}
 	}
 
@@ -165,10 +164,10 @@ impl<T> Daemon<T>
 	}
 
 	pub async fn try_start(&self) -> anyhow::Result<()> {
-		// the reader of an earlier start would pass this start's output to its handlers
-		if let Some(reader) = self.log_reader.lock().take() {
-			reader.abort();
-			let _ = reader.await;
+		// The previous worker ends at EOF; join it so it cannot dispatch lines after prepare.
+		let previous = self.stdout_worker.lock().take();
+		if let Some(worker) = previous {
+			tokio::task::spawn_blocking(move || worker.join()).await?.ok();
 		}
 		trace!("Preparing {}", self.name);
 		self.inner.make_reservations().await?;
@@ -180,21 +179,22 @@ impl<T> Daemon<T>
 		// Create files to where the outputs is logged
 		let stdout_path = self.inner.datadir().join(STDOUT_LOGFILE);
 		let stderr_path = self.inner.datadir().join(STDERR_LOGFILE);
-		let stdout = std::fs::File::options().create(true).append(true).open(&stdout_path)?;
-		// every start appends, what is there already is an earlier start's
-		let stdout_start = stdout.metadata()?.len();
-		cmd.stdout(stdout);
+		let stdout_file = std::fs::File::options().create(true).append(true).open(&stdout_path)?;
+		cmd.stdout(Stdio::piped());
 		cmd.stderr(std::fs::File::options().create(true).append(true).open(&stderr_path)?);
 
 		let mut child = cmd.spawn()?;
+		let stdout = child.stdout.take().expect("stdout is piped");
 
-		// Read the log-file for stdout
 		let (log_hander_tx, log_handler_rx) = mpsc::channel(8);
 		if let Some(handler) = self.inner.init_log_handler() {
 			log_hander_tx.send(handler).await.unwrap();
 		}
-		let reader = process_log_file(stdout_path.clone(), stdout_start, log_handler_rx);
-		*self.log_reader.lock() = Some(tokio::spawn(reader));
+		let stdout = std::fs::File::from(stdout.into_owned_fd()?);
+		// A thread of its own, so a test thread that blocks on a sync rpc call
+		// cannot stall a daemon that waits for its full stdout pipe.
+		let worker = std::thread::spawn(move || process_stdout(stdout, stdout_file, log_handler_rx));
+		*self.stdout_worker.lock() = Some(worker);
 		*self.log_handler_tx.lock() = Some(log_hander_tx);
 
 		// Wait for initialization
@@ -328,37 +328,35 @@ impl<T> Drop for Daemon<T>
 }
 
 
-/// Hands every line from byte `start` on to the handlers.
-async fn process_log_file<P: AsRef<Path>>(
-	filename: P,
-	start: u64,
+/// Writes every stdout line to the log file and hands it to the handlers.
+fn process_stdout(
+	stdout: fs::File,
+	mut file: fs::File,
 	mut log_handler_rx: mpsc::Receiver<Box<dyn LogHandler>>,
 ) {
-	let mut file = tokio::fs::File::open(filename).await.expect("failed to open log file");
-	file.seek(SeekFrom::Start(start)).await.expect("failed to seek log file");
-	let mut reader = BufReader::new(file);
-
+	let mut reader = BufReader::new(stdout);
 	let mut handlers = Vec::new();
-	let mut line = String::new();
+	let mut buf = Vec::new();
 	loop {
+		buf.clear();
+		let n = reader.read_until(b'\n', &mut buf).expect("I/O error on daemon stdout");
+		if n == 0 {
+			return;
+		}
+		file.write_all(&buf).expect("failed to write daemon log file");
+		// the last output of a dead daemon may lack its newline
+		if buf.last() != Some(&b'\n') {
+			continue;
+		}
+		let line = String::from_utf8_lossy(&buf);
+
 		loop {
 			match log_handler_rx.try_recv() {
 				Ok(h) => handlers.push(h),
 				Err(mpsc::error::TryRecvError::Empty) => break,
-				Err(mpsc::error::TryRecvError::Disconnected) => return,
+				Err(mpsc::error::TryRecvError::Disconnected) => break,
 			}
 		}
-
-		// `read_line` appends to `line` and may return early with a partial
-		// line if the writer hasn't flushed a trailing '\n' yet. Only
-		// dispatch once we have a full line; otherwise keep accumulating.
-		let n = reader.read_line(&mut line).await.expect("I/O error on log file handle");
-		if n == 0 || !line.ends_with('\n') {
-			tokio::time::sleep(poll_interval()).await;
-			continue;
-		}
 		handlers.retain_mut(|h| !h.process_log(&line));
-		line.clear();
 	}
 }
-

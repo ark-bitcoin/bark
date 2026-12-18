@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use bitcoin::Amount;
 use bitcoin_ext::BlockDelta;
-use server_log::RoundFinished;
 
 use ark_testing::{btc, TestContext};
 use ark_testing::balance::assert_balance_consistent;
@@ -98,7 +97,7 @@ async fn balance_follows_delegated_round() {
 
 	// The server issues the round; once its funding tx reaches our mempool a
 	// sync locks the inputs.
-	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	let finished = log_finished.recv().wait(Duration::from_secs(30)).await
 		.expect("the round must finish");
@@ -155,7 +154,7 @@ async fn balance_sets_aside_expired_vtxos() {
 	// it to the server, which runs it in the next round.
 	let res = wallet.maintenance_refresh().await.expect("maintenance refresh");
 	assert!(res.is_none(), "the scheduled refresh is about to run: {res:?}");
-	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("the round must run the scheduled refresh");

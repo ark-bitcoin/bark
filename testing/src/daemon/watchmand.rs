@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use log::{error, info, trace, warn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::{self, mpsc};
+use tokio::sync::{self, mpsc, Notify};
 use tokio::process::Command;
 
 use bitcoin_ext::BlockHeight;
@@ -21,7 +21,7 @@ use crate::daemon::{DaemonState, LogHandler, STDOUT_LOGFILE};
 use crate::daemon::captaind::{BlocklistAdminClient, SlogHandler, WatchmanAdminClient};
 use crate::constants::env::WATCHMAND_EXEC;
 use crate::ports::pick_port;
-use crate::util::{poll_interval, resolve_path};
+use crate::util::{poll_interval, resolve_path, wait_for_change};
 
 pub type Watchmand = Daemon<WatchmandHelper>;
 
@@ -31,6 +31,8 @@ pub const HUMAN_READABLE_LOGFILE: &str = "stdout.hr.log";
 
 #[derive(Debug, Default)]
 pub struct State {
+	/// Notified after every log line that can change the state.
+	changed: Arc<Notify>,
 	sync_height: BlockHeight,
 	wallet_address: Option<bitcoin::Address>,
 }
@@ -49,6 +51,7 @@ impl SlogHandler for Arc<parking_lot::Mutex<State>> {
 			}
 		}
 
+		self.lock().changed.notify_waiters();
 		false
 	}
 }
@@ -181,31 +184,31 @@ impl Watchmand {
 	/// Wait until synced to the given height
 	pub async fn wait_for_sync_height(&self, height: BlockHeight) {
 		info!("Waiting for sync height {}...", height);
-		loop {
-			if self.inner.state.lock().sync_height >= height {
-				return;
+		self.wait_for_state(|s| {
+			if s.sync_height >= height {
+				return Some(());
 			}
 			if let Ok(state) = self.daemon_state.try_lock() {
 				if matches!(*state, DaemonState::Stopping | DaemonState::Stopped | DaemonState::Error) {
 					error!("Watchmand {} is not running, skipping sync wait for height {}",
 						self.name, height,
 					);
-					return;
+					return Some(());
 				}
 			}
-			tokio::time::sleep(poll_interval()).await;
-		}
+			None
+		}).await
+	}
+
+	/// Runs `check` on the state each time a log line changes it.
+	async fn wait_for_state<T>(&self, mut check: impl FnMut(&State) -> Option<T>) -> T {
+		let changed = self.inner.state.lock().changed.clone();
+		wait_for_change(&changed, || check(&self.inner.state.lock())).await
 	}
 
 	/// Wait to get the watchman wallet address
 	pub async fn wait_wallet_address(&self) -> bitcoin::Address {
-		loop {
-			if let Some(ref addr) = self.inner.state.lock().wallet_address {
-				return addr.clone();
-			}
-			trace!("Waiting a bit to get watchmand wallet address...");
-			tokio::time::sleep(poll_interval()).await;
-		}
+		self.wait_for_state(|s| s.wallet_address.clone()).await
 	}
 }
 
@@ -266,12 +269,14 @@ impl DaemonHelper for WatchmandHelper {
 		Ok(())
 	}
 
+	fn init_log_handler(&self) -> Option<Box<dyn LogHandler>> {
+		Some(self.init_slog_handler())
+	}
+
 	async fn post_start(
 		&self,
-		log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
+		_log_handler_tx: &mpsc::Sender<Box<dyn LogHandler>>,
 	) -> anyhow::Result<()> {
-		log_handler_tx.send(self.init_slog_handler()).await.unwrap();
-
 		// create human-readable log file if we have our `slf` tool
 		spawn_slf_pipe(self.datadir()).await;
 

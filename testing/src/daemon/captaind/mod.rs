@@ -14,12 +14,12 @@ use bitcoin::{Amount, Network, Txid};
 use bitcoin::address::{Address, NetworkUnchecked};
 use log::{error, info, trace, warn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::{self, mpsc};
+use tokio::sync::{self, mpsc, Notify};
 use tokio::process::Command;
 
 use server_log::{
 	parse_record, FinishedPoolIssuance, ParsedRecord, LogMsg, CosignerReady,
-	CosignerUnavailable, SyncedToHeight,
+	CosignerUnavailable, SyncedToHeight, RoundFinished,
 };
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
@@ -34,7 +34,7 @@ use crate::{Bitcoind, Daemon, DaemonHelper, TestContext};
 use crate::daemon::{DaemonState, LogHandler, STDOUT_LOGFILE};
 use crate::constants::env::{CAPTAIND_EXEC, OLD_CAPTAIND_EXEC};
 use crate::ports::pick_port;
-use crate::util::{poll_interval, resolve_path, wait_timeout, FutureExt};
+use crate::util::{poll_interval, resolve_path, wait_for_change, wait_timeout, FutureExt};
 
 pub type Captaind = Daemon<CaptaindHelper>;
 
@@ -122,6 +122,8 @@ pub struct CosignerChecks {
 
 #[derive(Debug, Default)]
 pub struct State {
+	/// Notified after every log line that can change the state.
+	changed: Arc<Notify>,
 	vtxopool_state: VtxoPoolState,
 	sync_height: BlockHeight,
 	cosigner_checks: CosignerChecks,
@@ -147,6 +149,7 @@ impl SlogHandler for Arc<parking_lot::Mutex<State>> {
 			self.lock().cosigner_checks.unavailable.push(l);
 		}
 
+		self.lock().changed.notify_waiters();
 		false
 	}
 }
@@ -168,6 +171,10 @@ pub struct CaptaindHelper {
 impl Captaind {
 	pub fn bitcoind(&self) -> &Bitcoind {
 		&self.inner.bitcoind
+	}
+
+	pub fn bitcoind_arc(&self) -> Arc<Bitcoind> {
+		Arc::clone(&self.inner.bitcoind)
 	}
 
 	pub fn config(&self) -> parking_lot::MutexGuard<'_, Config> {
@@ -445,6 +452,22 @@ impl Captaind {
 		rx
 	}
 
+	/// Like `subscribe_log::<RoundFinished>`, but yields only once the round funding tx is in the mempool.
+	pub fn subscribe_round_broadcast(&self) -> mpsc::UnboundedReceiver<RoundFinished> {
+		let mut finished = self.subscribe_log::<RoundFinished>();
+		let bitcoind = self.inner.bitcoind.clone();
+		let (tx, rx) = sync::mpsc::unbounded_channel();
+		tokio::spawn(async move {
+			while let Some(m) = finished.recv().await {
+				bitcoind.await_transaction(m.txid).await;
+				if tx.send(m).is_err() {
+					break;
+				}
+			}
+		});
+		rx
+	}
+
 	/// Wait for the first occurrence of the given log message type and return it.
 	pub async fn wait_for_log<L: LogMsg>(&self) -> L {
 		info!("Waiting for log {}", L::LOGID);
@@ -497,15 +520,12 @@ impl Captaind {
 	/// Wait until the vtxopool is ready
 	pub async fn wait_for_vtxopool(&self, ctx: &TestContext) {
 		info!("Waiting for VtxoPool...");
-		loop {
-			let vtxopool_state = self.inner.state.lock().vtxopool_state.clone();
-			if let VtxoPoolState::Ready(txid) = vtxopool_state {
-				info!("VtxoPool ready: waiting for tx {} propagation", txid);
-				ctx.await_transaction(txid).await;
-				return;
-			}
-			tokio::time::sleep(poll_interval()).await;
-		}
+		let txid = self.wait_for_state(|s| match s.vtxopool_state {
+			VtxoPoolState::Ready(txid) => Some(txid),
+			VtxoPoolState::NotReady => None,
+		}).await;
+		info!("VtxoPool ready: waiting for tx {} propagation", txid);
+		ctx.await_transaction(txid).await;
 	}
 
 	/// Snapshot the current vtxopool issuance txid (if any).
@@ -533,31 +553,21 @@ impl Captaind {
 		last: Option<Txid>,
 	) {
 		info!("Waiting for next VtxoPool issuance (last: {:?})...", last);
-		loop {
-			let vtxopool_state = self.inner.state.lock().vtxopool_state.clone();
-			if let VtxoPoolState::Ready(txid) = vtxopool_state {
-				if Some(txid) != last {
-					info!("VtxoPool issued: waiting for tx {} propagation", txid);
-					ctx.await_transaction(txid).await;
-					return;
-				}
-			}
-			tokio::time::sleep(poll_interval()).await;
-		}
+		let txid = self.wait_for_state(|s| match s.vtxopool_state {
+			VtxoPoolState::Ready(txid) if Some(txid) != last => Some(txid),
+			_ => None,
+		}).await;
+		info!("VtxoPool issued: waiting for tx {} propagation", txid);
+		ctx.await_transaction(txid).await;
 	}
 
 	/// Wait until captaind verified this many cosigners at its latest start.
 	pub async fn wait_for_cosigner_checks(&self, nb_cosigners: usize) -> CosignerChecks {
 		info!("Waiting for {} cosigner checks...", nb_cosigners);
-		async {
-			loop {
-				let checks = self.inner.state.lock().cosigner_checks.clone();
-				if checks.ready.len() + checks.unavailable.len() >= nb_cosigners {
-					return checks;
-				}
-				tokio::time::sleep(poll_interval()).await;
-			}
-		}.wait(wait_timeout()).await
+		self.wait_for_state(|s| {
+			let checks = &s.cosigner_checks;
+			(checks.ready.len() + checks.unavailable.len() >= nb_cosigners).then(|| checks.clone())
+		}).wait(wait_timeout()).await
 	}
 
 	/// Wait until synced to the given height.
@@ -566,20 +576,26 @@ impl Captaind {
 	/// generate blocks after an explicit `stop()` do not block forever.
 	pub async fn wait_for_sync_height(&self, height: BlockHeight) {
 		info!("Waiting for sync height {}...", height);
-		loop {
-			if self.inner.state.lock().sync_height >= height {
-				return;
+		self.wait_for_state(|s| {
+			if s.sync_height >= height {
+				return Some(());
 			}
 			if let Ok(state) = self.daemon_state.try_lock() {
 				if matches!(*state, DaemonState::Stopping | DaemonState::Stopped | DaemonState::Error) {
 					error!("Captaind {} is not running, skipping sync wait for height {}",
 						self.name, height,
 					);
-					return;
+					return Some(());
 				}
 			}
-			tokio::time::sleep(poll_interval()).await;
-		}
+			None
+		}).await
+	}
+
+	/// Runs `check` on the state each time a log line changes it.
+	async fn wait_for_state<T>(&self, mut check: impl FnMut(&State) -> Option<T>) -> T {
+		let changed = self.inner.state.lock().changed.clone();
+		wait_for_change(&changed, || check(&self.inner.state.lock())).await
 	}
 }
 

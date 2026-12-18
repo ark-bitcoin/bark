@@ -22,7 +22,7 @@ use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt};
 use server::database::Db;
 use server::vtxopool::VtxoTarget;
 use server_log::{
-	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, RoundFinished,
+	BroadcastingDependentTx, ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure,
 	ProgressBroadcast, ProgressCpfpFailure, FrontierReindexComplete, FrontierRepairedSpend,
 	GenesisTxConfirmed, UnilateralExitClaimed, OnchainExitDetected,
 };
@@ -136,7 +136,7 @@ async fn watchman_sweeps_boards() {
 	assert_eq!(kept.expiry_height(), expiry);
 
 	// One vtxo moves into a round. Its board utxo stays onchain until it expires.
-	let mut finished = srv.subscribe_log::<RoundFinished>();
+	let mut finished = srv.subscribe_round_broadcast();
 	wallet.refresh_vtxos_delegated([refreshed.id()]).await.unwrap();
 	srv.trigger_round().await;
 	finished.recv().await.unwrap();

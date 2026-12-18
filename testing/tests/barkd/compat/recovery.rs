@@ -2,7 +2,6 @@ use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
 use ark_testing::{btc, require_bark_version, sat, secs, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
-use server_log::RoundFinished;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use ark_testing::util::FutureExt;
 use bark_json::primitives::{VtxoStateInfo, WalletVtxoInfo};
@@ -132,7 +131,7 @@ async fn recovered_wallet_finds_scheduled_delegated_refresh_output() {
 
 	// Mine to the scheduled height; the server completes the participation in
 	// the next round.
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	ctx.generate_blocks(delay.to_u32()).await;
 	srv.wait_for_sync_height(scheduled_height).await;
 	srv.trigger_round().await;
@@ -140,7 +139,6 @@ async fn recovered_wallet_finds_scheduled_delegated_refresh_output() {
 		.expect("server should complete the scheduled delegated refresh in a round");
 	assert!(finished.nb_input_vtxos >= 1,
 		"the delegated refresh should forfeit the board VTXO");
-	ctx.await_transaction(finished.txid).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	// Recover from the seed.
@@ -184,13 +182,12 @@ async fn recovered_wallet_finds_delegated_refresh_with_status_attestation_requir
 	barkd.refresh_delegated(vec![board_id.to_string()], Some(scheduled_height.to_u32())).await;
 	barkd.stop().await.expect("failed to stop barkd");
 
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	ctx.generate_blocks(delay.to_u32()).await;
 	srv.wait_for_sync_height(scheduled_height).await;
 	srv.trigger_round().await;
-	let finished = log_round_finished.recv().wait(secs(60)).await
+	log_round_finished.recv().wait(secs(60)).await
 		.expect("server should complete the scheduled delegated refresh in a round");
-	ctx.await_transaction(finished.txid).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	let recovered = ctx.barkd("bark_recovered", &srv)
@@ -229,7 +226,7 @@ async fn recovered_wallet_finds_delegated_refresh_output_expired_output() {
 
 	// Mine to the scheduled height; the server completes the participation in
 	// the next round.
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	ctx.generate_blocks(delay.to_u32()).await;
 	srv.wait_for_sync_height(scheduled_height).await;
 	srv.trigger_round().await;
@@ -237,7 +234,6 @@ async fn recovered_wallet_finds_delegated_refresh_output_expired_output() {
 		.expect("server should complete the scheduled delegated refresh in a round");
 	assert!(finished.nb_input_vtxos >= 1,
 		"the delegated refresh should forfeit the board VTXO");
-	ctx.await_transaction(finished.txid).await;
 
 	// Mine past the round-output VTXO's expiry before recovering.
 	ctx.generate_blocks(srv.config().vtxo_lifetime.to_u32()).await;

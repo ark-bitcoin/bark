@@ -87,7 +87,7 @@ async fn a_received_vtxo_is_refreshed_without_the_wallet() {
 
 	// The server runs it at the scheduled height, without the wallet.
 	mine_to(&ctx, &srv, height).await;
-	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	let finished = log_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("the round at the scheduled height must run the refresh");
@@ -218,7 +218,7 @@ async fn maintenance_self_signs_before_the_schedule_and_then_leaves_it_to_the_se
 	let due = wallet.get_vtxos_to_refresh().await.expect("due vtxos");
 	assert_eq!(due.iter().map(|v| v.id()).collect::<Vec<_>>(), vec![old.id()]);
 
-	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_finished = srv.subscribe_round_broadcast();
 	let (res, _) = tokio::join!(
 		wallet.maintenance_refresh(),
 		async {

@@ -281,7 +281,7 @@ async fn wallet_txs_keep_a_change_output() {
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 	bark.sync().await;
 
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	ctx.refresh_all(&srv, &[&bark]).await;
 	let funding_txid = log_round_finished.recv().wait(Duration::from_secs(30)).await
 		.expect("timed out waiting for the round").txid;

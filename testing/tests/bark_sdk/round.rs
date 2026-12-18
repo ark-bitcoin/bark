@@ -535,7 +535,7 @@ async fn scheduled_delegated_refresh_refuses_unexitable_replacements() {
 
 	// Let the server perform the round while the wallet is not looking.
 	ctx.generate_blocks(1).await;
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round at the scheduled height should include the refresh");
@@ -629,7 +629,7 @@ async fn delegated_refresh_rechecks_exit_room_after_failed_forfeit_nonces() {
 		.to_byte_array().to_vec();
 	drop(round);
 
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
@@ -698,7 +698,7 @@ async fn delegated_refresh_completes_with_expired_inputs() {
 		.to_byte_array().to_vec();
 
 	// Let the server perform the round while the wallet is not looking.
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
@@ -822,7 +822,7 @@ async fn delegated_refresh_keeps_forfeited_round_when_server_withholds_preimage(
 	let round_id = round.id();
 	drop(round);
 
-	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_round_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
 	log_round_finished.recv().wait(Duration::from_secs(60)).await
 		.expect("round should include the delegated refresh");
@@ -1009,11 +1009,10 @@ async fn delegated_round_locks_inputs_once_issued() {
 		"an unissued participation holds no inputs",
 	);
 
-	let mut log_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_finished = srv.subscribe_round_broadcast();
 	srv.trigger_round().await;
-	let finished = log_finished.recv().wait(Duration::from_secs(30)).await
+	log_finished.recv().wait(Duration::from_secs(30)).await
 		.expect("the round must finish");
-	ctx.await_transaction(finished.txid).await;
 	wallet.chain().invalidate_caches().await;
 	wallet.sync().await;
 

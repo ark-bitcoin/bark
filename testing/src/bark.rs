@@ -37,8 +37,35 @@ use bitcoin_ext::{BlockHeight, FeeRateExt};
 use crate::{Bitcoind, TestContext};
 use crate::constants::BOARD_CONFIRMATIONS;
 use crate::context::ToArkUrl;
+use crate::daemon::electrs::await_esplora_transaction;
 use crate::constants::env::{BARK_COMMAND_TIMEOUT_MILLIS, BARK_EXEC, BARK_TOKIO_WORKER_THREADS, USE_FILESTORE};
 use crate::util::{BarkVersion, resolve_path};
+
+/// Where a board's funding tx must show up before the next step: the server's
+/// node checks the board, and a wallet on esplora only boards again once
+/// esplora shows the change it spends. A wallet on bitcoind broadcast to its
+/// own node, so that node already has the tx.
+#[derive(Clone, Debug, Default)]
+pub struct BoardWait {
+	pub server_bitcoind: Option<Arc<Bitcoind>>,
+	pub esplora_url: Option<String>,
+}
+
+impl BoardWait {
+	pub async fn await_tx(&self, txid: Txid) {
+		let server = async {
+			if let Some(bitcoind) = &self.server_bitcoind {
+				bitcoind.await_transaction(txid).await;
+			}
+		};
+		let esplora = async {
+			if let Some(url) = &self.esplora_url {
+				await_esplora_transaction(url, txid).await;
+			}
+		};
+		tokio::join!(server, esplora);
+	}
+}
 
 const COMMAND_LOG_FILE: &str = "commands.log";
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -63,6 +90,8 @@ pub struct Bark {
 	counter: AtomicUsize,
 	timeout: Option<Duration>,
 	bitcoind: Option<Arc<Bitcoind>>,
+	/// Where a board's funding tx must show up before the board call returns.
+	board_wait: BoardWait,
 	command_log: Mutex<fs::File>,
 	/// Binary this instance drives. Defaults to `BARK_EXEC`; an upgrade test
 	/// points it at an older release so one wallet can be driven by two builds.
@@ -139,6 +168,7 @@ impl Bark {
 			counter: AtomicUsize::new(self.counter.load(Ordering::Relaxed)),
 			timeout: self.timeout,
 			bitcoind: self.bitcoind.clone(),
+			board_wait: self.board_wait.clone(),
 			command_log: Mutex::new(command_log),
 			exec: Self::bark_exec(),
 		}
@@ -233,6 +263,7 @@ impl Bark {
 		}
 
 		Ok(Bark {
+			board_wait: BoardWait::default(),
 			bitcoind,
 			config: config,
 			name: name.as_ref().to_string(),
@@ -520,6 +551,11 @@ impl Bark {
 
 	pub fn bitcoind(&self) -> Option<&Bitcoind> {
 		self.bitcoind.as_deref()
+	}
+
+	pub fn with_board_wait(mut self, wait: BoardWait) -> Self {
+		self.board_wait = wait;
+		self
 	}
 
 	pub fn command_log_file(&self) -> PathBuf {
@@ -940,11 +976,10 @@ impl Bark {
 	}
 
 	pub async fn try_board(&self, amount: Amount) -> anyhow::Result<json::cli::PendingBoardInfo> {
-		tokio::time::sleep(Duration::from_millis(500)).await;
 		info!("{}: Board {}", self.name, amount);
-		let ret = self.try_run_json(["board", &amount.to_string()]).await;
-		tokio::time::sleep(Duration::from_millis(500)).await;
-		ret
+		let board = self.try_run_json::<json::cli::PendingBoardInfo, _, _>(["board", &amount.to_string()]).await?;
+		self.await_board_tx(board.funding_tx.txid).await;
+		Ok(board)
 	}
 
 	pub async fn board(&self, amount: Amount) -> json::cli::PendingBoardInfo {
@@ -956,9 +991,14 @@ impl Bark {
 	}
 
 	pub async fn try_board_all(&self) -> anyhow::Result<json::cli::PendingBoardInfo> {
-		tokio::time::sleep(Duration::from_millis(500)).await;
 		info!("{}: Boarding all on-chain funds", self.name);
-		self.try_run_json(["board", "--all"]).await
+		let board = self.try_run_json::<json::cli::PendingBoardInfo, _, _>(["board", "--all"]).await?;
+		self.await_board_tx(board.funding_tx.txid).await;
+		Ok(board)
+	}
+
+	async fn await_board_tx(&self, txid: Txid) {
+		self.board_wait.await_tx(txid).await;
 	}
 
 	pub async fn sync(&self) {
@@ -1359,6 +1399,7 @@ impl Bark {
 		let cfg = self.config.clone();
 
 		Bark {
+			board_wait: self.board_wait.clone(),
 			bitcoind,
 			config: cfg,
 			name: new_name.to_string(),
