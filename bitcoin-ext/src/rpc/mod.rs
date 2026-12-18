@@ -15,7 +15,7 @@ use bitcoind_async_client::Client as AsyncClient;
 use bitcoind_async_client::error::ClientError as AsyncClientError;
 use bitcoin::address::NetworkUnchecked;
 use bitcoin::hex::FromHex;
-use bitcoin::{Address, Amount, Transaction, Txid};
+use bitcoin::{Address, Amount, SignedAmount, Transaction, Txid};
 #[cfg(feature = "rpc-async")]
 use bitcoin::OutPoint;
 use serde::{self, Deserialize, Serialize};
@@ -239,10 +239,14 @@ pub struct SubmitPackageTxResult {
 	pub error: Option<String>,
 }
 
-/// The ancestor fields of the `getmempoolentry` RPC call. The bitcoincore_rpc
+/// The ancestor fields of the `getmempoolentry` RPC call, also returned per
+/// ancestor by `getmempoolancestors` in verbose mode. The bitcoincore_rpc
 /// type requires `bip125-replaceable`, which bitcoind v32 no longer returns.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MempoolEntryAncestors {
+	/// The weight of the transaction itself, in weight units.
+	pub weight: u64,
+	/// The size of the transaction and its ancestors, in vbytes rounded up per transaction.
 	#[serde(rename = "ancestorsize")]
 	pub ancestor_size: u64,
 	pub fees: MempoolEntryAncestorFees,
@@ -250,8 +254,13 @@ pub struct MempoolEntryAncestors {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct MempoolEntryAncestorFees {
+	/// The fee of the transaction itself, with any prioritisation applied. A
+	/// negative prioritisation can make it negative.
 	#[serde(with = "bitcoin::amount::serde::as_btc")]
-	pub ancestor: Amount,
+	pub modified: SignedAmount,
+	/// The fee of the transaction and its ancestors, with prioritisation applied.
+	#[serde(with = "bitcoin::amount::serde::as_btc")]
+	pub ancestor: SignedAmount,
 }
 
 /// Shorthand for converting a variable into a serde_json::Value.

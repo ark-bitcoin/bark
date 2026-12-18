@@ -1,0 +1,2 @@
+- Stop paying to replace an exit's fee bump that already pays enough (bitcoind chain source)
+  [#2999](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2999)

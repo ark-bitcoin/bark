@@ -248,6 +248,40 @@ async fn placeholder_p2tr_address(wallet: &Wallet) -> anyhow::Result<Address, Ex
 mod test {
 	use super::*;
 
+	use bitcoin::{SignedAmount, Txid};
+	use bitcoin::hashes::Hash;
+	use bitcoin_ext::rpc::{MempoolEntryAncestorFees, MempoolEntryAncestors};
+
+	use crate::chain::MempoolAncestorInfo;
+	use crate::exit::{ChildState, FeeInfo};
+	use crate::onchain::MakeCpfpFees;
+
+	#[test]
+	fn just_broadcast_package_needs_no_bump() {
+		let fee_rate = FeeRate::from_sat_per_vb_u32(10);
+		// Weights that bitcoind rounds up to 201 vB and 153 vB.
+		let parent_weight = Weight::from_wu(801);
+		let child_weight = Weight::from_wu(609);
+		let total_fee = MakeCpfpFees::Effective(fee_rate).package_fee(parent_weight, child_weight);
+
+		let parent = MempoolEntryAncestors {
+			weight: parent_weight.to_wu(),
+			ancestor_size: parent_weight.to_vbytes_ceil(),
+			fees: MempoolEntryAncestorFees { modified: SignedAmount::ZERO, ancestor: SignedAmount::ZERO },
+		};
+		let child = MempoolEntryAncestors {
+			weight: child_weight.to_wu(),
+			ancestor_size: parent_weight.to_vbytes_ceil() + child_weight.to_vbytes_ceil(),
+			fees: MempoolEntryAncestorFees { modified: total_fee.to_signed().unwrap(), ancestor: total_fee.to_signed().unwrap() },
+		};
+		let info = MempoolAncestorInfo::from_bitcoind_entries(Txid::all_zeros(), &child, [&parent])
+			.unwrap();
+		let fee_info = FeeInfo { fee_rate: info.effective_fee_rate().unwrap(), total_fee };
+
+		// A package the wallet broadcast at the estimate's fee rate is not priced again.
+		assert_eq!(ChildState::InMempool(Some(fee_info)).required_cpfp_fees(fee_rate), None);
+	}
+
 	#[test]
 	fn canonical_child_weight_is_plausible() {
 		// A 2-input (anchor + P2TR key spend), 1-P2TR-output v3 child is on the order of

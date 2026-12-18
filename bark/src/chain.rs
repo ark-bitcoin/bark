@@ -455,14 +455,14 @@ impl ChainSource {
 		match self.inner() {
 			#[cfg(feature = "bitcoind-rpc")]
 			ChainSourceClient::Bitcoind { rpc, .. } => {
+				let txid_json = serde_json::to_value(txid).expect("serializable");
 				let entry: rpc::MempoolEntryAncestors = rpc.call_raw(
-					"getmempoolentry", &[serde_json::to_value(txid).expect("serializable")],
+					"getmempoolentry", &[txid_json.clone()],
 				).await?;
-				let err = || anyhow!("invalid ancestorsize from getmempoolentry");
-
-				result.total_fee = entry.fees.ancestor;
-				// ancestorsize includes the tx itself
-				result.total_weight = Weight::from_vb(entry.ancestor_size).ok_or_else(err)?;
+				let ancestors: HashMap<Txid, rpc::MempoolEntryAncestors> = rpc.call_raw(
+					"getmempoolancestors", &[txid_json, serde_json::Value::Bool(true)],
+				).await?;
+				result = MempoolAncestorInfo::from_bitcoind_entries(txid, &entry, ancestors.values())?;
 			},
 			ChainSourceClient::Esplora(client) => {
 				// We should first verify the transaction is in the mempool to maintain the same
@@ -848,6 +848,33 @@ impl MempoolAncestorInfo {
 		}
 	}
 
+	/// Builds the info from bitcoind's mempool entry of `txid` and the entries of its
+	/// unconfirmed ancestors.
+	///
+	/// The weight is summed from each transaction's exact weight. Bitcoind's `ancestorsize`
+	/// rounds every transaction up to whole vbytes, which understates the package fee rate.
+	pub fn from_bitcoind_entries<'a>(
+		txid: Txid,
+		entry: &rpc::MempoolEntryAncestors,
+		ancestors: impl IntoIterator<Item = &'a rpc::MempoolEntryAncestors>,
+	) -> anyhow::Result<Self> {
+		// Fee and weight are summed over the same entries, so an ancestor that
+		// confirmed between the two RPC calls drops out of both.
+		let (total_fee, total_wu) = ancestors.into_iter()
+			.try_fold((entry.fees.modified, entry.weight), |(fee, wu), ancestor| Some((
+				fee.checked_add(ancestor.fees.modified)?,
+				wu.checked_add(ancestor.weight)?,
+			)))
+			.context("mempool ancestor fee or weight overflows")?;
+		let total_fee = total_fee.to_unsigned()
+			.map_err(|_| anyhow!("mempool package fee {} is negative", total_fee))?;
+		Ok(Self {
+			txid,
+			total_fee,
+			total_weight: Weight::from_wu(total_wu),
+		})
+	}
+
 	pub fn effective_fee_rate(&self) -> Option<FeeRate> {
 		FeeRate::from_amount_and_weight_ceil(self.total_fee, self.total_weight)
 	}
@@ -979,6 +1006,41 @@ fn classify_submit_package_errors<'a>(
 mod test {
 	use super::*;
 	use std::str::FromStr;
+
+	use serde_json::json;
+
+	#[test]
+	fn bitcoind_package_fee_rate_uses_exact_weight() {
+		let txid = Txid::from_str(
+			"2222222222222222222222222222222222222222222222222222222222222222").unwrap();
+		// A zero-fee parent of 801 WU and a child of 609 WU paying 10 sat/vB over 1410 WU.
+		let parent: rpc::MempoolEntryAncestors = serde_json::from_value(json!({
+			"weight": 801, "ancestorsize": 201, "fees": { "modified": 0.0, "ancestor": 0.0 },
+		})).unwrap();
+		let child: rpc::MempoolEntryAncestors = serde_json::from_value(json!({
+			"weight": 609, "ancestorsize": 354, "fees": { "modified": 0.00003525, "ancestor": 0.00003525 },
+		})).unwrap();
+
+		let info = MempoolAncestorInfo::from_bitcoind_entries(txid, &child, [&parent]).unwrap();
+		assert_eq!(info.total_weight, Weight::from_wu(1410));
+		assert_eq!(info.effective_fee_rate(), Some(FeeRate::from_sat_per_vb_u32(10)));
+	}
+
+	#[test]
+	fn bitcoind_package_fee_counts_a_negative_prioritisation() {
+		let txid = Txid::from_str(
+			"2222222222222222222222222222222222222222222222222222222222222222").unwrap();
+		// A child prioritised down to -500 sat under a parent paying 2000 sat.
+		let parent: rpc::MempoolEntryAncestors = serde_json::from_value(json!({
+			"weight": 800, "ancestorsize": 200, "fees": { "modified": 0.00002, "ancestor": 0.00002 },
+		})).unwrap();
+		let child: rpc::MempoolEntryAncestors = serde_json::from_value(json!({
+			"weight": 600, "ancestorsize": 350, "fees": { "modified": -0.000005, "ancestor": 0.000015 },
+		})).unwrap();
+
+		let info = MempoolAncestorInfo::from_bitcoind_entries(txid, &child, [&parent]).unwrap();
+		assert_eq!(info.total_fee, Amount::from_sat(1_500));
+	}
 
 	#[test]
 	fn classify_package_errors_attributes_root_cause_in_package_order() {

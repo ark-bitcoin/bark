@@ -461,7 +461,7 @@ async fn exit_progress_raises_cpfp_fee_rate() {
 		.call("getmempoolentry", &[json!(second.info.txid)])
 		.expect("the new child is in the mempool");
 	let package_weight = package.exit.tx.weight() + second.info.tx.weight();
-	let package_fee_rate = entry.fees.ancestor.div_by_weight_floor(package_weight)
+	let package_fee_rate = entry.fees.ancestor.to_unsigned().unwrap().div_by_weight_floor(package_weight)
 		.expect("fee rate of the package");
 	assert!(package_fee_rate >= high,
 		"package pays {}, expected at least {}", package_fee_rate, high);
