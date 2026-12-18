@@ -46,6 +46,7 @@ fn print_const(name: &str, bytes: &[u8]) {
 fn main() {
 	gen_mailbox();
 	gen_attestations();
+	gen_context_bind();
 	gen_forfeit();
 	gen_tree_cosign();
 }
@@ -120,6 +121,63 @@ fn gen_attestations() {
 	print_const("LN_RECEIVE_HEX", &ln_receive.serialize());
 	print_const("VTXO_STATUS_HEX", &vtxo_status.serialize());
 	print_const("OFFBOARD_HEX", &offboard_att.serialize());
+	print_const("ARKOOR_COSIGN_HEX", &arkoor_cosign.serialize());
+	println!();
+}
+
+/// The attestations over context A of each selector in attestation_context_bind,
+/// and the public nonce of its signed requests. Each context here must equal the
+/// one that the target builds.
+fn gen_context_bind() {
+	let secp = bitcoin::secp256k1::Secp256k1::new();
+	let user_key = VTXO_VECTORS.arkoor3_user_key;
+	let vtxo: Vtxo = VTXO_VECTORS.arkoor3_vtxo.clone();
+	let pool0 = Keypair::from_seckey_slice(&secp, &[1; 32]).unwrap().public_key();
+
+	let (_, nonce) = musig::nonce_pair(&user_key);
+	let req = VtxoRequest {
+		amount: Amount::from_sat(10_000),
+		policy: VtxoPolicy::new_pubkey(pool0),
+	};
+	let reqs = vec![req.clone()];
+	let signed_reqs = vec![SignedVtxoRequest {
+		vtxo: req,
+		cosign_pubkey: pool0,
+		nonces: vec![nonce],
+	}];
+	let challenge = Challenge::new([0x22; 32]);
+	let payment_hash: PaymentHash = sha256::Hash::from_byte_array([0x11; 32]).into();
+	let offboard_req = OffboardRequest {
+		script_pubkey: ScriptBuf::new(),
+		net_amount: Amount::from_sat(5_000),
+		deduct_fees_from_gross_amount: false,
+		fee_rate: FeeRate::from_sat_per_kwu(1_000),
+	};
+	let offboard_inputs = vec![vtxo.id()];
+	let outputs = vec![ArkoorDestination {
+		total_amount: Amount::from_sat(10_000),
+		policy: VtxoPolicy::new_pubkey(pool0),
+	}];
+	let output_refs: Vec<&ArkoorDestination> = outputs.iter().collect();
+
+	let round_attempt = RoundAttemptAttestation::new(challenge, vtxo.id(), &signed_reqs, &user_key);
+	let delegated = DelegatedRoundParticipationAttestation::new(vtxo.id(), &reqs, &user_key);
+	let ln_receive = LightningReceiveAttestation::new(payment_hash, vtxo.id(), &user_key);
+	let offboard = OffboardRequestAttestation::new(&offboard_req, &offboard_inputs, &user_key);
+	let arkoor_cosign = ArkoorCosignAttestation::new(vtxo.id(), &output_refs, &user_key);
+
+	round_attempt.verify(challenge, &vtxo, &signed_reqs).unwrap();
+	delegated.verify(&vtxo, &reqs).unwrap();
+	ln_receive.verify(payment_hash, &vtxo).unwrap();
+	offboard.verify(&offboard_req, &offboard_inputs, &vtxo).unwrap();
+	arkoor_cosign.verify(&vtxo, vtxo.user_pubkey().unwrap(), &output_refs).unwrap();
+
+	println!("// ---- attestation_context_bind ----");
+	print_const("NONCE_HEX", &nonce.serialize());
+	print_const("ROUND_ATTEMPT_HEX", &round_attempt.serialize());
+	print_const("DELEGATED_HEX", &delegated.serialize());
+	print_const("LN_RECEIVE_HEX", &ln_receive.serialize());
+	print_const("OFFBOARD_HEX", &offboard.serialize());
 	print_const("ARKOOR_COSIGN_HEX", &arkoor_cosign.serialize());
 	println!();
 }

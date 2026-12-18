@@ -44,6 +44,8 @@ OPTIONS:
                             so contained-panic reproducers are captured and
                             re-injected after -M (which is otherwise blind to them
                             and could prune a reproducer that adds no new coverage).
+                            Seed-preserving: the files not named *.honggfuzz.cov
+                            (the named seeds) are held out of -M and put back after.
     --replay                Re-run the accumulated corpus under the current build
                             to flush latent panics (incl. the debug_assert!s the
                             release profile now compiles in). Short per-target run,
@@ -366,6 +368,41 @@ run_fuzzing() {
                 rm -rf "$holdout_dir"
                 mkdir -p "$holdout_dir"
                 export HFUZZ_CONTAINED_DIR="$holdout_dir"
+
+                # -M renames each unit that it keeps to a content hash and deletes
+                # the others, so no named seed survives it. Hold the seeds (the
+                # files not named *.honggfuzz.cov) out of the pass. A pass that was
+                # killed leaves its seeds in the holdout dir: move those back first.
+                # The dir name holds a checksum of the corpus path, so seeds only go
+                # back to the corpus that they came from.
+                corpus_key=$(printf '%s' "$minimize_corpus_dir" | cksum | cut -d' ' -f1)
+                seed_holdout_dir="$FUZZ_DIR/hfuzz_workspace/$target/minimize_seeds_$corpus_key"
+                mkdir -p "$seed_holdout_dir"
+                if [ -d "$minimize_corpus_dir" ]; then
+                    # The seed and reproducer copies above can put the same file
+                    # into the corpus again. Drop a held copy whose bytes match.
+                    find "$seed_holdout_dir" -maxdepth 1 -type f -print0 |
+                        while IFS= read -r -d '' held; do
+                            dest="$minimize_corpus_dir/${held##*/}"
+                            if [ ! -e "$dest" ]; then
+                                mv -n "$held" "$dest"
+                            elif cmp -s "$held" "$dest"; then
+                                rm "$held"
+                            fi
+                        done
+                    # A seed that is still here differs from the corpus file with its
+                    # name. Stop, so that the move below cannot overwrite it.
+                    left=$(find "$seed_holdout_dir" -maxdepth 1 -type f)
+                    if [ -n "$left" ]; then
+                        echo "ERROR: these seeds of a killed --minimize pass differ from the" >&2
+                        echo "files with the same names in $minimize_corpus_dir:" >&2
+                        echo "$left" | sed 's/^/    /' >&2
+                        echo "Keep one version of each in $minimize_corpus_dir, delete the other, then run again." >&2
+                        exit 1
+                    fi
+                    find "$minimize_corpus_dir" -maxdepth 1 -type f ! -name '*.honggfuzz.cov' \
+                        -exec mv {} "$seed_holdout_dir"/ \;
+                fi
             else
                 # Normal runs: arm the input sink too. honggfuzz only keeps an
                 # input that adds coverage, so a value-dependent contained panic
@@ -402,6 +439,14 @@ run_fuzzing() {
                 cargo hfuzz run "$target"
                 run_status=$?
                 set -e
+            fi
+
+            # Put the held-out seeds back before a crash can exit the script.
+            if [ "$MINIMIZE" = "1" ] && [ -d "$minimize_corpus_dir" ]; then
+                seeds=$(find "$seed_holdout_dir" -maxdepth 1 -type f | wc -l)
+                find "$seed_holdout_dir" -maxdepth 1 -type f \
+                    -exec mv -n {} "$minimize_corpus_dir"/ \;
+                echo "=== Seed-preserving minimize: put back $seeds named seed(s) into $minimize_corpus_dir ==="
             fi
 
             if [ "$run_status" -ne 0 ]; then

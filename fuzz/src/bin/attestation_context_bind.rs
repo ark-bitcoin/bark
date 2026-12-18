@@ -22,6 +22,7 @@ use ark::attestations::{
 	LightningReceiveAttestation, OffboardRequestAttestation, RoundAttemptAttestation,
 };
 use ark::arkoor::ArkoorDestination;
+use ark::encode::ProtocolEncoding;
 use ark::lightning::PaymentHash;
 use ark::musig;
 use ark::offboard::OffboardRequest;
@@ -39,25 +40,54 @@ const MAX_ITEMS: usize = 4;
 /// Fixed pubkey pool the fuzzer draws policy / cosign keys from.
 const POOL: usize = 4;
 
+/// The attestations over context A of each selector, and the public nonce of
+/// the signed requests, from `examples/gen_sig_baselines.rs`. The signing
+/// constructors and `musig::nonce_pair` use random values, and each signature
+/// takes another path through the verify code, so with a signature made at run
+/// time the coverage of an input changes from run to run.
+const NONCE_HEX: &str =
+	"03869ef2a49273182b82f703dd66a2012774d4f152d90dffda583599b66eceb59e02c27e9cb1667de25221c961d5966fbe91be92fcf736e2d1d91a772000e5b32a6f";
+const ROUND_ATTEMPT_HEX: &str =
+	"05e9f208b55801ea122eec496c6aaed4f59d83886db3588054920a08c43b84fc3c8bfd1eeb948a8577a30f05516f3bdf8f92783bf5b0c5e38ff8bf7f46483abe";
+const DELEGATED_HEX: &str =
+	"13ecd1468e02ddc5d73c9c39a3378737da9e8baa8a2a9e172ee3f16aafd056e41232f297366408e5572e6eb91154cf86b5c28b8d7a58caf60e21c01127436f41";
+const LN_RECEIVE_HEX: &str =
+	"0aac28f99661a330f96767a41a14e9191480e23349879c8e73402ce83af9e27e2a7a639df5f262cdf0871f515cdf5ba72f49c3b9fa32447d37c5cf5b54e9b2ea";
+const OFFBOARD_HEX: &str =
+	"798b336250b20357d523b048c7f36262749a22fa0393e68fe94d1fd295c12a36be000df4e045060f3dfbf10795309a56057436246ad86f02f0466b2ff0d4d3ff";
+const ARKOOR_COSIGN_HEX: &str =
+	"71c2df513782ea80ae0dbcfe19cdd591e5ab1e9383f6feb979314b5aed91223d292f94b676c987e0b3570d437a4fe2eba11e151c0a73d08416192e75b658dcf9";
+
 struct Fixture {
-	user_key: Keypair,
 	vtxo: Vtxo,
 	pool: Vec<PublicKey>,
 	/// A fixed, valid public nonce; `SignedVtxoRequest.nonces` is not committed
 	/// by `compute_message`, so it stays constant and never affects the oracle.
 	nonce: musig::PublicNonce,
+	round_attempt: RoundAttemptAttestation,
+	delegated: DelegatedRoundParticipationAttestation,
+	ln_receive: LightningReceiveAttestation,
+	offboard: OffboardRequestAttestation,
+	arkoor_cosign: ArkoorCosignAttestation,
 }
 
 static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
-	let user_key = VTXO_VECTORS.arkoor3_user_key;
 	let vtxo: Vtxo = VTXO_VECTORS.arkoor3_vtxo.clone();
 	let secp = bitcoin::secp256k1::Secp256k1::new();
 	let pool = (0..POOL as u8)
 		.map(|i| Keypair::from_seckey_slice(&secp, &[i.wrapping_mul(9) | 1; 32])
 			.expect("valid sk").public_key())
 		.collect();
-	let (_, nonce) = musig::nonce_pair(&user_key);
-	Fixture { user_key, vtxo, pool, nonce }
+	Fixture {
+		vtxo,
+		pool,
+		nonce: decode(NONCE_HEX),
+		round_attempt: decode(ROUND_ATTEMPT_HEX),
+		delegated: decode(DELEGATED_HEX),
+		ln_receive: decode(LN_RECEIVE_HEX),
+		offboard: decode(OFFBOARD_HEX),
+		arkoor_cosign: decode(ARKOOR_COSIGN_HEX),
+	}
 });
 
 fn main() {
@@ -119,8 +149,7 @@ fn check(verify_ok: bool, committed_equal: bool, what: &str) {
 
 fn round_attempt(f: &Fixture, c: &mut Cursor) {
 	// Committed: challenge + per-req (amount, policy, cosign_pubkey).
-	let challenge_a = Challenge::new([0x22; 32]);
-	let reqs_a = vec![signed_req(f, Amount::from_sat(10_000), f.pool[0], f.pool[0])];
+	let (challenge_a, reqs_a) = round_attempt_a(f);
 
 	let challenge_b = Challenge::new([c.u8(); 32]);
 	let n = c.count();
@@ -128,37 +157,33 @@ fn round_attempt(f: &Fixture, c: &mut Cursor) {
 		.map(|_| signed_req(f, c.amount(), c.pubkey(f), c.pubkey(f)))
 		.collect();
 
-	let att = RoundAttemptAttestation::new(challenge_a, f.vtxo.id(), &reqs_a, &f.user_key);
-	let verify_ok = att.verify(challenge_b, &f.vtxo, &reqs_b).is_ok();
+	let verify_ok = f.round_attempt.verify(challenge_b, &f.vtxo, &reqs_b).is_ok();
 	let committed_equal = challenge_a == challenge_b && reqs_a == reqs_b;
 	check(verify_ok, committed_equal, "round_attempt");
 }
 
 fn delegated(f: &Fixture, c: &mut Cursor) {
 	// Committed: per-req (amount, policy).
-	let reqs_a = vec![vtxo_req(Amount::from_sat(10_000), f.pool[0])];
+	let reqs_a = delegated_a(f);
 	let n = c.count();
 	let reqs_b: Vec<VtxoRequest> = (0..n).map(|_| vtxo_req(c.amount(), c.pubkey(f))).collect();
 
-	let att = DelegatedRoundParticipationAttestation::new(f.vtxo.id(), &reqs_a, &f.user_key);
-	let verify_ok = att.verify(&f.vtxo, &reqs_b).is_ok();
+	let verify_ok = f.delegated.verify(&f.vtxo, &reqs_b).is_ok();
 	check(verify_ok, reqs_a == reqs_b, "delegated");
 }
 
 fn ln_receive(f: &Fixture, c: &mut Cursor) {
 	// Committed: payment_hash.
-	let hash_a: PaymentHash = sha256::Hash::from_byte_array([0x11; 32]).into();
+	let hash_a = ln_receive_a();
 	let hash_b: PaymentHash = sha256::Hash::from_byte_array([c.u8(); 32]).into();
 
-	let att = LightningReceiveAttestation::new(hash_a, f.vtxo.id(), &f.user_key);
-	let verify_ok = att.verify(hash_b, &f.vtxo).is_ok();
+	let verify_ok = f.ln_receive.verify(hash_b, &f.vtxo).is_ok();
 	check(verify_ok, hash_a == hash_b, "ln_receive");
 }
 
 fn offboard(f: &Fixture, c: &mut Cursor) {
 	// Committed: req.to_txout() + the ordered input id list.
-	let req_a = offboard_req(Amount::from_sat(5_000), vec![]);
-	let inputs_a = vec![f.vtxo.id()];
+	let (req_a, inputs_a) = offboard_a(f);
 
 	let amount_b = c.amount();
 	// A script byte of 0 gives an empty script, so context B can equal A.
@@ -170,25 +195,46 @@ fn offboard(f: &Fixture, c: &mut Cursor) {
 	let n = c.count();
 	let inputs_b: Vec<VtxoId> = (0..n).map(|_| f.vtxo.id()).collect();
 
-	let att = OffboardRequestAttestation::new(&req_a, &inputs_a, &f.user_key);
-	let verify_ok = att.verify(&req_b, &inputs_b, &f.vtxo).is_ok();
+	let verify_ok = f.offboard.verify(&req_b, &inputs_b, &f.vtxo).is_ok();
 	let committed_equal = req_a.to_txout() == req_b.to_txout() && inputs_a == inputs_b;
 	check(verify_ok, committed_equal, "offboard");
 }
 
 fn arkoor_cosign(f: &Fixture, c: &mut Cursor) {
 	// Committed: per-output (amount, policy).
-	let outs_a = vec![arkoor_dest(Amount::from_sat(10_000), f.pool[0])];
+	let outs_a = arkoor_cosign_a(f);
 	let n = c.count();
 	let outs_b: Vec<ArkoorDestination> = (0..n).map(|_| arkoor_dest(c.amount(), c.pubkey(f))).collect();
 
-	let refs_a: Vec<&ArkoorDestination> = outs_a.iter().collect();
 	let refs_b: Vec<&ArkoorDestination> = outs_b.iter().collect();
 
-	let att = ArkoorCosignAttestation::new(f.vtxo.id(), &refs_a, &f.user_key);
 	let cosign_pubkey = f.vtxo.user_pubkey().expect("pubkey vtxo");
-	let verify_ok = att.verify(&f.vtxo, cosign_pubkey, &refs_b).is_ok();
+	let verify_ok = f.arkoor_cosign.verify(&f.vtxo, cosign_pubkey, &refs_b).is_ok();
 	check(verify_ok, outs_a == outs_b, "arkoor_cosign");
+}
+
+/// Context A of each selector: the context that its embedded attestation signs.
+/// The selectors and `positive_case_verifies` share these, so that the test
+/// fails when a context A no longer matches its embedded attestation.
+fn round_attempt_a(f: &Fixture) -> (Challenge, Vec<SignedVtxoRequest>) {
+	let reqs = vec![signed_req(f, Amount::from_sat(10_000), f.pool[0], f.pool[0])];
+	(Challenge::new([0x22; 32]), reqs)
+}
+
+fn delegated_a(f: &Fixture) -> Vec<VtxoRequest> {
+	vec![vtxo_req(Amount::from_sat(10_000), f.pool[0])]
+}
+
+fn ln_receive_a() -> PaymentHash {
+	sha256::Hash::from_byte_array([0x11; 32]).into()
+}
+
+fn offboard_a(f: &Fixture) -> (OffboardRequest, Vec<VtxoId>) {
+	(offboard_req(Amount::from_sat(5_000), vec![]), vec![f.vtxo.id()])
+}
+
+fn arkoor_cosign_a(f: &Fixture) -> Vec<ArkoorDestination> {
+	vec![arkoor_dest(Amount::from_sat(10_000), f.pool[0])]
 }
 
 fn vtxo_req(amount: Amount, pk: PublicKey) -> VtxoRequest {
@@ -216,6 +262,17 @@ fn offboard_req(net_amount: Amount, script: Vec<u8>) -> OffboardRequest {
 	}
 }
 
+/// Decode a compile-time hex constant. Panics on malformed input, which can
+/// only happen if an embedded constant above is edited by hand incorrectly.
+fn decode<T: ProtocolEncoding>(hex: &str) -> T {
+	assert!(hex.len() % 2 == 0, "hex constant must have even length");
+	let bytes: Vec<u8> = (0..hex.len())
+		.step_by(2)
+		.map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("valid hex constant"))
+		.collect();
+	T::deserialize(&bytes).expect("embedded constant must decode")
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -239,22 +296,26 @@ mod tests {
 	}
 
 	/// The oracle would be vacuously satisfied if `verify` never succeeded, so
-	/// confirm the positive branch (B == A ⇒ verify Ok) actually fires.
+	/// confirm the positive branch (B == A ⇒ verify Ok) fires for each embedded
+	/// attestation. This also fails when an embedded attestation no longer
+	/// matches context A, which is the signal to run gen_sig_baselines again.
 	#[test]
 	fn positive_case_verifies() {
 		let f = &*FIXTURE;
-		let h: PaymentHash = sha256::Hash::from_byte_array([0x11; 32]).into();
-		let att = LightningReceiveAttestation::new(h, f.vtxo.id(), &f.user_key);
-		assert!(att.verify(h, &f.vtxo).is_ok(), "identical ln-receive context must verify");
+		let (ch, reqs) = round_attempt_a(f);
+		assert!(f.round_attempt.verify(ch, &f.vtxo, &reqs).is_ok(), "identical round-attempt context must verify");
 
-		let reqs = vec![signed_req(f, Amount::from_sat(10_000), f.pool[0], f.pool[0])];
-		let ch = Challenge::new([0x22; 32]);
-		let att = RoundAttemptAttestation::new(ch, f.vtxo.id(), &reqs, &f.user_key);
-		assert!(att.verify(ch, &f.vtxo, &reqs).is_ok(), "identical round-attempt context must verify");
+		let reqs = delegated_a(f);
+		assert!(f.delegated.verify(&f.vtxo, &reqs).is_ok(), "identical delegated context must verify");
 
-		let req = offboard_req(Amount::from_sat(5_000), vec![]);
-		let inputs = vec![f.vtxo.id()];
-		let att = OffboardRequestAttestation::new(&req, &inputs, &f.user_key);
-		assert!(att.verify(&req, &inputs, &f.vtxo).is_ok(), "identical offboard context must verify");
+		assert!(f.ln_receive.verify(ln_receive_a(), &f.vtxo).is_ok(), "identical ln-receive context must verify");
+
+		let (req, inputs) = offboard_a(f);
+		assert!(f.offboard.verify(&req, &inputs, &f.vtxo).is_ok(), "identical offboard context must verify");
+
+		let outs = arkoor_cosign_a(f);
+		let refs: Vec<&ArkoorDestination> = outs.iter().collect();
+		let cosign_pubkey = f.vtxo.user_pubkey().expect("pubkey vtxo");
+		assert!(f.arkoor_cosign.verify(&f.vtxo, cosign_pubkey, &refs).is_ok(), "identical arkoor-cosign context must verify");
 	}
 }
