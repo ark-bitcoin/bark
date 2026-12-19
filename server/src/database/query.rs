@@ -25,6 +25,7 @@ use tokio_util::bytes::BufMut;
 use ark::{ProtocolEncoding, ServerVtxoPolicy, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::mailbox::MailboxIdentifier;
 use ark::rounds::RoundId;
+use ark::cosigner::CosignerStrategy;
 use ark::tree::signed::{UnlockHash, UnlockPreimage};
 use ark::vtxo::{Bare, Full};
 use bitcoin_ext::BlockHeight;
@@ -265,6 +266,7 @@ pub async fn store_round_participation(
 	outputs: impl IntoIterator<Item = &StoredRoundOutput>,
 	scheduled_height: Option<BlockHeight>,
 	user_agent: Option<&str>,
+	cosigner_strategy: &CosignerStrategy,
 ) -> anyhow::Result<()> {
 	// The column is an INTEGER, so a larger height would wrap negative.
 	let scheduled_height = scheduled_height
@@ -274,9 +276,10 @@ pub async fn store_round_participation(
 
 	let part_stmt = tx.prepare_typed(
 		"INSERT INTO round_participation \
-			(unlock_hash, unlock_preimage, scheduled_height, user_agent, created_at) \
-		VALUES ($1, $2, $3, $4, NOW()) RETURNING id",
-		&[Type::TEXT, Type::TEXT, Type::INT4, Type::TEXT]
+			(unlock_hash, unlock_preimage, scheduled_height, user_agent, cosigner_strategy, \
+				created_at) \
+		VALUES ($1, $2, $3, $4, $5, NOW()) RETURNING id",
+		&[Type::TEXT, Type::TEXT, Type::INT4, Type::TEXT, Type::TEXT]
 	).await?;
 
 	let part_row = tx.query_one(&part_stmt, &[
@@ -284,6 +287,7 @@ pub async fn store_round_participation(
 		&unlock_preimage.to_lower_hex_string(),
 		&scheduled_height,
 		&user_agent,
+		&cosigner_strategy.serialize_hex(),
 	]).await?;
 
 	let part_id = part_row.get::<_, i64>("id");
@@ -417,6 +421,12 @@ pub async fn complete_round_participation(
 		.map(|h| BlockHeight::try_from(h).context("invalid scheduled_height in db"))
 		.transpose()?;
 	let user_agent = part_row.get::<_, Option<String>>("user_agent");
+	let cosigner_strategy = part_row.get::<_, Option<&str>>("cosigner_strategy")
+		.map(|s| {
+			CosignerStrategy::deserialize_hex(s).context("invalid cosigner_strategy in db")
+		})
+		.transpose()?
+		.unwrap_or_default();
 
 	Ok(StoredRoundParticipation {
 		unlock_preimage: Secret::new(unlock_preimage),
@@ -427,6 +437,7 @@ pub async fn complete_round_participation(
 		forfeited_at,
 		scheduled_height,
 		user_agent,
+		cosigner_strategy,
 	})
 }
 

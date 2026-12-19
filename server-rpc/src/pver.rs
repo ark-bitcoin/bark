@@ -43,3 +43,9 @@ pub const PROTOCOL_VERSION_HASHLOCK_CLAUSES: u64 = 5;
 /// Old clients cannot parse VTXOs with this genesis transition, so the server
 /// should not send them such VTXOs.
 pub const PROTOCOL_VERSION_SCRIPT_ARKOOR: u64 = 6;
+
+/// Version in which delegated participations can require cosigners.
+///
+/// The server only includes such a participation in a round those cosigners
+/// sign.
+pub const PROTOCOL_VERSION_COSIGNER_STRATEGY: u64 = 7;

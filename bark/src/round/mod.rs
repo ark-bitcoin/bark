@@ -2302,6 +2302,7 @@ impl Wallet {
 			vtxo_requests,
 			unblinded_mailbox_id: Some(unblinded_mailbox_id.serialize()),
 			scheduled_height: scheduled_height.map(|h| h.into()),
+			cosigner_strategy: None,
 		}).await.context("error submitting round participation to server")?.into_inner();
 
 		let unlock_hash = UnlockHash::from_bytes(resp.unlock_hash)

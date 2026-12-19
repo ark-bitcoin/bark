@@ -29,6 +29,7 @@ use ark::{musig, ProtocolEncoding, Vtxo, VtxoId};
 use ark::arkoor::package::ArkoorPackageCosignRequest;
 use ark::mailbox::MailboxIdentifier;
 use ark::recovery::XpubRecoveryAuthorization;
+use ark::cosigner::CosignerStrategy;
 use ark::forfeit::HashLockedForfeitBundle;
 use ark::lightning::{
 	offer_request_amount, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, Preimage,
@@ -979,8 +980,13 @@ impl rpc::server::ArkService for Server {
 			});
 		}
 
+		let cosigner_strategy = req.cosigner_strategy
+			.map(|b| CosignerStrategy::deserialize(&b))
+			.transpose().badarg("invalid cosigner strategy")?
+			.unwrap_or_default();
+
 		let unlock_hash = self.register_delegated_round_participation(
-			inputs, outputs, req.scheduled_height.map(BlockHeight::new),
+			inputs, outputs, req.scheduled_height.map(BlockHeight::new), cosigner_strategy,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::RoundParticipationResponse {

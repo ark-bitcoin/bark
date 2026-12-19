@@ -6,6 +6,7 @@ use bitcoin::secp256k1::PublicKey;
 
 use ark::VtxoId;
 use ark::rounds::RoundSeq;
+use ark::cosigner::CosignerStrategy;
 use ark::vtxo::VtxoPolicyKind;
 use bitcoin_ext::BlockHeight;
 
@@ -310,6 +311,19 @@ pub struct CosignerSigned {
 	pub server_duration: Duration,
 }
 impl_slog!(CosignerSigned, DEBUG, "A cosigner signed the VTXO tree");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegatedParticipationWaitsForCosigners {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub unlock_hash: UnlockHash,
+	pub strategy: CosignerStrategy,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub server_duration: Duration,
+}
+impl_slog!(DelegatedParticipationWaitsForCosigners, DEBUG,
+	"A delegated participation sits out the attempt as its cosigners have no session"
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CosignerFailed {

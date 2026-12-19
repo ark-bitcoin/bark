@@ -30,6 +30,7 @@ use ark::rounds::{
 	RoundAttempt, RoundAttemptAttestation, RoundEvent, RoundFinished, RoundSeq, VtxoProposal,
 	RoundFailed,
 };
+use ark::cosigner::CosignerStrategy;
 use ark::tree::Tree;
 use ark::tree::signed::{
 	CachedSignedVtxoTree, HashlockVersion, UnlockHash, UnlockPreimage, UnsignedVtxoTree,
@@ -770,6 +771,18 @@ impl CollectingPayments {
 			));
 		}
 
+		let strategy = &participation.cosigner_strategy;
+		let configured = srv.cosigners.as_deref();
+		if !strategy.is_satisfied_by(|pk| configured.is_some_and(|c| c.is_configured(pk))) {
+			return Err(ProcessHarkParticipationError::BadParticipation(
+				anyhow!("this server can no longer meet cosigner strategy {}", strategy)
+			));
+		}
+		let sessions = &self.cosigner_sessions;
+		if !strategy.is_satisfied_by(|pk| sessions.iter().any(|s| s.cosigner.pubkey == *pk)) {
+			return Err(ProcessHarkParticipationError::CosignersUnavailable(strategy.clone()));
+		}
+
 		for output in &participation.outputs {
 			// A participation stored before the submit check existed would fail the whole round.
 			check_leaf_keys(&output.vtxo_request, None, self.round_data.server_pubkey, &[])
@@ -979,6 +992,13 @@ impl CollectingPayments {
 				Err(ProcessHarkParticipationError::CheckFailed(e)) => {
 					warn!("Skipping hArk round participation for unlock hash {} \
 						this round: {:#}", unlock_hash, e,
+					);
+					continue;
+				},
+				// stays pending for a later round
+				Err(ProcessHarkParticipationError::CosignersUnavailable(strategy)) => {
+					server_rslog!(DelegatedParticipationWaitsForCosigners, self.round_step,
+						unlock_hash, strategy,
 					);
 					continue;
 				},
@@ -1198,6 +1218,9 @@ enum ProcessHarkParticipationError {
 	/// The round could not verify the participation; it stays stored for a
 	/// later round.
 	CheckFailed(anyhow::Error),
+	/// The cosigners the participation requires have no session in this
+	/// attempt; it stays stored for a later round.
+	CosignersUnavailable(CosignerStrategy),
 }
 
 pub struct SigningVtxoTree {
@@ -2305,12 +2328,18 @@ impl Server {
 		inputs: Vec<DelegatedInput>,
 		outputs: Vec<StoredRoundOutput>,
 		scheduled_height: Option<BlockHeight>,
+		cosigner_strategy: CosignerStrategy,
 	) -> anyhow::Result<UnlockHash> {
 		if inputs.is_empty() {
 			return badarg!("invalid request: no inputs");
 		}
 		if inputs.len() > MAX_NB_ROUND_PARTICIPATION_INPUTS {
 			return badarg!("too many inputs, max is {}", MAX_NB_ROUND_PARTICIPATION_INPUTS);
+		}
+		let configured = self.cosigners.as_deref();
+		let strategy = &cosigner_strategy;
+		if !strategy.is_satisfied_by(|pk| configured.is_some_and(|c| c.is_configured(pk))) {
+			return badarg!("this server can't meet cosigner strategy {}", strategy);
 		}
 		if outputs.is_empty() {
 			return badarg!("invalid request: no outputs");
@@ -2411,7 +2440,7 @@ impl Server {
 		self.db.write(async |t| {
 			t.try_store_round_participation(
 				chain_tip, unlock_preimage, &input_ids, &outputs, scheduled_height,
-				user_agent.as_deref(),
+				user_agent.as_deref(), &cosigner_strategy,
 			).await
 		}).await?;
 

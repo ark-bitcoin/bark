@@ -9,6 +9,7 @@ use tokio_postgres::Row;
 use ark::{ProtocolEncoding, VtxoId, VtxoRequest};
 use ark::mailbox::MailboxIdentifier;
 use ark::rounds::{RoundId, RoundSeq};
+use ark::cosigner::CosignerStrategy;
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec, UnlockHash, UnlockPreimage};
 use bitcoin_ext::BlockHeight;
 
@@ -56,6 +57,8 @@ pub struct StoredRoundParticipation {
 	/// The raw `x-user-agent` of the client that submitted the
 	/// participation, [None] if it sent none.
 	pub user_agent: Option<String>,
+	/// The cosigners that have to sign the round.
+	pub cosigner_strategy: CosignerStrategy,
 }
 
 #[derive(Debug, Clone)]
