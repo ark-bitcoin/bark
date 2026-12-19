@@ -188,6 +188,7 @@ fn empty_round_state() -> RoundState {
 			inputs: vec![],
 			outputs: vec![],
 			unblinded_mailbox_id: None,
+			cosigner_strategy: ark::cosigner::CosignerStrategy::Unrestricted,
 		},
 		flow: RoundFlowState::InteractivePending,
 		new_vtxos: vec![],

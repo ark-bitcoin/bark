@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
+use ark::cosigner::CosignerStrategy;
 use ark::vtxo::{TransitionKind, VtxoValidationError};
 use bdk_esplora::esplora_client::Amount;
 use bip39::rand;
@@ -39,6 +40,7 @@ use server_rpc::{
 	protos, ServerConnection, StatusExt, TryFromBytes, MAX_NB_FORFEIT_NONCE_IDS,
 	MAX_NB_ROUND_PARTICIPATION_INPUTS,
 };
+use server_rpc::pver::PROTOCOL_VERSION_COSIGNER_STRATEGY;
 
 use crate::import::ImportVtxoArgs;
 use crate::movement::manager::OnDropStatus;
@@ -75,6 +77,10 @@ pub struct RoundParticipation {
 	/// Optional mailbox identifier for round completion notification
 	#[serde(default, skip_serializing_if = "Option::is_none", with = "ark::encode::serde::opt")]
 	pub unblinded_mailbox_id: Option<ark::mailbox::MailboxIdentifier>,
+	/// The cosigners a delegated participation requires. An unrestricted
+	/// one takes the wallet's configured strategy.
+	#[serde(default, skip_serializing_if = "CosignerStrategy::is_unrestricted")]
+	pub cosigner_strategy: CosignerStrategy,
 }
 
 impl RoundParticipation {
@@ -714,6 +720,9 @@ impl RoundState {
 				// once it is spent, exited or gone, not merely locked: a lock
 				// can still be released. The server dropped the participation:
 				// drop it here too, and let the refresh schedule take the rest.
+				// The schedule gives the rest the configured cosigner strategy,
+				// so a participation with another one stays, and the schedule
+				// resubmits the rest with its strategy and replaces it.
 				//
 				// NB: only while some inputs remain, or while the participation
 				// is scheduled past the tip. Losing every input is otherwise
@@ -726,6 +735,16 @@ impl RoundState {
 				let before_height = scheduled_height.is_some_and(|h| h > tip);
 				let lost = wallet.gone_vtxos(&self.participation.inputs).await?;
 				let all_lost = lost.len() == self.participation.inputs.len();
+				let other_cosigners =
+					self.participation.cosigner_strategy != wallet.config().cosigner_strategy;
+				if !lost.is_empty() && !all_lost && other_cosigners {
+					debug!("Delegated round participation lost {} of its {} input(s); \
+						leaving the rest to the refresh schedule",
+						lost.len(), self.participation.inputs.len(),
+					);
+					wallet.refresh_manager().mark_dirty();
+					return Ok(SyncStep::Done(RoundStatus::Pending));
+				}
 				if !lost.is_empty() && (!all_lost || before_height) {
 					info!("Delegated round participation lost {} of its {} input(s); \
 						dropping it so the rest gets rescheduled",
@@ -2199,7 +2218,28 @@ impl Wallet {
 	/// pending participation with one of the same inputs, this submission replaces it, and
 	/// the round state of the older one fails on its next sync. To see which VTXOs already
 	/// have a pending participation, read the inputs of [Wallet::pending_round_states].
+	///
+	/// An unrestricted cosigner strategy takes the configured one, and one that differs from
+	/// a configured strategy that requires cosigners is refused.
 	pub async fn join_delegated_round(
+		&self,
+		mut participation: RoundParticipation,
+		movement_kind: Option<RoundMovement>,
+		scheduled_height: Option<BlockHeight>,
+	) -> anyhow::Result<StoredRoundState<Unlocked>> {
+		// dropping a caller's strategy would silently remove its protection
+		let configured = &self.inner.config.cosigner_strategy;
+		if participation.cosigner_strategy.is_unrestricted() {
+			participation.cosigner_strategy = configured.clone();
+		} else if !configured.is_unrestricted() && participation.cosigner_strategy != *configured {
+			bail!("the participation's cosigner strategy differs from the configured one");
+		}
+		self.submit_delegated_participation(participation, movement_kind, scheduled_height).await
+	}
+
+	/// [Wallet::join_delegated_round] with the participation's cosigner
+	/// strategy as it is, whatever the configured one.
+	pub(crate) async fn submit_delegated_participation(
 		&self,
 		participation: RoundParticipation,
 		movement_kind: Option<RoundMovement>,
@@ -2264,6 +2304,17 @@ impl Wallet {
 	) -> anyhow::Result<StoredRoundState<Unlocked>> {
 		let (mut srv, _) = self.require_server().await?;
 
+		if !participation.cosigner_strategy.is_unrestricted() {
+			// An older server, such as a rolled back one, would drop the strategy
+			// without a word and doesn't check the version of a request.
+			let fresh = srv.handshake_pver().await
+				.context("failed to check the server's protocol version")?;
+			if srv.pver().await.min(fresh) < PROTOCOL_VERSION_COSIGNER_STRATEGY {
+				bail!("the server doesn't support cosigner strategies, \
+					which this wallet requires for delegated refreshes");
+			}
+		}
+
 		// Get mailbox identifier for VTXO delivery
 		let unblinded_mailbox_id = self.mailbox_identifier();
 
@@ -2302,7 +2353,7 @@ impl Wallet {
 			vtxo_requests,
 			unblinded_mailbox_id: Some(unblinded_mailbox_id.serialize()),
 			scheduled_height: scheduled_height.map(|h| h.into()),
-			cosigner_strategy: None,
+			cosigner_strategy: Some(participation.cosigner_strategy.serialize()),
 		}).await.context("error submitting round participation to server")?.into_inner();
 
 		let unlock_hash = UnlockHash::from_bytes(resp.unlock_hash)
@@ -2454,6 +2505,7 @@ impl Wallet {
 			inputs,
 			outputs,
 			unblinded_mailbox_id: Some(self.mailbox_identifier()),
+			cosigner_strategy: CosignerStrategy::Unrestricted,
 		};
 
 		// The participation is rebuilt from server data, so nothing else bounds
@@ -3110,6 +3162,7 @@ mod test {
 			inputs: vec![],
 			outputs: vec![output.clone()],
 			unblinded_mailbox_id: None,
+			cosigner_strategy: CosignerStrategy::Unrestricted,
 		};
 
 		// The leaf locked by the other hash comes first and matches our output
@@ -3188,6 +3241,7 @@ mod test {
 			inputs: vec![ark::test_util::VTXO_VECTORS.board_vtxo.clone()],
 			outputs,
 			unblinded_mailbox_id: None,
+			cosigner_strategy: CosignerStrategy::Unrestricted,
 		};
 		#[allow(deprecated)]
 		let ark_info = ArkInfo {

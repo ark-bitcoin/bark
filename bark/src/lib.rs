@@ -2612,6 +2612,7 @@ impl Wallet {
 			inputs: vtxos,
 			outputs: vec![req],
 			unblinded_mailbox_id: None,
+			cosigner_strategy: ark::cosigner::CosignerStrategy::Unrestricted,
 		}))
 	}
 
