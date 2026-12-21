@@ -78,6 +78,10 @@ impl Watchmand {
 	}
 
 	/// Gracefully shutdown bitcoind associated with this server.
+	///
+	/// By default this is the test's bitcoind, so this stops the node of every
+	/// daemon in the test. Build the watchmand with `own_bitcoind()` to stop
+	/// only its own node.
 	pub async fn shutdown_bitcoind(&self) {
 		self.inner.bitcoind.stop().await.expect("error stopping bitcoind");
 	}
