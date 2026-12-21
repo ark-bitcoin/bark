@@ -154,19 +154,19 @@ struct CreateOpts {
 
 	/// The path to the bitcoind rpc cookie file.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	bitcoind_cookie: Option<String>,
 
 	/// The bitcoind RPC username.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	bitcoind_user: Option<String>,
 
 	/// The bitcoind RPC password.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	bitcoind_pass: Option<String>,
 
@@ -331,11 +331,14 @@ enum Command {
 		/// Refresh VTXOs that expire within this number of hours
 		#[arg(long)]
 		threshold_hours: Option<u32>,
-		/// Force refresh all VTXOs regardless of expiry height
+		/// Force refresh all VTXOs regardless of expiry height. Without
+		/// --delegated, this takes as many VTXOs as one round participation
+		/// holds, soonest expiry first
 		#[arg(long)]
 		all: bool,
 		/// Force refresh all VTXOs that have some counterparty risk,
-		/// regardless of expiry height
+		/// regardless of expiry height, as many as one round participation
+		/// holds, soonest expiry first
 		#[arg(long)]
 		counterparty: bool,
 		/// Perform the refresh in delegated (non-interactive) mode

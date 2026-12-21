@@ -111,19 +111,19 @@ pub struct ConfigOpts {
 
 	/// The path to the bitcoind rpc cookie file.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	pub bitcoind_cookie: Option<String>,
 
 	/// The bitcoind RPC username.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	pub bitcoind_user: Option<String>,
 
 	/// The bitcoind RPC password.
 	///
-	/// Only used with `bitcoind_address`.
+	/// Only used with `--bitcoind`.
 	#[arg(long)]
 	pub bitcoind_pass: Option<String>,
 
