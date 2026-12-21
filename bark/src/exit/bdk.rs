@@ -83,7 +83,11 @@ impl Exit {
 				tx
 			};
 			let exit_txid = req.exit_tx.compute_txid();
-			self.provide_cpfp_tx(wallet, exit_txid, child_tx).await?;
+			let child_txid = child_tx.compute_txid();
+			if !self.try_provide_cpfp_tx(wallet, exit_txid, child_tx).await? {
+				// The network rejected the CPFP, so free its wallet inputs for the next one.
+				onchain_arc.write().await.evict_tx(child_txid).await?;
+			}
 		}
 
 		self.progress_exits(wallet).await

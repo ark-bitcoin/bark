@@ -990,13 +990,25 @@ impl Exit {
 		exit_txid: Txid,
 		child_tx: Transaction,
 	) -> anyhow::Result<(), ExitError> {
+		self.try_provide_cpfp_tx(wallet, exit_txid, child_tx).await?;
+		Ok(())
+	}
+
+	/// Like [Exit::provide_cpfp_tx], but returns `false` when the child was rejected
+	/// and not stored.
+	pub(crate) async fn try_provide_cpfp_tx(
+		&self,
+		wallet: &Wallet,
+		exit_txid: Txid,
+		child_tx: Transaction,
+	) -> anyhow::Result<bool, ExitError> {
 		let origin = ExitTxOrigin::Wallet { confirmed_in: None };
 		let mut guard = self.inner.write().await;
 		let inner = &mut *guard;
 
 		// Broadcast the package first and only commit the child if it's accepted
 		if !inner.tx_manager.broadcast_and_set_child(exit_txid, child_tx, origin).await? {
-			return Ok(());
+			return Ok(false);
 		}
 
 		for ev in inner.exit_vtxos.iter_mut() {
@@ -1010,7 +1022,7 @@ impl Exit {
 			}
 		}
 
-		Ok(())
+		Ok(true)
 	}
 
 	/// Lists all exits that are claimable
