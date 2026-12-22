@@ -662,6 +662,10 @@ message RoundParticipationRequest {
 	// this height and no round includes the participation before it.
 	// If omitted, the refresh happens in the next round.
 	optional uint32 scheduled_height = 5;
+	// The cosigners the participation requires, an encoded
+	// CosignerStrategy. The server only includes the participation in a round
+	// those cosigners sign. If omitted, the participation is unrestricted.
+	optional bytes cosigner_strategy = 6;
 }
 
 message RoundParticipationResponse {

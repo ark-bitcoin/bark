@@ -21,6 +21,7 @@ pub mod musig;
 pub mod offboard;
 pub mod recovery;
 pub mod rounds;
+pub mod cosigner;
 pub mod message;
 pub mod tree;
 pub mod vtxo;

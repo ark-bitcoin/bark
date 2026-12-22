@@ -1,0 +1,7 @@
+- Let delegated participations require cosigners
+  A delegated participation can carry a cosigner strategy, and the server only
+  includes it in a round attempt those cosigners sign. A participation whose
+  cosigners can't sign an attempt stays pending instead of being rejected,
+  and a strategy the configured cosigners can't meet is refused. Protocol
+  version 7 tells clients the server takes cosigner strategies.
+  [#2946](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2946)

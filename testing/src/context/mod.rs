@@ -708,6 +708,7 @@ impl TestContext {
 			offboard_lost_tx_grace_period_secs: 3600,
 			change_vtxo_split_factor: 2,
 			vtxo_key_gap_limit: bark::DEFAULT_VTXO_KEY_GAP_LIMIT,
+			cosigner_strategy: ark::cosigner::CosignerStrategy::Unrestricted,
 			daemon: bark::DaemonConfig {
 				sync_interval_secs: 3,
 				manual_sync: false,

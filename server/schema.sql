@@ -1483,7 +1483,8 @@ CREATE TABLE public.round_participation (
     created_at timestamp without time zone NOT NULL,
     forfeited_at timestamp with time zone,
     scheduled_height integer,
-    user_agent text
+    user_agent text,
+    cosigner_strategy text
 );
 
 

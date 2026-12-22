@@ -1,0 +1,12 @@
+- Let delegated refreshes require cosigners
+  The `cosigner_strategy` and `cosigner_pubkeys` config options name the
+  cosigners that have to sign the rounds of the wallet's delegated refreshes,
+  for example `cosigner_strategy = "require-one"` and
+  `cosigner_pubkeys = ["02…"]`. The default, `unrestricted`, requires none. A
+  server below protocol version 7 would ignore a strategy, so the wallet
+  refuses a refresh that requires cosigners up front. A `RoundParticipation`
+  can also carry its own `cosigner_strategy`; one that differs from a
+  configured strategy that requires cosigners is refused. A refresh the wallet
+  resubmits keeps the strategy it was first submitted with, also after the
+  configured one changed.
+  [#2946](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2946)

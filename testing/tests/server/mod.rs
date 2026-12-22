@@ -1945,6 +1945,7 @@ async fn bad_round_input() {
 		}],
 		unblinded_mailbox_id: None,
 		scheduled_height: None,
+		cosigner_strategy: None,
 	}).ready().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	assert!(err.message().contains("too many inputs"), "[{}]: {}", err.code(), err.message());
@@ -2031,6 +2032,7 @@ async fn delegated_round_refuses_invalid_attestation() {
 			vtxo_requests: outputs.iter().map(protos::VtxoRequest::from).collect(),
 			unblinded_mailbox_id: None,
 			scheduled_height: None,
+			cosigner_strategy: None,
 		}
 	};
 	let mut rpc = srv.get_public_rpc().await;
@@ -2779,6 +2781,7 @@ async fn scheduled_height_must_not_poison_round_loading() {
 			vtxo_requests: vec![],
 			unblinded_mailbox_id: None,
 			scheduled_height: Some(u32::MAX),
+			cosigner_strategy: None,
 		},
 	).await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "{}", err.message());
@@ -2807,6 +2810,7 @@ async fn scheduled_height_must_not_poison_round_loading() {
 			vtxo_requests: outputs.iter().map(protos::VtxoRequest::from).collect(),
 			unblinded_mailbox_id: None,
 			scheduled_height: None,
+			cosigner_strategy: None,
 		},
 	).await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "{}", err.message());

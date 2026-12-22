@@ -281,21 +281,30 @@ impl Wallet {
 			})
 			.collect();
 
-		let pending = round_states.into_iter()
-			.filter_map(|stored| match stored.state().flow {
-				RoundFlowState::NonInteractivePending { scheduled_height, .. } => {
-					Some(PendingParticipation {
-						state_id: stored.id(),
-						inputs: stored.state().participation().inputs.iter()
-							.map(|v| v.id()).collect(),
-						height: scheduled_height,
-					})
-				},
-				_ => None,
-			})
-			.collect();
+		let mut pending = Vec::new();
+		for stored in round_states {
+			let RoundFlowState::NonInteractivePending { scheduled_height, .. } = stored.state().flow
+			else {
+				continue;
+			};
+			let participation = stored.state().participation();
+			let gone = self.gone_vtxos(&participation.inputs).await?;
+			pending.push(PendingParticipation {
+				state_id: stored.id(),
+				inputs: participation.inputs.iter().map(|v| v.id()).collect(),
+				height: scheduled_height,
+				dropped: !gone.is_empty() && gone.len() < participation.inputs.len(),
+				cosigner_strategy: participation.cosigner_strategy.clone(),
+			});
+		}
 
-		Ok(WalletSnapshot { vtxos, pending, tip, cfg: self.planner_config(&ark_info) })
+		Ok(WalletSnapshot {
+			vtxos,
+			pending,
+			tip,
+			cfg: self.planner_config(&ark_info),
+			cosigner_strategy: self.inner.config.cosigner_strategy.clone(),
+		})
 	}
 
 	/// Make the server hold the scheduled refreshes the planner wants.
@@ -675,15 +684,18 @@ impl Wallet {
 		Ok(report)
 	}
 
-	/// Submit one planned participation to the server. This checks again
-	/// that the inputs are spendable.
+	/// Submit one planned participation to the server, with its own cosigner
+	/// strategy: a resubmission keeps the one it was first submitted with,
+	/// also after the configured one changed. This checks again that the
+	/// inputs are spendable.
 	async fn submit_planned_participation(
 		&self,
 		planned: &PlannedParticipation,
 	) -> anyhow::Result<RoundStateId> {
-		let participation = self.inner_build_refresh_participation(
+		let mut participation = self.inner_build_refresh_participation(
 			planned.inputs.iter().copied(), planned.height,
 		).await?.context("a scheduled refresh needs at least one input")?;
+		participation.cosigner_strategy = planned.cosigner_strategy.clone();
 		match planned.height {
 			Some(h) => debug!("Scheduling a delegated refresh of {} VTXO(s) at height {}",
 				planned.inputs.len(), h),
@@ -693,7 +705,8 @@ impl Wallet {
 		// A scheduled refresh gets its movement once the server has run it.
 		// A refresh for the next round is an action taken now.
 		let movement = planned.height.is_none().then_some(RoundMovement::Refresh);
-		let state = self.join_delegated_round(participation, movement, planned.height).await?;
+		let state = self.submit_delegated_participation(participation, movement, planned.height)
+			.await?;
 		Ok(state.id())
 	}
 

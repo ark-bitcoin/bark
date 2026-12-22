@@ -11,6 +11,7 @@
 mod arkoor;
 mod balance;
 mod board;
+mod cosigners;
 mod exit;
 mod htlc;
 mod import;

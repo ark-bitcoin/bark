@@ -18,6 +18,7 @@ use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::board::UncheckedBoardParams;
+use ark::cosigner::CosignerStrategy;
 use ark::vtxo::Full;
 use ark::mailbox::MailboxIdentifier;
 use ark::tree::signed::{UnlockHash, VtxoTreeSpec};
@@ -303,8 +304,14 @@ struct SerdeRoundParticipation<'a> {
 	#[serde(with = "ark::encode::serde::cow::vec")]
 	inputs: Cow<'a, [Vtxo<Full>]>,
 	outputs: Vec<SerdeVtxoRequest<'a>>,
-	#[serde(default, skip_serializing_if = "Option::is_none", with = "ark::encode::serde::opt")]
+	// NB rmp_serde writes fields positionally, so only the last field can be
+	// skipped: a skipped field would shift the ones after it
+	#[serde(default, with = "ark::encode::serde::opt")]
 	unblinded_mailbox_id: Option<MailboxIdentifier>,
+	// None when unrestricted: the compat tests run older bark on wallets the
+	// current library wrote, and older bark can't read a longer record
+	#[serde(default, skip_serializing_if = "Option::is_none", with = "ark::encode::serde::opt")]
+	cosigner_strategy: Option<CosignerStrategy>,
 }
 
 impl<'a> From<&'a RoundParticipation> for SerdeRoundParticipation<'a> {
@@ -313,6 +320,8 @@ impl<'a> From<&'a RoundParticipation> for SerdeRoundParticipation<'a> {
 			inputs: Cow::Borrowed(&v.inputs),
 			outputs: v.outputs.iter().map(|v| v.into()).collect(),
 			unblinded_mailbox_id: v.unblinded_mailbox_id,
+			cosigner_strategy: (!v.cosigner_strategy.is_unrestricted())
+				.then(|| v.cosigner_strategy.clone()),
 		}
 	}
 }
@@ -323,6 +332,7 @@ impl<'a> From<SerdeRoundParticipation<'a>> for RoundParticipation {
 			inputs: v.inputs.into_owned(),
 			outputs: v.outputs.into_iter().map(|v| v.into()).collect(),
 			unblinded_mailbox_id: v.unblinded_mailbox_id,
+			cosigner_strategy: v.cosigner_strategy.unwrap_or_default(),
 		}
 	}
 }
@@ -554,12 +564,21 @@ impl<'a> From<SerdeRoundState<'a>> for RoundState {
 
 #[cfg(test)]
 mod test {
+	use std::borrow::Cow;
+	use std::str::FromStr;
+
+	use bitcoin::secp256k1::PublicKey;
 	use bitcoin_ext::BlockHeight;
 
+	use ark::Vtxo;
+	use ark::cosigner::CosignerStrategy;
+	use ark::mailbox::MailboxIdentifier;
+	use ark::vtxo::Full;
+
 	use crate::exit::{ExitState, ExitTxOrigin};
-	use crate::round::RoundFlowState;
+	use crate::round::{RoundFlowState, RoundParticipation};
 	use crate::vtxo::VtxoState;
-	use super::{SerdeAttemptState, SerdeRoundFlowState};
+	use super::{SerdeAttemptState, SerdeRoundFlowState, SerdeRoundParticipation, SerdeVtxoRequest};
 
 	#[test]
 	/// Each struct stored as JSON in the database should have test to check for backwards compatibility
@@ -658,6 +677,59 @@ mod test {
 		rmp_serde::from_slice::<SerdeAttemptState>(
 			&Vec::<u8>::from_hex(serialised).unwrap(),
 		).unwrap();
+	}
+
+	/// [SerdeRoundParticipation] before it had a `cosigner_strategy`.
+	#[derive(Serialize, Deserialize)]
+	struct LegacySerdeRoundParticipation<'a> {
+		#[serde(with = "ark::encode::serde::cow::vec")]
+		inputs: Cow<'a, [Vtxo<Full>]>,
+		outputs: Vec<SerdeVtxoRequest<'a>>,
+		#[serde(default, skip_serializing_if = "Option::is_none", with = "ark::encode::serde::opt")]
+		unblinded_mailbox_id: Option<MailboxIdentifier>,
+	}
+
+	/// `SerdeRoundParticipation` gained a trailing `cosigner_strategy` field,
+	/// written with `rmp_serde` like the rest of the round state. Older
+	/// records are shorter arrays and still read, and older bark still reads
+	/// an unrestricted participation, which the compat tests need.
+	#[test]
+	fn test_serialized_round_participation_cosigner_strategy() {
+		let cosigner = PublicKey::from_str(
+			"02bbaeff9dc50394a21886a2cf2018fce2e3a215032ba4f0ff9bb7b37c52614605",
+		).unwrap();
+		let strategy = CosignerStrategy::RequireOne { cosigner };
+		for unblinded_mailbox_id in [None, Some(MailboxIdentifier::from_pubkey(cosigner))] {
+			let legacy = rmp_serde::to_vec(&LegacySerdeRoundParticipation {
+				inputs: Cow::Owned(vec![]),
+				outputs: vec![],
+				unblinded_mailbox_id,
+			}).unwrap();
+			let read = rmp_serde::from_slice::<SerdeRoundParticipation>(&legacy).unwrap();
+			assert_eq!(read.unblinded_mailbox_id, unblinded_mailbox_id);
+			assert_eq!(read.cosigner_strategy, None);
+
+			for cosigner_strategy in [CosignerStrategy::Unrestricted, strategy.clone()] {
+				let part = RoundParticipation {
+					inputs: vec![],
+					outputs: vec![],
+					unblinded_mailbox_id,
+					cosigner_strategy: cosigner_strategy.clone(),
+				};
+				let bytes = rmp_serde::to_vec(&SerdeRoundParticipation::from(&part)).unwrap();
+				let back = RoundParticipation::from(
+					rmp_serde::from_slice::<SerdeRoundParticipation>(&bytes).unwrap(),
+				);
+				assert_eq!(back.unblinded_mailbox_id, unblinded_mailbox_id);
+				assert_eq!(back.cosigner_strategy, cosigner_strategy);
+
+				if cosigner_strategy.is_unrestricted() {
+					let old = rmp_serde::from_slice::<LegacySerdeRoundParticipation>(&bytes)
+						.unwrap();
+					assert_eq!(old.unblinded_mailbox_id, unblinded_mailbox_id);
+				}
+			}
+		}
 	}
 
 	/// `NonInteractivePending` gained a trailing `scheduled_height` field. Since

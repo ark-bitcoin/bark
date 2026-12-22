@@ -94,6 +94,7 @@ async fn delegated_participation_without_mailbox_id_is_refused() {
 			vtxo_requests: vec![],
 			unblinded_mailbox_id: None,
 			scheduled_height: None,
+			cosigner_strategy: None,
 		}).await.expect_err("participation without mailbox id");
 	assert_eq!(status.code(), tonic::Code::InvalidArgument, "{status}");
 	assert!(status.message().contains("unblinded mailbox id"), "{status}");

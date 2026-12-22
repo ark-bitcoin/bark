@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use bitcoin::{FeeRate, Network};
 
+use ark::cosigner::CosignerStrategy;
 use bitcoin_ext::BlockDelta;
 
 use crate::chain::ChainSourceSpec;
@@ -445,6 +446,22 @@ pub struct Config {
 	/// Default: 250
 	pub vtxo_key_gap_limit: u32,
 
+	/// The cosigners this wallet wants in the rounds of its delegated
+	/// refreshes. The config file names the kind of strategy and the
+	/// cosigners' public keys:
+	///
+	/// ```toml
+	/// cosigner_strategy = "require-one"
+	/// cosigner_pubkeys = ["02…"]
+	/// ```
+	///
+	/// When it requires cosigners, the server only includes a delegated
+	/// refresh in a round they sign, and has to support cosigner strategies.
+	///
+	/// Default: `unrestricted`, which requires no cosigner
+	#[serde(flatten, with = "cosigner_strategy_options")]
+	pub cosigner_strategy: CosignerStrategy,
+
 	/// The daemon settings, the `[daemon]` table of the config file.
 	#[serde(default)]
 	pub daemon: DaemonConfig,
@@ -481,6 +498,7 @@ impl Config {
 			offboard_lost_tx_grace_period_secs: 3600,
 			change_vtxo_split_factor: 2,
 			vtxo_key_gap_limit: DEFAULT_VTXO_KEY_GAP_LIMIT,
+			cosigner_strategy: CosignerStrategy::Unrestricted,
 			daemon: DaemonConfig::default(),
 		};
 
@@ -612,6 +630,44 @@ impl Config {
 	}
 }
 
+/// [Config::cosigner_strategy] as two plain options, `cosigner_strategy`
+/// for its kind and `cosigner_pubkeys`. An unrestricted strategy writes
+/// nothing: the defaults load under the config file, and a written one would
+/// turn a missing `cosigner_strategy` next to `cosigner_pubkeys` into a
+/// count error.
+mod cosigner_strategy_options {
+	use bitcoin::secp256k1::PublicKey;
+	use serde::{Deserialize, Deserializer, Serialize, Serializer};
+	use serde::de::Error;
+
+	use ark::cosigner::{CosignerStrategy, CosignerStrategyKind};
+
+	#[derive(Serialize, Deserialize)]
+	struct Options {
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		cosigner_strategy: Option<CosignerStrategyKind>,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		cosigner_pubkeys: Vec<PublicKey>,
+	}
+
+	pub fn serialize<S: Serializer>(strategy: &CosignerStrategy, s: S) -> Result<S::Ok, S::Error> {
+		Options {
+			cosigner_strategy: (!strategy.is_unrestricted()).then(|| strategy.kind()),
+			cosigner_pubkeys: strategy.cosigners().to_vec(),
+		}.serialize(s)
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CosignerStrategy, D::Error> {
+		let opts = Options::deserialize(d)?;
+		match opts.cosigner_strategy {
+			Some(kind) => CosignerStrategy::new(kind, &opts.cosigner_pubkeys)
+				.map_err(D::Error::custom),
+			None if opts.cosigner_pubkeys.is_empty() => Ok(CosignerStrategy::Unrestricted),
+			None => Err(D::Error::custom("cosigner_pubkeys needs a cosigner_strategy")),
+		}
+	}
+}
+
 #[cfg(test)]
 mod test {
 	use super::*;
@@ -645,6 +701,52 @@ mod test {
 			esplora_address = \"http://127.0.0.1:3002\"\n\
 		").expect("a config with the removed access token should load");
 		assert_eq!(config.server_address, "http://127.0.0.1:3535");
+	}
+
+	#[test]
+	fn config_file_with_a_cosigner_strategy() {
+		let cosigner = "02bbaeff9dc50394a21886a2cf2018fce2e3a215032ba4f0ff9bb7b37c52614605";
+		let load = |options: &str| Config::load_str(Network::Regtest, &format!("\
+			server_address = \"http://127.0.0.1:3535\"\n\
+			esplora_address = \"http://127.0.0.1:3002\"\n\
+			{options}\
+		"));
+
+		let strategy = CosignerStrategy::RequireOne { cosigner: cosigner.parse().unwrap() };
+		let config = load(&format!("\
+			cosigner_strategy = \"require-one\"\n\
+			cosigner_pubkeys = [\"{cosigner}\"]\n\
+		")).expect("the config should load");
+		assert_eq!(config.cosigner_strategy, strategy);
+		assert_eq!(load("").unwrap().cosigner_strategy, CosignerStrategy::Unrestricted);
+		let unrestricted = load("cosigner_strategy = \"unrestricted\"\n").unwrap();
+		assert_eq!(unrestricted.cosigner_strategy, CosignerStrategy::Unrestricted);
+
+		// written the same way, as the defaults are
+		for config in [config, unrestricted] {
+			let written = config::Config::try_from(&config).unwrap()
+				.try_deserialize::<Config>().unwrap();
+			assert_eq!(written.cosigner_strategy, config.cosigner_strategy);
+		}
+
+		for (options, error) in [
+			(format!("cosigner_pubkeys = [\"{cosigner}\"]\n"), "needs a cosigner_strategy"),
+			("cosigner_strategy = \"require-one\"\n".into(), "takes exactly one cosigner, got 0"),
+			(
+				format!("cosigner_strategy = \"require-one\"\n\
+					cosigner_pubkeys = [\"{cosigner}\", \"{cosigner}\"]\n"),
+				"takes exactly one cosigner, got 2",
+			),
+			(
+				format!("cosigner_strategy = \"unrestricted\"\n\
+					cosigner_pubkeys = [\"{cosigner}\"]\n"),
+				"takes no cosigners, got 1",
+			),
+			("cosigner_strategy = \"require-all\"\n".into(), "require-all"),
+		] {
+			let err = load(&options).expect_err(&options);
+			assert!(format!("{err:#}").contains(error), "{options}: {err:#}");
+		}
 	}
 
 	/// An out-of-range gap limit is refused when the config loads, rather than

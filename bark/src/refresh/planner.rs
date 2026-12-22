@@ -15,12 +15,16 @@
 //!
 //! Each planned participation has a single output, so its inputs stay under
 //! the server's input cap and their sum under the most one output may hold.
+//!
+//! A VTXO only moves between participations requiring the same cosigners,
+//! unless a request names it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bitcoin::Amount;
 
 use ark::VtxoId;
+use ark::cosigner::CosignerStrategy;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
 use crate::persist::models::RoundStateId;
@@ -78,6 +82,10 @@ pub struct PendingParticipation {
 	pub inputs: Vec<VtxoId>,
 	/// The height it is scheduled for; `None` for the next round.
 	pub height: Option<BlockHeight>,
+	/// Some of its inputs, not all, are spent, exited or gone, so the server
+	/// dropped it.
+	pub dropped: bool,
+	pub cosigner_strategy: CosignerStrategy,
 }
 
 /// What the wallet holds and what the server has pending, at one chain tip.
@@ -87,6 +95,8 @@ pub struct WalletSnapshot {
 	pub pending: Vec<PendingParticipation>,
 	pub tip: BlockHeight,
 	pub cfg: PlannerConfig,
+	/// The strategy of a new participation: the configured one.
+	pub cosigner_strategy: CosignerStrategy,
 }
 
 /// What a caller asks for: these VTXOs, refreshed this way.
@@ -134,21 +144,19 @@ pub struct PlannedParticipation {
 	/// drops them when it accepts this one. Two planned participations can
 	/// name the same one.
 	pub supersedes: Vec<RoundStateId>,
+	pub cosigner_strategy: CosignerStrategy,
 }
 
 impl PlannedParticipation {
-	/// A participation to submit, replacing nothing yet.
-	fn new(inputs: Vec<VtxoId>, height: Option<BlockHeight>) -> PlannedParticipation {
-		PlannedParticipation { inputs, height, matches: None, supersedes: Vec::new() }
-	}
-
-	/// The participation the pending state `id` already is.
-	fn matching(
-		inputs: Vec<VtxoId>,
-		height: Option<BlockHeight>,
-		id: RoundStateId,
-	) -> PlannedParticipation {
-		PlannedParticipation { inputs, height, matches: Some(id), supersedes: Vec::new() }
+	/// The participation a pending one already is.
+	fn matching(pending: &PendingParticipation) -> PlannedParticipation {
+		PlannedParticipation {
+			inputs: pending.inputs.clone(),
+			height: pending.height,
+			matches: Some(pending.state_id),
+			supersedes: Vec::new(),
+			cosigner_strategy: pending.cosigner_strategy.clone(),
+		}
 	}
 
 	/// Whether this participation must be submitted to the server.
@@ -314,6 +322,7 @@ struct OpenParticipation {
 	height: Option<BlockHeight>,
 	span: Span,
 	changed: bool,
+	cosigner_strategy: CosignerStrategy,
 }
 
 /// Unassigned VTXOs close in expiry, scheduled together.
@@ -413,7 +422,7 @@ impl<'a> Planner<'a> {
 		};
 		let frozen = snapshot.pending.iter()
 			.filter(|p| planner.is_frozen(p))
-			.map(|p| PlannedParticipation::matching(p.inputs.clone(), p.height, p.state_id))
+			.map(PlannedParticipation::matching)
 			.collect();
 		Planner { frozen, ..planner }
 	}
@@ -452,12 +461,12 @@ impl<'a> Planner<'a> {
 	}
 
 	/// Whether a pending participation is frozen: close enough to its height
-	/// that a round may hold it, so it keeps all its inputs. A displaced one is
-	/// gone on the server, so it is never frozen. An interactive or delegated
-	/// request naming one of its inputs opens it up: the server drops it on
-	/// accepting the request, so its other inputs are resubmitted.
+	/// that a round may hold it, so it keeps all its inputs. A displaced or
+	/// dropped one is gone on the server, so it is never frozen. An interactive
+	/// or delegated request naming one of its inputs opens it up: the server
+	/// drops it on accepting the request, so its other inputs are resubmitted.
 	fn is_frozen(&self, p: &PendingParticipation) -> bool {
-		self.snapshot.is_frozen(p.height) && !self.displaced(p) && !(
+		self.snapshot.is_frozen(p.height) && !self.displaced(p) && !p.dropped && !(
 			self.immediate_request.is_some()
 				&& p.inputs.iter().any(|id| self.requested.contains(id))
 		)
@@ -480,6 +489,22 @@ impl<'a> Planner<'a> {
 		self.frozen.iter().flat_map(|p| p.inputs.iter().copied()).collect()
 	}
 
+	/// A participation to submit, replacing nothing yet, with the configured
+	/// cosigner strategy.
+	fn new_participation(
+		&self,
+		inputs: Vec<VtxoId>,
+		height: Option<BlockHeight>,
+	) -> PlannedParticipation {
+		PlannedParticipation {
+			inputs,
+			height,
+			matches: None,
+			supersedes: Vec::new(),
+			cosigner_strategy: self.snapshot.cosigner_strategy.clone(),
+		}
+	}
+
 	/// Next-round participations for `ids`, in order, split into runs within
 	/// the input and amount caps. A VTXO over the amount cap alone gets its
 	/// own run.
@@ -497,7 +522,7 @@ impl<'a> Planner<'a> {
 				_ => runs.push((vec![*id], a)),
 			}
 		}
-		runs.into_iter().map(|(run, _)| PlannedParticipation::new(run, None)).collect()
+		runs.into_iter().map(|(run, _)| self.new_participation(run, None)).collect()
 	}
 
 	/// Sort the VTXOs no participation holds yet, soonest expiry first. One
@@ -592,6 +617,7 @@ impl Draft {
 				inputs: survivors,
 				height: pending.height,
 				span,
+				cosigner_strategy: pending.cosigner_strategy.clone(),
 			});
 		}
 		// Back in ascending id order, which the joins prefer on ties.
@@ -604,11 +630,12 @@ impl Draft {
 	///
 	/// They are the requested VTXOs, the must-refresh ones, and, once that set
 	/// is not empty, the should-refresh ones. Inputs of frozen participations
-	/// stay where they are. An interactive request ends up as a single
-	/// participation, so the extra VTXOs are added soonest expiry first, only
-	/// while the input and amount caps allow. An open participation left with
-	/// no input leaves the schedule: the server drops it once the refresh
-	/// spends its inputs.
+	/// stay where they are. For a delegated request, so do the unrequested
+	/// inputs of a participation requiring other cosigners. An interactive
+	/// request ends up as a single participation, so the extra VTXOs are added
+	/// soonest expiry first, only while the input and amount caps allow. An
+	/// open participation left with no input leaves the schedule: the server
+	/// drops it once the refresh spends its inputs.
 	fn take_immediate(&mut self, planner: &Planner) {
 		let Some(req) = planner.immediate_request else {
 			return;
@@ -616,8 +643,14 @@ impl Draft {
 		let frozen_inputs = planner.frozen_inputs();
 		let mut immediate = planner.requested.clone();
 		let interactive = matches!(req, RefreshRequest::Interactive { .. });
+		// The user cosigns an interactive round, so no cosigner requirement is lost.
+		let other_cosigners = self.open.iter()
+			.filter(|p| !interactive && p.cosigner_strategy != planner.snapshot.cosigner_strategy)
+			.flat_map(|p| p.inputs.iter().copied())
+			.collect::<HashSet<_>>();
 		let eligible = |v: &&PlanVtxo| {
-			!frozen_inputs.contains(&v.id) && !immediate.contains(&v.id) && planner.plannable(v)
+			!frozen_inputs.contains(&v.id) && !other_cosigners.contains(&v.id)
+				&& !immediate.contains(&v.id) && planner.plannable(v)
 		};
 		fn by_expiry(mut v: Vec<&PlanVtxo>) -> Vec<&PlanVtxo> {
 			v.sort_by_key(|v| (v.expiry, v.id));
@@ -676,6 +709,7 @@ impl Draft {
 			// request opened.
 			let target = self.open.iter_mut()
 				.filter(|p| p.height.is_some())
+				.filter(|p| p.cosigner_strategy == planner.snapshot.cosigner_strategy)
 				.filter(|p| p.inputs.len() + cluster.inputs.len() <= cfg.max_inputs)
 				.filter(|p| within_amount(cfg, sum_amounts([planner.amount_of(&p.inputs), cluster.amount])))
 				.filter(|p| p.span.union(cluster.span).fits(cfg.participation_delta))
@@ -688,7 +722,8 @@ impl Draft {
 					planned.changed = true;
 				},
 				None => {
-					self.fresh.push(PlannedParticipation::new(cluster.inputs, Some(cluster.height)));
+					let fresh = planner.new_participation(cluster.inputs, Some(cluster.height));
+					self.fresh.push(fresh);
 				},
 			}
 		}
@@ -697,7 +732,7 @@ impl Draft {
 	/// Place each rider in the soonest scheduled participation with room,
 	/// whatever its expiry spread. A rider with none due by its own height
 	/// opens one there, which later riders can join. A rider already in an open
-	/// participation only moves to an earlier one.
+	/// participation only moves to an earlier one requiring the same cosigners.
 	fn place_riders(&mut self, planner: &Planner, mut riders: Vec<Rider>) {
 		let cfg = planner.cfg;
 		for (idx, held) in self.open.iter().enumerate() {
@@ -714,6 +749,10 @@ impl Draft {
 		riders.sort_by_key(|r| (r.due, r.id));
 		for rider in riders {
 			let current = rider.holder.map(|i| self.open[i].height);
+			let strategy = match rider.holder {
+				Some(i) => self.open[i].cosigner_strategy.clone(),
+				None => planner.snapshot.cosigner_strategy.clone(),
+			};
 			let amount = planner.vtxos[&rider.id].amount;
 			let fits = |height: Option<BlockHeight>, inputs: &[VtxoId]| match (height, current) {
 				_ if inputs.len() >= cfg.max_inputs => false,
@@ -729,9 +768,11 @@ impl Draft {
 			enum Slot { Open(usize), Fresh(usize) }
 			let in_open = self.open.iter().enumerate()
 				.filter(|(i, _)| Some(*i) != rider.holder)
+				.filter(|(_, p)| p.cosigner_strategy == strategy)
 				.filter(|(_, p)| fits(p.height, &p.inputs))
 				.map(|(i, p)| (p.height, Slot::Open(i)));
 			let in_fresh = self.fresh.iter().enumerate()
+				.filter(|(_, p)| p.cosigner_strategy == strategy)
 				.filter(|(_, p)| fits(p.height, &p.inputs))
 				.map(|(i, p)| (p.height, Slot::Fresh(i)));
 			let target = in_open.chain(in_fresh).min();
@@ -742,7 +783,7 @@ impl Draft {
 				},
 				Some((_, Slot::Fresh(i))) => self.fresh[i].inputs.push(rider.id),
 				None if rider.holder.is_none() => {
-					self.fresh.push(PlannedParticipation::new(vec![rider.id], Some(rider.due)));
+					self.fresh.push(planner.new_participation(vec![rider.id], Some(rider.due)));
 				},
 				None => continue,
 			}
@@ -781,9 +822,13 @@ impl Draft {
 		let mut participations = planner.frozen.clone();
 		for planned in open {
 			if !planned.changed {
-				participations.push(PlannedParticipation::matching(
-					planned.inputs, planned.height, planned.state_id,
-				));
+				participations.push(PlannedParticipation {
+					inputs: planned.inputs,
+					height: planned.height,
+					matches: Some(planned.state_id),
+					supersedes: Vec::new(),
+					cosigner_strategy: planned.cosigner_strategy,
+				});
 				continue;
 			}
 			participations.push(PlannedParticipation {
@@ -791,6 +836,7 @@ impl Draft {
 				inputs: planned.inputs,
 				height: planned.height,
 				matches: None,
+				cosigner_strategy: planned.cosigner_strategy,
 			});
 		}
 		for mut planned in fresh {
@@ -829,7 +875,7 @@ impl Draft {
 pub fn plan(snapshot: &WalletSnapshot, request: Option<&RefreshRequest>) -> RefreshSchedule {
 	if snapshot.cfg.rounds_disabled() {
 		let participations = snapshot.pending.iter()
-			.map(|p| PlannedParticipation::matching(p.inputs.clone(), p.height, p.state_id))
+			.map(PlannedParticipation::matching)
 			.collect();
 		return RefreshSchedule { participations, rounds_disabled: true, ..Default::default() };
 	}
@@ -851,6 +897,7 @@ mod tests {
 
 	use bitcoin::OutPoint;
 	use bitcoin::hashes::Hash;
+	use bitcoin::secp256k1::{PublicKey, SecretKey};
 
 	const TIP: u32 = 100_000;
 
@@ -899,11 +946,30 @@ mod tests {
 			state_id: RoundStateId(id),
 			inputs: inputs.iter().map(|n| vid(*n)).collect(),
 			height: height.map(h),
+			dropped: false,
+			cosigner_strategy: CosignerStrategy::Unrestricted,
 		}
 	}
 
+	fn require_one() -> CosignerStrategy {
+		let key = SecretKey::from_slice(&[1; 32]).unwrap();
+		CosignerStrategy::RequireOne { cosigner: PublicKey::from_secret_key(&ark::SECP, &key) }
+	}
+
+	/// The pending participation `p`, requiring a cosigner.
+	fn requiring(mut p: PendingParticipation) -> PendingParticipation {
+		p.cosigner_strategy = require_one();
+		p
+	}
+
 	fn snapshot(vtxos: Vec<PlanVtxo>, pending: Vec<PendingParticipation>) -> WalletSnapshot {
-		WalletSnapshot { vtxos, pending, tip: h(TIP), cfg: cfg() }
+		WalletSnapshot {
+			vtxos,
+			pending,
+			tip: h(TIP),
+			cfg: cfg(),
+			cosigner_strategy: CosignerStrategy::Unrestricted,
+		}
 	}
 
 	/// Plan, and check the schedule invariants.
@@ -938,6 +1004,26 @@ mod tests {
 			inputs.sort();
 			inputs.dedup();
 			assert_eq!(inputs.len(), planned.inputs.len(), "no duplicate inputs");
+		}
+		// A VTXO only moves between participations requiring the same cosigners,
+		// unless the request names it.
+		let mut owner = HashMap::<VtxoId, &PendingParticipation>::new();
+		for p in snapshot.pending.iter() {
+			for id in p.inputs.iter() {
+				let latest = owner.entry(*id).or_insert(p);
+				if p.state_id.0 > latest.state_id.0 {
+					*latest = p;
+				}
+			}
+		}
+		for planned in schedule.participations.iter() {
+			for id in planned.inputs.iter().filter(|id| !requested.contains(id)) {
+				let from = match owner.get(id) {
+					Some(p) => &p.cosigner_strategy,
+					None => &snapshot.cosigner_strategy,
+				};
+				assert_eq!(planned.cosigner_strategy, *from, "{} moved in {:?}", id, planned);
+			}
 		}
 		let mut all = schedule.participations.iter().flat_map(|p| p.inputs.iter()).collect::<Vec<_>>();
 		all.sort();
@@ -1048,7 +1134,7 @@ mod tests {
 		// Its expiry, 60, is below the threshold (216) and the margin (72).
 		// The latest height that leaves the grace (12) and the exit margin
 		// (12) is 36.
-		let s = WalletSnapshot { vtxos: vec![vtxo(1, 60)], pending: vec![], tip: h(5), cfg: cfg() };
+		let s = WalletSnapshot { tip: h(5), ..snapshot(vec![vtxo(1, 60)], vec![]) };
 		let schedule = plan_checked(&s, None);
 		let p = only_participation(&schedule, &[1]);
 		assert_eq!(p.height, Some(h(36)));
@@ -1292,6 +1378,102 @@ mod tests {
 		assert_eq!(schedule.participations[0].inputs, ids(&[2]));
 		assert_eq!(schedule.participations[0].height, Some(h(TIP + 500)));
 		assert_eq!(schedule.participations[0].supersedes, vec![RoundStateId(7)]);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_resubmitted_participation_keeps_its_cosigners() {
+		let s = snapshot(vec![vtxo(2, TIP + 1000)],
+			vec![requiring(pending(7, &[1, 2], Some(TIP + 500)))]);
+		let schedule = plan_checked(&s, None);
+		let survivor = only_participation(&schedule, &[2]);
+		assert_eq!(survivor.supersedes, vec![RoundStateId(7)]);
+		assert_eq!(survivor.cosigner_strategy, require_one());
+
+		let s = snapshot(vec![vtxo(1, TIP + 300), vtxo(2, TIP + 301)],
+			vec![requiring(pending(7, &[1, 2], None))]);
+		let req = RefreshRequest::Delegated { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		let survivor = schedule.participations.iter().find(|p| p.inputs == ids(&[2]))
+			.expect("the other input is resubmitted");
+		assert_eq!(survivor.supersedes, vec![RoundStateId(7)]);
+		assert_eq!(survivor.cosigner_strategy, require_one());
+		let requested = schedule.participations.iter().find(|p| p.inputs == ids(&[1]))
+			.expect("the requested input is submitted");
+		assert_eq!(requested.cosigner_strategy, CosignerStrategy::Unrestricted,
+			"a request takes the configured strategy");
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_dropped_participation_resubmits_the_rest_even_when_frozen() {
+		for height in [None, Some(TIP + 5)] {
+			let mut dropped = requiring(pending(7, &[1, 2], height));
+			dropped.dropped = true;
+			let s = snapshot(vec![vtxo(2, TIP + 1000)], vec![dropped]);
+			let schedule = plan_checked(&s, None);
+			let survivor = only_participation(&schedule, &[2]);
+			assert_eq!(survivor.height, height.map(h));
+			assert_eq!(survivor.supersedes, vec![RoundStateId(7)]);
+			assert_eq!(survivor.cosigner_strategy, require_one());
+		}
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_vtxo_only_joins_a_participation_requiring_the_same_cosigners() {
+		let s = snapshot(vec![vtxo(1, TIP + 1000), vtxo(2, TIP + 1050)],
+			vec![requiring(pending(7, &[1], Some(TIP + 1000 - 144)))]);
+		let schedule = plan_checked(&s, None);
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(7))));
+		let own = new_participations(&schedule);
+		assert_eq!(own.len(), 1, "{:?}", schedule);
+		assert_eq!(own[0].inputs, ids(&[2]));
+		assert_eq!(own[0].cosigner_strategy, CosignerStrategy::Unrestricted);
+		assert!(own[0].supersedes.is_empty());
+
+		// A rider skips the soonest participation for one requiring its cosigners.
+		let mut rider = vtxo(3, TIP + 9000);
+		rider.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 1000), vtxo(2, TIP + 3000), rider], vec![
+			requiring(pending(7, &[1], Some(TIP + 856))),
+			pending(8, &[2], Some(TIP + 2856)),
+		]);
+		let schedule = plan_checked(&s, None);
+		let joined = new_participations(&schedule);
+		assert_eq!(joined.len(), 1, "{:?}", schedule);
+		assert_eq!(joined[0].inputs, ids(&[2, 3]));
+		assert_eq!(joined[0].supersedes, vec![RoundStateId(8)]);
+
+		// And a held rider stays.
+		let mut rider = vtxo(2, TIP + 3000);
+		rider.should_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 1000), rider, vtxo(3, TIP + 3001)], vec![
+			pending(7, &[1], Some(TIP + 856)),
+			requiring(pending(8, &[2, 3], Some(TIP + 2856))),
+		]);
+		let schedule = plan_checked(&s, None);
+		assert!(new_participations(&schedule).is_empty(), "{:?}", schedule);
+	}
+
+	#[cfg_attr(not(target_arch = "wasm32"), test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	fn a_delegated_request_leaves_the_vtxos_of_other_cosigners() {
+		let mut v2 = vtxo(2, TIP + 1000);
+		v2.must_refresh = true;
+		let s = snapshot(vec![vtxo(1, TIP + 999), v2],
+			vec![requiring(pending(7, &[2], Some(TIP + 500)))]);
+		let req = RefreshRequest::Delegated { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		let next_round = schedule.participations.iter().find(|p| p.height.is_none())
+			.expect("a next-round participation");
+		assert_eq!(next_round.inputs, ids(&[1]));
+		assert!(schedule.participations.iter().any(|p| p.matches == Some(RoundStateId(7))));
+
+		// The user cosigns an interactive round.
+		let req = RefreshRequest::Interactive { vtxos: ids(&[1]) };
+		let schedule = plan_checked(&s, Some(&req));
+		assert_eq!(schedule.immediate, ids(&[1, 2]));
 	}
 
 	#[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -1706,6 +1888,8 @@ mod tests {
 					state_id: RoundStateId(next_id + i as u32),
 					inputs: p.inputs.clone(),
 					height: p.height,
+					dropped: false,
+					cosigner_strategy: p.cosigner_strategy.clone(),
 				});
 			}
 			WalletSnapshot { pending, ..s.clone() }

@@ -1,0 +1,6 @@
+- Add `ark::cosigner::CosignerStrategy`
+  Names the cosigners a delegated participation requires and tells whether a
+  set of cosigners meets them. It requires either no cosigner (`Unrestricted`,
+  the default) or one (`RequireOne`). `CosignerStrategy::new` builds one from
+  a `CosignerStrategyKind` and keys.
+  [#2946](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2946)

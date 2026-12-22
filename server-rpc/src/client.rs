@@ -533,16 +533,27 @@ impl ServerConnection {
 
 	/// Checks the connection to the Ark server by performing an handshake request.
 	pub async fn check_connection(&self) -> Result<(), ConnectError> {
+		self.handshake_pver().await.map(|_| ())
+	}
+
+	/// Performs a handshake and returns the protocol version the server
+	/// negotiates now. It differs from [ServerConnection::pver] if another
+	/// server took this one's place since. The connection keeps its version.
+	pub async fn handshake_pver(&self) -> Result<u64, ConnectError> {
 		let mut client = self.client.clone();
 		let handshake = client.handshake(Self::handshake_req()).await
 			.map_err(ConnectError::Handshake)?.into_inner();
-		check_handshake(handshake)?;
-		Ok(())
+		check_handshake(handshake)
 	}
 
 	/// Returns the cached [ArkInfo].
 	pub async fn ark_info(&self) -> ArkInfo {
 		self.info.read().await.info.clone()
+	}
+
+	/// Returns the protocol version negotiated with the server.
+	pub async fn pver(&self) -> u64 {
+		self.info.read().await.pver
 	}
 
 	/// Fetches the current offboard fee rate from the server.
