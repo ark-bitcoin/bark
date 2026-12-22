@@ -30,7 +30,7 @@ use crate::movement::{
 use crate::movement::update::MovementUpdate;
 use crate::persist::models::{SerdeRoundState, StoredBoard, StoredExit, StoredRoundState, Unlocked};
 use crate::lock_manager::LockManager;
-use crate::lock_manager::memory::MemoryLockManager;
+use crate::lock_manager::internal_memory::InternalMemoryLockManager;
 use crate::round::{RoundFlowState, RoundParticipation, RoundState};
 use crate::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind, WalletVtxo};
 use crate::WalletProperties;
@@ -791,7 +791,7 @@ pub async fn test_update_round_state(db: &impl BarkPersister) {
 	let id = db.store_round_state(&empty_round_state()).await.expect("store_round_state");
 	let unlocked = db.get_round_state_by_id(id).await.expect("get_round_state_by_id").unwrap();
 
-	let mgr = MemoryLockManager::new();
+	let mgr = InternalMemoryLockManager::new();
 	let guard = mgr.try_lock("test.round").await.unwrap().expect("test.round unlocked");
 	let mut locked = unlocked.lock(guard);
 	locked.state_mut().done = true;
@@ -807,7 +807,7 @@ pub async fn test_remove_round_state(db: &impl BarkPersister) {
 	let id = db.store_round_state(&empty_round_state()).await.expect("store_round_state");
 	let unlocked = db.get_round_state_by_id(id).await.expect("get_round_state_by_id").unwrap();
 
-	let mgr = MemoryLockManager::new();
+	let mgr = InternalMemoryLockManager::new();
 	let guard = mgr.try_lock("test.round").await.unwrap().expect("test.round unlocked");
 	db.remove_round_state(&unlocked.lock(guard)).await.expect("remove_round_state");
 
